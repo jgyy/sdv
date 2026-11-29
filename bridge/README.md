@@ -66,6 +66,6 @@ bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it doe
 | `elevator`, `leave_mine` | `level` / - | `Game1.enterMine` (floors the elevator has reached; floor 1 from the entrance is its ladder), "ExitMine_Leave" |
 | `museum_donate`, `museum_rewards` | | the museum's donation spots, its reward chest |
 | `bundle_deposit` | | an open bundle note: `Bundle.tryToDepositThisItem`, the Vault's purchase button |
-| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type` / `pause_when_unfocused, mute, speed` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
+| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type, male` (female unless `male` is true) / `pause_when_unfocused, mute, speed` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
 
 Every action checks what a player could do at that moment (in reach, not busy, a shop open) and refuses otherwise.

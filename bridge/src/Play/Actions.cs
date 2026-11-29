@@ -514,6 +514,10 @@ namespace SdvBotBridge
             if (!(Game1.activeClickableMenu is TitleMenu title))
                 return Util.Error("not on the title screen");
             Game1.resetPlayer();
+            // female unless asked otherwise; hair as the character menu's gender buttons set it
+            bool male = Util.Bool(body, "male", false);
+            Game1.player.changeGender(male);
+            Game1.player.changeHairStyle(male ? 0 : 16);
             string name = Util.Str(body, "name");
             Game1.player.Name = string.IsNullOrWhiteSpace(name) ? "Rusty" : name;
             Game1.player.displayName = Game1.player.Name;
