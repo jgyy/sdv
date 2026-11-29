@@ -2,7 +2,7 @@
 //
 // The game reads "is the tool button held" through Game1.isOneOfTheseKeysDown(state, options.useToolButton), both
 // while charging a cast (FishingRod.tickUpdate) and in the minigame (BobberBar.update). One Harmony postfix on that
-// method makes it say "held" while the bot wants it held; nothing else in the game is touched.
+// method makes it say "held" while the bot wants it held. (The only other patch is Speed's, on Game1.Update.)
 
 using System;
 using HarmonyLib;

@@ -31,9 +31,16 @@ Run everything from this folder.
 
 Things that trip people up:
 
-- **Another auto-play mod fights the bot.** The installer warns about known ones (an older `Mods/StardewBot` is one).
-  `scripts/install_mod.sh --disable-conflicts` disables them by renaming their folder to `.NAME.disabled` (SMAPI skips
-  folders starting with a dot); rename it back to undo.
+- **Another auto-play mod fights the bot** (an older `Mods/StardewBot` is one): both move the player, and the farmer
+  ends up frozen mid-swing. The bot and the installer disable such mods, and old copies of the bridge in other
+  folders, before every launch by renaming the folder to `.NAME.disabled` (SMAPI skips folders starting with a dot;
+  rename it back to undo). A game found running with one is restarted without it. A player that still ends up frozen
+  is freed after 10 seconds (the bridge's `unstick`).
+- **The game runs 10 times faster** than normal while the bot plays (`--speed 1` for normal speed). Fishing, and
+  fights with a monster near, always run at normal speed: the bot reacts to those frame by frame.
+- **The machine stays awake** while the bot runs, however it was started (`systemd-inhibit`, and on KDE also
+  `kde-inhibit` so the screen stays on: on Wayland, a game on a dark screen stops drawing and freezes). Closing a
+  laptop's lid still suspends it.
 - **No save yet?** The bot starts a new farm (farmer "Rusty", farm "Ferris"; `--farmer`, `--farm` to change). With
   saves, it loads the most recently played one (`--save FOLDER` for another).
 - **Do not start it twice.** If the service is running, do not also start it in a terminal.
@@ -58,7 +65,7 @@ Stardew Valley + SMAPI
 | `src/tasks/` | one task at a time: walking (routes across locations, doors, warps), farm chores, fishing (a model-predictive controller for the minigame), mining, gifts, shops, crafting and cooking, donations, sleeping, menus. |
 | `src/nav/` | A* paths inside a location, routes between locations. |
 | `src/learn.rs` | tunes the planner's judgement calls (how much gold is worth, how keen to fish, mine or socialise, how fast to grow the plot) by Thompson sampling, judged by the Perfection points and gold each season gained (`seasons.jsonl`; `--no-tuning` turns it off). |
-| `src/supervisor.rs` | launches the game through SMAPI (or Steam), waits for the bridge, restarts the game when it crashes, freezes or the bot is stuck, rebuilds the bridge after a game update or a failed load. |
+| `src/host/` | `supervisor.rs` launches the game through SMAPI (or Steam), waits for the bridge, restarts the game when it crashes, freezes or the bot is stuck, rebuilds the bridge after a game update, a change to its code or a failed load. `mods.rs` keeps the Mods folder clean (no other auto-player, no old bridge copies). `awake.rs` keeps the machine awake. `service.rs` is the systemd unit. |
 
 ## The road to Perfection
 
@@ -97,7 +104,9 @@ The bot starts SMAPI directly from the game folder when it finds it (`StardewMod
 mutes it. The game only saves when the player sleeps, so a crash or a stop loses at most the current in-game day.
 
 **Game updates.** When the game's files change, the bridge is rebuilt before the next launch; when SMAPI reports it
-failed to load, it is rebuilt and retried with growing pauses (5 minutes, up to hourly).
+failed to load, it is rebuilt and retried with growing pauses (5 minutes, up to hourly). The bridge is also rebuilt
+when its own code (`bridge/`) changes, and a game still running an older build of it is restarted once with the new
+one (the bridge's ping reports a hash of the DLL it was loaded from).
 
 ## Running 24/7
 
@@ -107,7 +116,8 @@ target/release/sdvbot service enable     # now and at every login
 target/release/sdvbot service status|start|stop|disable
 ```
 
-The unit restarts the bot if it exits and keeps the machine from idling to sleep (`systemd-inhibit`). Under systemd
+The unit restarts the bot if it exits and keeps the machine from idling to sleep (`systemd-inhibit`; the bot also
+holds its own locks, so a run from a terminal keeps it awake too). Under systemd
 the game is started in a scope of its own, so restarting the bot's service leaves the game running. Killing the bot's
 process is not enough to stop it: the unit restarts it.
 
@@ -124,6 +134,7 @@ process is not enough to stop it: the unit restarts it.
 | `--game-dir DIR` | `$SDV_GAME_DIR`, else Steam's folder | where the game is |
 | `--no-tuning` | off | always play the planner's default settings |
 | `--stuck-timeout S` | `240` | seconds without any change before the bot counts as stuck (it drops the task, then goes to bed, then restarts the game) |
+| `--speed N` | `10` | how many times faster than normal the game runs (1 to 20; fishing and fights near monsters always at 1) |
 | `--host`, `--port` | `127.0.0.1`, `15540` | where the bridge listens (also set in the mod's `config.json`) |
 | `--log-dir DIR` | `~/.local/state/sdvbot` | logs and what is learned |
 | `-v` | off | log every action |
@@ -143,7 +154,7 @@ DAYS=3 cargo test --release --test all debug_trace -- --ignored --nocapture   # 
 (cd bridge && dotnet build -c Release "-p:GamePath=$HOME/.local/share/Steam/steamapps/common/Stardew Valley")
 ```
 
-`tests/all/test_size.rs` keeps source files under 1,500 lines and directories under 15 files.
+`tests/all/test_size.rs` keeps source files at 1,000 lines or fewer and directories at 10 files or fewer.
 Notes on the plan and its open questions: [docs/strategy.md](docs/strategy.md).
 
 ## Uninstall

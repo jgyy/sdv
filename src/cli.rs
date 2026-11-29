@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::awake::KeepAwake;
 use crate::base;
 use crate::bot::{Bot, BotArgs, SharedGame};
 use crate::client::{Client, Game, DEFAULT_PORT};
@@ -38,6 +39,8 @@ options:
   --game-dir DIR            the game's folder (default: $SDV_GAME_DIR or Steam's)
   --no-tuning               always play the planner's default settings
   --stuck-timeout SECONDS   seconds without any change before the bot counts as stuck (default: 240)
+  --speed N                 run the game N times faster than normal (default: 10; 1 is normal speed; fishing and
+                            fights near monsters always run at normal speed)
   --host HOST, --port PORT  where the bridge listens (default: 127.0.0.1:15540)
   --log-dir DIR             logs and what is learned (default: ~/.local/state/sdvbot)
   -v, --verbose             log every action
@@ -58,6 +61,7 @@ pub struct Args {
     pub game_dir: PathBuf,
     pub tune: bool,
     pub stuck_timeout: f64,
+    pub speed: f64,
     pub host: String,
     pub port: u16,
     pub log_dir: PathBuf,
@@ -79,6 +83,7 @@ impl Default for Args {
             game_dir: supervisor::default_game_dir(),
             tune: true,
             stuck_timeout: 240.0,
+            speed: 10.0,
             host: "127.0.0.1".to_string(),
             port: DEFAULT_PORT,
             log_dir: base::default_state_dir(),
@@ -120,6 +125,13 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--game-dir" => a.game_dir = PathBuf::from(value("--game-dir")?),
             "--no-tuning" => a.tune = false,
             "--stuck-timeout" => a.stuck_timeout = number("--stuck-timeout", value("--stuck-timeout")?)?,
+            "--speed" => {
+                let n = number("--speed", value("--speed")?)?;
+                if !(1.0..=20.0).contains(&n) {
+                    return Err(format!("--speed: between 1 and 20, not {n}"));
+                }
+                a.speed = n;
+            }
             "--host" => a.host = value("--host")?,
             "--port" => a.port = number("--port", value("--port")?)? as u16,
             "--log-dir" => a.log_dir = PathBuf::from(value("--log-dir")?),
@@ -188,10 +200,21 @@ fn install_mod(a: &Args) -> i32 {
 fn play(a: &Args) -> i32 {
     base::signals::install_handlers();
     setup_logging(a);
+    // held until play returns (and released by the helpers themselves if the bot dies)
+    let _awake = KeepAwake::start();
     let game: SharedGame = Rc::new(RefCell::new(Client::new(&a.host, a.port, 15.0)));
     let bot = Bot::new(
         game,
-        BotArgs { log_dir: Some(a.log_dir.clone()), tune: a.tune, stuck_timeout: a.stuck_timeout, save: a.save.clone(), farmer: a.farmer.clone(), farm: a.farm.clone(), ..BotArgs::default() },
+        BotArgs {
+            log_dir: Some(a.log_dir.clone()),
+            tune: a.tune,
+            stuck_timeout: a.stuck_timeout,
+            speed: a.speed,
+            save: a.save.clone(),
+            farmer: a.farmer.clone(),
+            farm: a.farm.clone(),
+            ..BotArgs::default()
+        },
     );
     let host = RealHost { game_dir: a.game_dir.clone(), launch_cmd: a.launch_cmd.clone(), repo: repo(), log_dir: Some(a.log_dir.clone()) };
     let mut sup = Supervisor::new(bot, Box::new(host), SupervisorArgs { manage_game: a.launch, heal_mod: a.heal, ..SupervisorArgs::default() });
@@ -235,7 +258,10 @@ mod tests {
 
     #[test]
     fn reads_options() {
-        let a = parse(&words("--days 3 --no-launch --port=15999 -v --save Rusty_123 --stuck-timeout 60")).unwrap();
+        let a = parse(&words("--days 3 --no-launch --port=15999 -v --save Rusty_123 --stuck-timeout 60 --speed 4")).unwrap();
+        assert_eq!(a.speed, 4.0);
+        assert_eq!(parse(&words("run")).unwrap().speed, 10.0, "ten times faster unless told otherwise");
+        assert!(parse(&words("--speed 50")).unwrap_err().contains("between 1 and 20"));
         assert_eq!(a.days, Some(3));
         assert!(!a.launch && a.verbose);
         assert_eq!(a.port, 15999);

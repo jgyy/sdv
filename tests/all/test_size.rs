@@ -1,12 +1,12 @@
 //! No source file grows past the cap (a file that long is several files), and no directory of sources holds more
-//! files than the cap (past that, the rest go in a new directory). The caps are the project's: 1,500 lines a file,
-//! 15 files a directory.
+//! files than the cap (past that, the rest go in a new directory). The caps are the project's: 1,000 lines a file,
+//! 10 files a directory.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MAX_LINES: usize = 1500;
-const MAX_FILES: usize = 15; // a directory's files, subdirectories not counted
+const MAX_LINES: usize = 1000;
+const MAX_FILES: usize = 10; // a directory's files, subdirectories not counted
 const SKIP: [&str; 7] = [".git", ".build", ".claude", "target", "bin", "obj", ".idea"]; // generated, or not ours
 
 fn root() -> PathBuf {

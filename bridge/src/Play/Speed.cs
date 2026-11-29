@@ -1,0 +1,133 @@
+// Speed: the game runs several ordinary updates for every frame it draws, so everything (the clock, walking, tool
+// swings, NPCs, crops' and machines' timers) happens that many times faster, and in step: each extra update is the
+// game's own Game1.Update with the usual frame length, under a clock that moves on one frame per update.
+//
+// The extra updates run inside Game1.Update, beneath SMAPI's per-frame work, so SMAPI's events, the bot's requests
+// and the drawing still happen once a frame. They are a copy of Game1.Update as the game ships it (a Harmony reverse
+// patch), so they cannot call back into this patch.
+//
+// The game runs at normal speed whenever exact timing matters or there is nothing to speed up: no world loaded, a menu
+// open (the clock stands still then anyway, and the day's save runs from one), the night between two days, the fishing
+// rod in use (the bot times the cast, the bite and the minigame frame by frame), and a monster close by (the bot
+// reacts once a frame). Extra updates stop for the frame once they have taken most of it, so a slow machine runs as
+// fast as it can rather than falling behind; and after repeated errors in them the speed-up turns itself off.
+
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+using StardewModdingAPI;
+using StardewValley;
+using StardewValley.Monsters;
+using StardewValley.Tools;
+
+namespace SdvBotBridge
+{
+    internal static class Speed
+    {
+        /// <summary>How many updates to run per frame (1: normal speed). Set by the bot's "configure".</summary>
+        public static volatile int Factor = 1;
+        /// <summary>Updates run in the last frame (the speed actually reached).</summary>
+        public static int LastFrame = 1;
+        /// <summary>Milliseconds of a frame the extra updates may take.</summary>
+        private const double BudgetMs = 13.0;
+        /// <summary>A monster this close (in tiles) puts the game back to normal speed.</summary>
+        private const int MonsterRange = 12;
+        private static bool patched;
+        private static bool inside;
+        private static int errors;
+        /// <summary>The game's clock as the faster game sees it (the sum of every update's length).</summary>
+        private static TimeSpan clock = TimeSpan.MinValue;
+
+        public static void Patch(Harmony harmony)
+        {
+            try
+            {
+                var update = AccessTools.DeclaredMethod(typeof(Game1), "Update", new[] { typeof(GameTime) });
+                if (update == null)
+                    throw new MissingMethodException("Game1.Update(GameTime)");
+                harmony.CreateReversePatcher(update, new HarmonyMethod(typeof(Speed), nameof(UpdateOnce))).Patch();
+                harmony.Patch(update, prefix: new HarmonyMethod(typeof(Speed), nameof(Prefix)), postfix: new HarmonyMethod(typeof(Speed), nameof(Postfix)));
+                patched = true;
+            }
+            catch (Exception ex)
+            {
+                ModEntry.Log.Log($"the speed-up is not available: {ex.Message}", LogLevel.Warn);
+            }
+        }
+
+        public static void Set(int factor)
+        {
+            Factor = patched ? Math.Clamp(factor, 1, 20) : 1;
+            errors = 0;
+        }
+
+        /// <summary>Game1.Update as the game ships it, without this patch (Harmony writes its body).</summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void UpdateOnce(Game1 instance, GameTime time)
+        {
+            _ = instance;
+            _ = time;
+            throw new NotImplementedException("written by Harmony");
+        }
+
+        private static void Prefix(ref GameTime gameTime)
+        {
+            if (inside)
+                return;
+            // the game sees a clock that has moved on by every update run so far (at normal speed: the real one)
+            clock = clock == TimeSpan.MinValue ? gameTime.TotalGameTime : clock + gameTime.ElapsedGameTime;
+            gameTime = new GameTime(clock, gameTime.ElapsedGameTime, gameTime.IsRunningSlowly);
+        }
+
+        private static void Postfix(Game1 __instance, GameTime gameTime)
+        {
+            LastFrame = 1;
+            int factor = Factor;
+            var step = gameTime.ElapsedGameTime;
+            if (inside || factor <= 1 || step <= TimeSpan.Zero || !Wanted())
+                return;
+            inside = true;
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                for (int i = 1; i < factor && watch.Elapsed.TotalMilliseconds < BudgetMs && Wanted(); i++)
+                {
+                    clock += step;
+                    UpdateOnce(__instance, new GameTime(clock, step));
+                    LastFrame++;
+                }
+            }
+            catch (Exception ex)
+            {
+                errors++;
+                ModEntry.Log.Log($"an extra update failed: {ex}", LogLevel.Trace);
+                if (errors >= 3)
+                {
+                    Factor = 1;
+                    ModEntry.Log.Log("extra updates keep failing: back to normal speed until the bot asks again", LogLevel.Warn);
+                }
+            }
+            finally
+            {
+                inside = false;
+            }
+        }
+
+        /// <summary>Is it safe and useful to run the game faster right now?</summary>
+        private static bool Wanted()
+        {
+            if (!Context.IsWorldReady || Game1.player == null || Game1.currentLocation == null)
+                return false;
+            if (Game1.gameMode != Game1.playingGameMode || Game1.newDay || Game1.activeClickableMenu != null)
+                return false;
+            var p = Game1.player;
+            if (p.CurrentTool is FishingRod rod && (p.UsingTool || rod.inUse()))
+                return false;
+            var here = p.TilePoint;
+            return !Game1.currentLocation.characters.OfType<Monster>().Any(m => m.Health > 0 && Util.Distance(m.TilePoint, here) <= MonsterRange);
+        }
+    }
+}

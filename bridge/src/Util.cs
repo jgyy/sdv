@@ -141,5 +141,20 @@ namespace SdvBotBridge
         public static int Distance(Point a, Point b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y);
 
         public static JArray Pos(int x, int y) => new JArray(x, y);
+
+        /// <summary>FNV-1a (64 bits) in hex: the bot computes the same over the installed DLL to tell builds apart.</summary>
+        public static string Fnv1a(byte[] bytes)
+        {
+            unchecked
+            {
+                ulong h = 0xcbf29ce484222325UL;
+                foreach (byte b in bytes)
+                {
+                    h ^= b;
+                    h *= 0x100000001b3UL;
+                }
+                return h.ToString("x16");
+            }
+        }
     }
 }

@@ -2,8 +2,7 @@
 //! the game, asks the current task for its next step, carries it out, and repeats. A task never blocks: each `step` sees
 //! a fresh snapshot of the game and answers with one [`Step`].
 
-pub mod craft;
-pub mod donate;
+pub mod errands;
 pub mod farm;
 pub mod fish;
 pub mod forage;
@@ -12,9 +11,8 @@ pub mod goto;
 pub mod menus;
 pub mod mine;
 pub mod plot;
-pub mod shop;
-pub mod social;
-pub mod upkeep;
+
+pub use errands::{craft, donate, shop, social, upkeep};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

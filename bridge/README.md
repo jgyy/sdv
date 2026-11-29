@@ -4,8 +4,9 @@ A SMAPI mod that lets the Rust bot (`../src`) see and play Stardew Valley. It ma
 player can see and carries out one simple action at a time through the game's own code paths. Stardew Valley only
 loads .NET mods, so this part is C#; everything that decides what to do is in Rust.
 
-Built and installed by `scripts/install_mod.sh` (into `Mods/SdvBotBridge`). It listens on `127.0.0.1:15540`
-(`config.json`: `Host`, `Port`, `KeepRunningUnfocused`).
+Built and installed by `scripts/install_mod.sh` (into `Mods/SdvBotBridge`), which also disables mods that would fight
+it (other auto-players, old copies of the bridge). It listens on `127.0.0.1:15540` (`config.json`: `Host`, `Port`,
+`KeepRunningUnfocused`, `Speed`).
 
 ## Timing
 
@@ -14,11 +15,26 @@ every answer is written after the frame has updated (`UpdateTicked`). So an acti
 and an answer the bot replies to at once reaches the very next frame, which the fishing minigame needs. Nothing is
 answered off the game thread: a hung game answers nothing, and the bot's supervisor restarts it.
 
+## Speed
+
+`configure {"speed": N}` makes the game run N ordinary updates for every frame it draws (`src/Play/Speed.cs`): the
+clock, walking, tool swings and NPCs all go N times faster, in step. The extra updates are a copy of `Game1.Update`
+(a Harmony reverse patch) run inside it, beneath SMAPI's per-frame work, so requests, SMAPI's events and drawing still
+happen once a frame. The game runs at normal speed with no world loaded, with a menu open, overnight, while the
+fishing rod is in use, and with a monster within 12 tiles; extra updates stop for the frame after 13 ms, and turn
+themselves off after repeated errors. `config.json`'s `Speed` (default 1) applies until the bot says otherwise.
+
+## Sources
+
+`src/ModEntry.cs` (the entry point, the request queue), `src/Server.cs` (HTTP), `src/Util.cs`; `src/Read/` what the
+bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it does (`Actions`, `Menus`, `Fishing`,
+`Speed`).
+
 ## Endpoints
 
 | Request | Answer |
 |---|---|
-| `GET /` | `{ok, bridge, version, game, tick, ready}` |
+| `GET /` | `{ok, bridge, version, build, game, tick, ready, speed, speed_now, mods}`: `build` is a hash of the DLL this bridge was loaded from, `mods` the ids of every mod SMAPI loaded, `speed_now` the updates run last frame |
 | `GET /state` | `tick`, `ready`, `title`, `saves`, `time`, `player`, `inventory`, `menu`, `event`, `fishing`, `here` |
 | `GET /map?location=Name` | `tiles` (one character a tile, see `src/world/map.rs`), `dig`, `warps`, `doors`, `actions`, `spots` |
 | `GET /graph` | every location's exits (warps and doors), for routing |
@@ -45,10 +61,11 @@ answered off the game thread: a hung game answers nothing, and the bot's supervi
 | `answer`, `menu_click`, `menu_close`, `menu_ok`, `level_up`, `grab_all` | `key` / - / - / - / `profession` / - | the menus' own clicks |
 | `buy` | `id` or `name`, `count` | `ShopMenu.tryToPurchaseItem` |
 | `skip_event` | | `Event.skipEvent` (skippable cutscenes only) |
+| `unstick` | | a player frozen with no menu, cutscene, fade or fishing to explain it: `Farmer.completelyStopAnimatingOrDoingAction`, `forceCanMove` |
 | `sleep` | | the bed's "Sleep_Yes" answer |
 | `elevator`, `leave_mine` | `level` / - | `Game1.enterMine` (floors the elevator has reached; floor 1 from the entrance is its ladder), "ExitMine_Leave" |
 | `museum_donate`, `museum_rewards` | | the museum's donation spots, its reward chest |
 | `bundle_deposit` | | an open bundle note: `Bundle.tryToDepositThisItem`, the Vault's purchase button |
-| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type` / `pause_when_unfocused, mute` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
+| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type` / `pause_when_unfocused, mute, speed` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
 
 Every action checks what a player could do at that moment (in reach, not busy, a shop open) and refuses otherwise.

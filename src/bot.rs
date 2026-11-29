@@ -4,6 +4,8 @@
 //! (the current task first, then the usual handling), a new day (plan it), and the current task's next step. A
 //! watchdog notices a frozen game (its frame counter stops) and a bot that gets nowhere (nothing changes for minutes),
 //! and escalates: drop the task, go to bed, and finally hand the problem to the supervisor, which restarts the game.
+//! Before any of that, a player left frozen (mid-swing, or unable to move with no menu, cutscene or fishing to explain
+//! it) is freed after a few seconds with the bridge's `unstick`.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -21,7 +23,7 @@ use crate::learn::Learner;
 use crate::logging::Logger;
 use crate::plan::{self, DayLog, Inputs};
 use crate::tasks::{menus, upkeep::Sleep, Ctx, Maps, Memory, Step, Task};
-use crate::world::{Fishing, World};
+use crate::world::{Fishing, Tool, World};
 use crate::{log_debug, log_info, log_warning};
 
 static LOG: Logger = Logger::new("sdvbot");
@@ -79,6 +81,11 @@ pub struct BotArgs {
     pub stuck_timeout: f64,
     /// seconds the game's frame counter may stand still
     pub freeze_timeout: f64,
+    /// seconds the player may stay frozen (a tool swing that never ends, no menu or cutscene) before it is freed
+    pub unstick_after: f64,
+    /// how many times faster than normal the game runs (the bridge runs extra updates each frame; the bot looks
+    /// again that much sooner)
+    pub speed: f64,
     /// the save to load (default: the first the title screen lists)
     pub save: Option<String>,
     /// names for a new farm when there is no save
@@ -94,6 +101,8 @@ impl Default for BotArgs {
             poll: 0.25,
             stuck_timeout: 240.0,
             freeze_timeout: 90.0,
+            unstick_after: 10.0,
+            speed: 10.0,
             save: None,
             farmer: "Rusty".to_string(),
             farm: "Ferris".to_string(),
@@ -157,6 +166,8 @@ pub struct Bot {
     pub actions: i64,
     failures_in_a_row: i64,
     watchdog: Watchdog,
+    /// since when (by the bot's clock) the player has looked frozen
+    frozen_since: Option<f64>,
     /// the clock this bot runs on (tests replace it)
     pub clock: fn() -> f64,
     /// how the bot waits between looks (tests make it instant)
@@ -191,6 +202,7 @@ impl Bot {
             actions: 0,
             failures_in_a_row: 0,
             watchdog: Watchdog::default(),
+            frozen_since: None,
             clock: base::monotonic,
             sleeper: base::sleep,
             step_limit: None,
@@ -200,6 +212,14 @@ impl Bot {
 
     fn now(&self) -> f64 {
         (self.clock)()
+    }
+
+    /// A wait meant for a game at normal speed, for this game: shorter by its speed (but at least a frame or so).
+    fn scaled(&self, seconds: f64) -> f64 {
+        if seconds <= 0.0 {
+            return 0.0;
+        }
+        (seconds / self.args.speed.max(1.0)).max(0.02)
     }
 
     fn act(&mut self, action: &Action) -> Result<Value, BotError> {
@@ -249,7 +269,10 @@ impl Bot {
                 return self.title(&world);
             }
             let step = if world.menu.is_some() || world.event.is_some() {
+                self.frozen_since = None;
                 self.with_ctx(&world, |task, ctx| task.and_then(|t| t.on_menu(ctx))).flatten().unwrap_or_else(|| menus::handle(&world))
+            } else if let Some(step) = self.unstick(&world) {
+                step
             } else {
                 if world.clock.day_number() != self.day {
                     self.start_day(&world)?;
@@ -257,7 +280,7 @@ impl Bot {
                 self.pick_task(&world);
                 match self.with_ctx(&world, |task, ctx| task.map(|t| t.step(ctx))) {
                     Some(Some(step)) => step,
-                    _ => return Ok(self.args.poll),
+                    _ => return Ok(self.scaled(self.args.poll)),
                 }
             };
             match self.carry_out(step, &mut world)? {
@@ -300,7 +323,7 @@ impl Bot {
                 }
                 Ok(Some(0.0))
             }
-            Step::Wait(s) => Ok(Some(s.clamp(0.0, 2.0))),
+            Step::Wait(s) => Ok(Some(self.scaled(s.clamp(0.0, 2.0)))),
             Step::Done => {
                 if let Some(task) = self.current.take() {
                     log_info!(LOG, "done: {}", task.name());
@@ -477,6 +500,35 @@ impl Bot {
         let Some(data) = self.data.as_ref() else { return };
         let inputs = Inputs { world, data, progress: &self.progress, knobs: &self.learner.knobs };
         self.queue.extend(plan::evening(&inputs, &self.mem));
+    }
+
+    /// A player frozen for too long with nothing on screen to explain it: free it. A tool swing ends in under a second
+    /// and a cutscene or menu shows; a swing that never ends (another mod fighting over the player, a broken animation)
+    /// leaves the player unable to act for good, and every task waits for it forever.
+    fn unstick(&mut self, world: &World) -> Option<Step> {
+        let p = &world.player;
+        let held = world.inventory.get(p.slot.max(0) as usize).and_then(|i| i.as_ref());
+        let fishing = !world.fishing.phase.is_empty() || held.is_some_and(|i| i.tool == Some(Tool::FishingRod));
+        if !(p.using_tool || !p.can_move) || p.walking || fishing || !world.ready {
+            self.frozen_since = None;
+            return None;
+        }
+        let now = self.now();
+        let since = *self.frozen_since.get_or_insert(now);
+        if now - since < self.args.unstick_after {
+            return None;
+        }
+        self.frozen_since = None;
+        log_warning!(
+            LOG,
+            "the player has been frozen for {:.0}s at {} {:?} (using a tool: {}, can move: {}); freeing it",
+            now - since,
+            p.location,
+            p.pos(),
+            p.using_tool,
+            p.can_move
+        );
+        Some(Step::Act(crate::client::Action::bare("unstick")))
     }
 
     /// The watchdog: a frozen game, or a bot that gets nowhere.

@@ -78,6 +78,8 @@ pub struct FakeGame {
     pub slept: i64,
     pub actions: Vec<String>,
     pub refused: Vec<String>,
+    /// the player is frozen mid-swing (another mod fought over it) until the bridge's `unstick`
+    pub stuck: bool,
 }
 
 pub const PARSNIP_SEEDS: &str = "(O)472";
@@ -168,6 +170,7 @@ impl FakeGame {
             slept: 0,
             actions: Vec::new(),
             refused: Vec::new(),
+            stuck: false,
         }
     }
 
@@ -313,7 +316,7 @@ impl FakeGame {
             "title": false,
             "time": {"time": self.time, "day": (self.day - 1) % 28 + 1, "season": "spring", "year": 1, "weather": "sun", "tomorrow": "sun", "days_played": self.days_played},
             "player": {"name": "Rusty", "location": self.loc, "x": self.pos.0, "y": self.pos.1, "stamina": self.stamina, "max_stamina": 270, "health": 100, "max_health": 100,
-                       "money": self.money, "can_move": true, "using_tool": false, "walking": false, "backpack": 12, "skills": {}, "flags": []},
+                       "money": self.money, "can_move": !self.stuck, "using_tool": self.stuck, "walking": false, "backpack": 12, "skills": {}, "flags": []},
             "inventory": inventory,
             "menu": self.menu,
             "fishing": {"phase": ""},
@@ -387,6 +390,12 @@ impl FakeGame {
                 json!({"status": "ok"})
             }
             _ if !self.ready => self.refuse("no save is loaded"),
+            "unstick" if self.stuck => {
+                self.stuck = false;
+                json!({"status": "ok"})
+            }
+            "unstick" => self.refuse("the player is not stuck"),
+            _ if self.stuck => self.refuse("the player is using a tool"),
             "walk" => {
                 let path: Vec<Pos> = p["path"].list().iter().map(|t| (t[0].int(), t[1].int())).collect();
                 self.walk_to(path)

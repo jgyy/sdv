@@ -1,7 +1,9 @@
 //! Keeps the game and the bot alive around the clock: launches Stardew Valley through SMAPI, waits for the bridge,
 //! plays, and restarts the game when it crashes, freezes or the bot is stuck. After a game update (its files change)
 //! the bridge is rebuilt before the next launch; when SMAPI says the bridge failed to load, it is rebuilt and retried
-//! with growing pauses.
+//! with growing pauses. Before every launch, mods that would fight the bridge (another auto-player, an old copy of
+//! the bridge) are disabled, and a game found running with one of them, or with an older bridge than the one
+//! installed, is restarted once (see [`crate::mods`]).
 //!
 //! What touches the machine (processes, files, the clock) goes through [`Host`], so the restart logic is tested
 //! against a stand-in.
@@ -9,9 +11,12 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::base::{self, Interrupted};
+use serde_json::Value;
+
+use crate::base::{self, Interrupted, JsonExt};
 use crate::bot::{Bot, BotError};
 use crate::logging::Logger;
+use crate::mods;
 use crate::{log_error, log_info, log_warning};
 
 static LOG: Logger = Logger::new("sdvbot.supervisor");
@@ -19,7 +24,7 @@ static LOG: Logger = Logger::new("sdvbot.supervisor");
 pub const STEAM_APP_ID: &str = "413150";
 /// SMAPI's executable (its process name is cut to 15 characters by the kernel).
 pub const SMAPI: &str = "StardewModdingAPI";
-pub const BRIDGE: &str = "SdvBotBridge";
+pub const BRIDGE: &str = mods::BRIDGE_DIR;
 
 /// Where Steam installs the game.
 pub fn default_game_dir() -> PathBuf {
@@ -45,6 +50,22 @@ pub trait Host {
     fn rebuild_mod(&self) -> bool;
     /// Why SMAPI did not load the bridge in the session that started after `since` (seconds since the epoch).
     fn mod_error(&self, since: f64) -> Option<String>;
+    /// Disable the mods that must not run beside the bridge (other auto-players, old copies of the bridge): the ones
+    /// disabled, and the ones that could not be.
+    fn clean_mods(&self) -> Cleanup {
+        Cleanup::default()
+    }
+    /// The build id of the bridge installed now: what a game launched now would report (`build` in its ping).
+    fn installed_build(&self) -> Option<String> {
+        None
+    }
+}
+
+/// What [`Host::clean_mods`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cleanup {
+    pub disabled: Vec<String>,
+    pub failed: Vec<String>,
 }
 
 /// The real machine.
@@ -122,16 +143,26 @@ impl RealHost {
         self.repo.join(".build").join("bridge.stamp")
     }
 
-    /// The game's main files, as size and modification time: changes when the game updates.
+    fn mods_dir(&self) -> PathBuf {
+        self.game_dir.join("Mods")
+    }
+
+    fn installed_dll(&self) -> PathBuf {
+        self.mods_dir().join(BRIDGE).join(mods::BRIDGE_DLL)
+    }
+
+    /// What the bridge is built from: the game's main files (size and modification time: they change when the game
+    /// updates) and the bridge's own source (it changes when the bridge's code does).
     pub fn fingerprint(&self) -> String {
-        ["Stardew Valley.dll", "StardewModdingAPI.dll"]
+        let mut parts: Vec<String> = ["Stardew Valley.dll", "StardewModdingAPI.dll"]
             .iter()
             .map(|f| {
                 let m = std::fs::metadata(self.game_dir.join(f));
                 m.map(|m| format!("{}:{}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()))).unwrap_or_default()
             })
-            .collect::<Vec<_>>()
-            .join("|")
+            .collect();
+        parts.push(format!("src:{}", mods::source_fingerprint(&self.repo.join("bridge"))));
+        parts.join("|")
     }
 
     /// The command that starts the game: `--launch-cmd`, else SMAPI directly, else through Steam.
@@ -206,9 +237,11 @@ impl Host for RealHost {
     }
 
     fn mod_stale(&self) -> bool {
-        let installed = self.game_dir.join("Mods").join(BRIDGE).join(format!("{BRIDGE}.dll")).exists();
+        let Some(installed) = mods::build_of(&self.installed_dll()) else { return true };
         let built_for = std::fs::read_to_string(self.stamp()).unwrap_or_default();
-        !installed || built_for.trim() != self.fingerprint()
+        // the stamp says what the last build was made from; the installed DLL must also be that build
+        let built = mods::build_of(&self.repo.join(".build").join("bridge").join(mods::BRIDGE_DLL));
+        built_for.trim() != self.fingerprint() || built.is_some_and(|b| b != installed)
     }
 
     fn rebuild_mod(&self) -> bool {
@@ -258,6 +291,29 @@ impl Host for RealHost {
         }
         None
     }
+
+    fn clean_mods(&self) -> Cleanup {
+        let dir = self.mods_dir();
+        let mut out = Cleanup::default();
+        for (path, why) in mods::strays(&dir) {
+            let shown = path.strip_prefix(&dir).unwrap_or(&path).display().to_string();
+            match mods::disable(&path) {
+                Ok(to) => {
+                    log_warning!(LOG, "disabled the mod {shown} ({why}): renamed to {} (rename it back to undo)", to.display());
+                    out.disabled.push(shown);
+                }
+                Err(e) => {
+                    log_error!(LOG, "could not disable the mod {shown} ({why}): {e}; remove it from {} by hand", dir.display());
+                    out.failed.push(shown);
+                }
+            }
+        }
+        out
+    }
+
+    fn installed_build(&self) -> Option<String> {
+        mods::build_of(&self.installed_dll())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -286,17 +342,57 @@ pub struct Supervisor {
     backoff: f64,
     mod_retry_at: f64,
     mod_backoff: f64,
+    /// why the game was last restarted to bring its mods up to date: never twice in a row for the same reason, so a
+    /// fix that did not take (a failed build, a mod that cannot be renamed) cannot restart the game over and over
+    refreshed: Option<String>,
     /// sleeps go through this (tests make them instant)
     pub sleep: fn(f64) -> Result<(), Interrupted>,
 }
 
 impl Supervisor {
     pub fn new(bot: Bot, host: Box<dyn Host>, args: SupervisorArgs) -> Supervisor {
-        Supervisor { bot, host, args, restarts: 0, backoff: 10.0, mod_retry_at: 0.0, mod_backoff: 300.0, sleep: base::sleep }
+        Supervisor { bot, host, args, restarts: 0, backoff: 10.0, mod_retry_at: 0.0, mod_backoff: 300.0, refreshed: None, sleep: base::sleep }
     }
 
     fn ping(&self) -> bool {
-        self.bot.game.borrow_mut().ping().is_ok()
+        self.ping_answer().is_some()
+    }
+
+    fn ping_answer(&self) -> Option<Value> {
+        self.bot.game.borrow_mut().ping().ok()
+    }
+
+    /// Disable the mods that must not run beside the bridge (when the bot looks after the mods).
+    fn clean_mods(&self) -> Cleanup {
+        if self.args.manage_game && self.args.heal_mod {
+            self.host.clean_mods()
+        } else {
+            Cleanup::default()
+        }
+    }
+
+    /// Why the running game should be restarted to bring its mods up to date (`answer`: its bridge's ping), if so.
+    fn outdated(&mut self, answer: &Value) -> Option<String> {
+        if !(self.args.manage_game && self.args.heal_mod) {
+            return None;
+        }
+        let cleanup = self.clean_mods();
+        if !cleanup.disabled.is_empty() {
+            return Some(format!("disabled {} (it was enabled when the game started)", cleanup.disabled.join(", ")));
+        }
+        let loaded: Vec<String> = answer["mods"].list().iter().map(|m| m.text()).filter(|id| mods::conflicting_id(id)).collect();
+        if !loaded.is_empty() && cleanup.failed.is_empty() {
+            return Some(format!("{} is loaded beside the bridge", loaded.join(", ")));
+        }
+        if self.host.mod_stale() && base::monotonic() >= self.mod_retry_at {
+            return Some("the bridge's code or the game changed since the bridge was built".to_string());
+        }
+        if let Some(installed) = self.host.installed_build() {
+            if answer["build"].text() != installed {
+                return Some("the game is running an older build of the bridge than the one installed".to_string());
+            }
+        }
+        None
     }
 
     /// Wait for the bridge; with `launched_at`, stop waiting as soon as SMAPI says it refused the bridge.
@@ -338,7 +434,18 @@ impl Supervisor {
     /// Block until the bridge answers, (re)launching the game as needed.
     pub fn ensure_game(&mut self) -> Result<(), Interrupted> {
         loop {
-            if self.ping() {
+            if let Some(answer) = self.ping_answer() {
+                match self.outdated(&answer) {
+                    Some(why) if self.refreshed.as_deref() != Some(why.as_str()) => {
+                        log_warning!(LOG, "restarting the game to bring its mods up to date: {why}");
+                        self.refreshed = Some(why);
+                        self.host.kill();
+                        (self.sleep)(3.0)?;
+                        continue;
+                    }
+                    Some(why) => log_warning!(LOG, "the game's mods are still not up to date ({why}); playing on"),
+                    None => self.refreshed = None,
+                }
                 self.backoff = 10.0;
                 return Ok(());
             }
@@ -349,6 +456,7 @@ impl Supervisor {
             }
             let mut launched_at = None;
             if !self.host.running() {
+                self.clean_mods();
                 if self.args.heal_mod && self.host.mod_stale() {
                     log_warning!(LOG, "the bridge is missing or older than the game; building it");
                     self.rebuild();
@@ -404,7 +512,8 @@ impl Supervisor {
                 return Ok(());
             }
             self.ensure_game()?;
-            let _ = self.bot.game.borrow_mut().act(&crate::client::Action::new("configure", serde_json::json!({"pause_when_unfocused": false, "mute": true})));
+            let settings = serde_json::json!({"pause_when_unfocused": false, "mute": true, "speed": self.bot.args.speed});
+            let _ = self.bot.game.borrow_mut().act(&crate::client::Action::new("configure", settings));
             match self.bot.run(left) {
                 Ok(()) => return Ok(()),
                 Err(BotError::Interrupted) => return Err(Interrupted),

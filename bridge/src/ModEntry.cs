@@ -4,10 +4,15 @@
 // and every answer is written after the frame has updated (UpdateTicked), so an action's answer already shows what it
 // did, and an answer the bot replies to at once reaches the very next frame (what the fishing minigame needs).
 // Because nothing is answered off the game thread, a hung game answers nothing: the bot's supervisor sees it.
+//
+// The ping (GET /) also says which build of the bridge this is (a hash of the DLL it was loaded from) and which mods
+// SMAPI loaded, so the bot can tell a game running an old bridge, or another mod that plays by itself, and restart it.
 
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using StardewModdingAPI;
@@ -22,12 +27,16 @@ namespace SdvBotBridge
         public int Port { get; set; } = 15540;
         /// <summary>Keep playing while the window is in the background.</summary>
         public bool KeepRunningUnfocused { get; set; } = true;
+        /// <summary>Updates per frame until the bot says otherwise (1: normal speed).</summary>
+        public int Speed { get; set; } = 1;
     }
 
     public class ModEntry : Mod
     {
         internal static ModEntry Instance;
         internal static IMonitor Log;
+        /// <summary>A hash of the DLL this bridge was loaded from.</summary>
+        internal static string Build = "";
         internal Config Config;
         private Server server;
         private readonly ConcurrentQueue<Request> incoming = new ConcurrentQueue<Request>();
@@ -38,8 +47,18 @@ namespace SdvBotBridge
             Instance = this;
             Log = Monitor;
             Config = helper.ReadConfig<Config>();
+            try
+            {
+                Build = Util.Fnv1a(File.ReadAllBytes(Path.Combine(helper.DirectoryPath, "SdvBotBridge.dll")));
+            }
+            catch (Exception ex)
+            {
+                Monitor.Log($"could not read this bridge's own DLL: {ex.Message}", LogLevel.Trace);
+            }
             var harmony = new Harmony(ModManifest.UniqueID);
             Fishing.Patch(harmony);
+            Speed.Patch(harmony);
+            Speed.Set(Config.Speed);
             helper.Events.GameLoop.UpdateTicking += OnUpdateTicking;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.GameLoop.SaveLoaded += (s, e) => Settings.Apply(Config);
@@ -106,7 +125,19 @@ namespace SdvBotBridge
             switch (req.Path)
             {
                 case "/":
-                    return new JObject { ["ok"] = true, ["bridge"] = "SdvBotBridge", ["version"] = "0.1.0", ["game"] = Game1.version, ["tick"] = Game1.ticks, ["ready"] = Context.IsWorldReady };
+                    return new JObject
+                    {
+                        ["ok"] = true,
+                        ["bridge"] = "SdvBotBridge",
+                        ["version"] = "0.1.0",
+                        ["build"] = Build,
+                        ["game"] = Game1.version,
+                        ["tick"] = Game1.ticks,
+                        ["ready"] = Context.IsWorldReady,
+                        ["speed"] = Speed.Factor,
+                        ["speed_now"] = Speed.LastFrame,
+                        ["mods"] = new JArray(Instance.Helper.ModRegistry.GetAll().Select(m => m.Manifest.UniqueID)),
+                    };
                 case "/state":
                     return Snapshot.State();
                 case "/map":

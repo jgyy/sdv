@@ -8,7 +8,8 @@
 //! - [`tasks`] carries out one task at a time (farm chores, fishing, mining, gifts, shops, crafting, donations),
 //! - [`nav`] finds paths inside a location and routes between locations,
 //! - [`learn`] tunes the planner's judgement calls from how much Perfection each season gained,
-//! - [`supervisor`] keeps the game and the bot alive (launch, freeze and crash detection, mod rebuilds).
+//! - [`supervisor`] keeps the game and the bot alive (launch, freeze and crash detection, mod rebuilds), with the rest
+//!   of what touches the machine in [`host`]: the Mods folder kept clean and current, the machine kept awake.
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
@@ -19,12 +20,12 @@ pub mod bot;
 pub mod cli;
 pub mod client;
 pub mod data;
+pub mod host;
 pub mod learn;
 pub mod nav;
 pub mod plan;
-pub mod service;
-pub mod supervisor;
 pub mod tasks;
 pub mod world;
 
 pub use client::{Action, Game, GameUnavailable};
+pub use host::{awake, mods, service, supervisor};

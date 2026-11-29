@@ -61,6 +61,7 @@ namespace SdvBotBridge
                 case "grab_all": return Menus.GrabAll();
                 case "buy": return Menus.Buy(body);
                 case "skip_event": return SkipEvent();
+                case "unstick": return Unstick();
                 case "sleep": return Sleep();
                 case "elevator": return Elevator(Util.Int(body, "level"));
                 case "leave_mine": return LeaveMine();
@@ -153,6 +154,34 @@ namespace SdvBotBridge
                 return Util.Error("no warp here");
             P.warpFarmer(w);
             return Util.Ok($"to {w.TargetName}");
+        }
+
+        /// <summary>
+        /// Free a player left frozen: mid-swing for good, or unable to move with no menu, cutscene or fishing to
+        /// explain it (another mod fighting over the player, an animation that never ended). The bot asks after
+        /// seconds of this; the game's own way out of any animation or action, then movement handed back.
+        /// </summary>
+        private static JObject Unstick()
+        {
+            if (Game1.activeClickableMenu != null || Game1.eventUp || Game1.CurrentEvent != null || Game1.dialogueUp)
+                return Util.Error("a menu or cutscene is up");
+            if (Game1.globalFade || Game1.fadeToBlack || Game1.newDay)
+                return Util.Error("the screen is fading");
+            if (P.CurrentTool is FishingRod rod && rod.inUse())
+                return Util.Error("fishing");
+            if (P.CanMove && !P.UsingTool)
+                return Util.Error("the player is not stuck");
+            bool wasUsing = P.UsingTool, couldMove = P.CanMove;
+            Fishing.Hold = false;
+            P.completelyStopAnimatingOrDoingAction();
+            P.forceCanMove();
+            P.UsingTool = false;
+            P.CanMove = true;
+            P.canReleaseTool = false;
+            P.toolPower.Value = 0;
+            P.controller = null;
+            ModEntry.Log.Log($"freed the player at {P.currentLocation?.Name} {P.TilePoint} (using a tool: {wasUsing}, could move: {couldMove})", LogLevel.Info);
+            return Util.Ok("freed the player");
         }
 
         private static JObject Face(JObject body)
@@ -486,8 +515,10 @@ namespace SdvBotBridge
                 config.KeepRunningUnfocused = !Util.Bool(body, "pause_when_unfocused");
             if (body["mute"] != null)
                 Settings.Muted = Util.Bool(body, "mute");
+            if (body["speed"] != null)
+                Speed.Set((int)Math.Round(body["speed"].ToObject<double>()));
             Settings.Apply(config);
-            return Util.Ok();
+            return new JObject { ["status"] = "ok", ["speed"] = Speed.Factor };
         }
     }
 }

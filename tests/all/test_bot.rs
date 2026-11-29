@@ -27,6 +27,7 @@ fn a_new_farm_is_planted_watered_harvested_and_shipped() {
     assert!(g.slept >= 5, "slept {} times", g.slept);
     assert_eq!(g.passed_out, 0, "never out past 2 am");
     assert!(g.shipped.contains(PARSNIP), "parsnips were harvested and shipped; refused: {:?}", &g.refused[g.refused.len().saturating_sub(10)..]);
+    assert!(!g.actions.iter().any(|a| a == "unstick"), "a player that is never frozen is never freed");
     // Pierre's was visited for more seeds
     assert!(g.actions.iter().any(|a| a.starts_with("buy")), "seeds were bought");
     // what the bot keeps between runs
@@ -58,6 +59,22 @@ fn a_frozen_game_is_reported() {
         Err(BotError::Frozen(_)) => {}
         other => panic!("expected the freeze to be noticed, got {other:?}"),
     }
+}
+
+#[test]
+fn a_frozen_player_is_freed_and_the_day_goes_on() {
+    let game = Rc::new(RefCell::new(FakeGame::new()));
+    let mut b = bot(&game, None);
+    b.args.unstick_after = 0.0;
+    // the new farm loads with the player frozen mid-swing, as when another mod fought over it
+    b.run(Some(0)).unwrap();
+    game.borrow_mut().stuck = true;
+    b.run(Some(1)).unwrap();
+    let g = game.borrow();
+    assert!(!g.stuck, "the player was freed");
+    assert!(g.actions.iter().any(|a| a == "unstick"));
+    assert!(g.slept >= 1, "and the day was played to bed");
+    assert!(g.dirt.values().any(|(_, c)| c.is_some()), "seeds went in after the player was freed");
 }
 
 #[test]

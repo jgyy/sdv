@@ -2,9 +2,12 @@
 # Builds the SdvBot bridge (bridge/, a SMAPI mod) and installs it into the game's Mods folder.
 # The Rust bot talks to the game through this mod.
 #
-#   scripts/install_mod.sh                       # build + install
-#   scripts/install_mod.sh --disable-conflicts   # ... and disable other auto-play mods (renamed, not deleted)
-#   scripts/install_mod.sh --remove              # uninstall
+#   scripts/install_mod.sh             # build + install, and disable mods that would fight it
+#   scripts/install_mod.sh --remove    # uninstall
+#
+# Mods that would fight the bridge are always disabled (renamed to .NAME.disabled, which SMAPI skips; rename back to
+# undo): other mods that play the game by themselves, and old copies of the bridge in other folders. The bot does
+# the same before every launch (src/host/mods.rs keeps the same list).
 #
 # Needs: the .NET SDK (6 or newer), Stardew Valley 1.6 with SMAPI 4 installed.
 # SDV_GAME_DIR overrides where the game is.
@@ -15,8 +18,11 @@ GAME_DIR="${SDV_GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/Stardew Vall
 MODS_DIR="$GAME_DIR/Mods"
 TARGET="$MODS_DIR/SdvBotBridge"
 OUT="$REPO/.build/bridge"
-# Other mods that play the game by themselves: two players at once fight over every move.
-CONFLICTS=(StardewBot)
+BRIDGE_ID="jgyy.SdvBotBridge"
+# Other mods that play the game by themselves, by SMAPI id: two players at once fight over every move.
+CONFLICT_IDS=(jgyy.StardewBot)
+# ... and by folder name, for a copy whose manifest has no readable id.
+CONFLICT_DIRS=(StardewBot)
 
 if [[ ! -e "$GAME_DIR/Stardew Valley.dll" ]]; then
     echo "Stardew Valley not found at: $GAME_DIR" >&2
@@ -27,6 +33,15 @@ if [[ ! -e "$GAME_DIR/StardewModdingAPI.dll" ]]; then
     echo "SMAPI is not installed in $GAME_DIR (https://smapi.io)." >&2
     exit 1
 fi
+
+case "${1:-}" in
+    "" | --disable-conflicts) ;; # (conflicts are always disabled now; the old flag is still accepted)
+    --remove) ;;
+    *)
+        echo "usage: $0 [--remove]" >&2
+        exit 2
+        ;;
+esac
 
 if [[ "${1:-}" == "--remove" ]]; then
     rm -rf "$TARGET"
@@ -40,18 +55,67 @@ mkdir -p "$TARGET"
 cp "$OUT/SdvBotBridge.dll" "$TARGET/"
 cp "$REPO/bridge/manifest.json" "$TARGET/"
 
-for name in "${CONFLICTS[@]}"; do
-    dir="$MODS_DIR/$name"
-    [[ -d "$dir" ]] || continue
-    if [[ "${1:-}" == "--disable-conflicts" ]]; then
-        # SMAPI skips folders whose name starts with a dot; renaming it back turns it on again
-        mv "$dir" "$MODS_DIR/.$name.disabled"
-        echo "Disabled $name (renamed to $MODS_DIR/.$name.disabled)"
+# A manifest's UniqueID (SMAPI allows comments in manifests, so no strict JSON parser).
+unique_id() {
+    grep -oiE '"UniqueID"[[:space:]]*:[[:space:]]*"[^"]*"' "$1" | head -n1 | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/'
+}
+
+# Rename a mod folder so SMAPI skips it: .NAME.disabled (.NAME.disabled.2, ... when taken).
+disable() {
+    local dir="$1" why="$2" parent name target n=2
+    parent="$(dirname "$dir")"
+    name="$(basename "$dir")"
+    target="$parent/.$name.disabled"
+    while [[ -e "$target" ]]; do
+        target="$parent/.$name.disabled.$n"
+        n=$((n + 1))
+    done
+    if mv "$dir" "$target"; then
+        echo "Disabled ${dir#"$MODS_DIR"/} ($why): renamed to $target"
     else
-        echo "WARNING: $dir is another mod that plays the game by itself; it will fight the bot." >&2
-        echo "         Disable it with: scripts/install_mod.sh --disable-conflicts" >&2
+        echo "WARNING: could not disable $dir ($why); remove it by hand" >&2
     fi
-done
+}
+
+# Every enabled mod folder (SMAPI's way: a folder with a manifest is a mod; dot-folders are skipped).
+while IFS= read -r -d '' manifest; do
+    dir="$(dirname "$manifest")"
+    [[ -d "$dir" ]] || continue # inside a folder disabled a moment ago
+    [[ "$dir" == "$TARGET" ]] && continue
+    case "${dir#"$MODS_DIR"/}" in .* | */.*) continue ;; esac
+    # a folder inside another mod is not a mod of its own to SMAPI
+    up="$(dirname "$dir")"
+    nested=0
+    while [[ "$up" == "$MODS_DIR"/* ]]; do
+        if [[ -f "$up/manifest.json" ]]; then
+            nested=1
+            break
+        fi
+        up="$(dirname "$up")"
+    done
+    ((nested)) && continue
+    id="$(unique_id "$manifest")"
+    name="$(basename "$dir")"
+    lower_id="${id,,}"
+    if [[ "$lower_id" == "${BRIDGE_ID,,}" ]]; then
+        disable "$dir" "an old copy of the bridge"
+        continue
+    fi
+    for c in "${CONFLICT_IDS[@]}"; do
+        if [[ "$lower_id" == "${c,,}" ]]; then
+            disable "$dir" "it plays the game by itself and fights the bot"
+            continue 2
+        fi
+    done
+    if [[ -z "$id" ]]; then
+        for c in "${CONFLICT_DIRS[@]}"; do
+            if [[ "${name,,}" == "${c,,}" ]]; then
+                disable "$dir" "it plays the game by itself and fights the bot"
+                continue 2
+            fi
+        done
+    fi
+done < <(find "$MODS_DIR" -mindepth 2 -maxdepth 5 -name manifest.json -print0)
 
 cat <<EOF
 
