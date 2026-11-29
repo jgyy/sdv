@@ -12,7 +12,7 @@ pub mod menus;
 pub mod mine;
 pub mod plot;
 
-pub use errands::{craft, donate, shop, social, upkeep};
+pub use errands::{crabpot, craft, donate, shop, social, upkeep};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,10 @@ pub trait Task {
     fn deadline(&self) -> Option<i64> {
         None
     }
+    /// Never possible on this day (the shop it needs does not open): not worth planning.
+    fn shut_today(&self, _clock: &crate::world::Clock) -> bool {
+        false
+    }
     /// The game time (hhmm) it cannot start before (a shop's opening); the bot does something else until then.
     fn not_before(&self) -> Option<i64> {
         None
@@ -66,6 +70,10 @@ pub trait Task {
     /// that got nothing done is not tried again that day.
     fn achieved(&self) -> Option<i64> {
         None
+    }
+    /// Is this task the one working the fishing rod?
+    fn fishes(&self) -> bool {
+        false
     }
     /// A chance to handle a menu the task opened (a shop, a bundle note); `None` leaves it to the usual handling.
     fn on_menu(&mut self, _ctx: &mut Ctx) -> Option<Step> {
@@ -81,6 +89,10 @@ pub struct Maps {
     /// each grid's connected areas, worked out when first needed
     areas: HashMap<String, Rc<Areas>>,
     graph: Option<Rc<WorldGraph>>,
+    /// doors that would not open today: (location, tile)
+    shut: HashSet<(String, Pos)>,
+    /// places a villager could not be got to today (a bedroom kept from strangers)
+    barred: HashSet<String>,
     /// where each villager is: (when it was asked, the answer)
     npcs: Option<(f64, Rc<Value>)>,
 }
@@ -113,10 +125,29 @@ impl Maps {
         self.stale.insert(name.to_string());
     }
 
-    /// Forget every grid (a new day: crops grew, debris spawned).
+    /// Forget every grid (a new day: crops grew, debris spawned, shops open again).
     pub fn forget(&mut self) {
         self.stale.extend(self.grids.keys().cloned());
         self.npcs = None;
+        self.shut.clear();
+        self.barred.clear();
+    }
+
+    pub fn bar(&mut self, location: &str) {
+        self.barred.insert(location.to_string());
+    }
+
+    pub fn barred(&self, location: &str) -> bool {
+        self.barred.contains(location)
+    }
+
+    /// The door at `at` stayed shut (a closing day, a locked house): routes go without it until tomorrow.
+    pub fn shut_door(&mut self, location: &str, at: Pos) {
+        self.shut.insert((location.to_string(), at));
+    }
+
+    pub fn shut_doors(&self) -> HashSet<(String, Pos)> {
+        self.shut.clone()
     }
 
     pub fn graph(&mut self, game: &mut dyn Game) -> Result<Rc<WorldGraph>, GameUnavailable> {
@@ -183,6 +214,14 @@ impl Memory {
         }
     }
 
+    /// The farm being played: what is remembered about another farm (its plot, its chest) is forgotten.
+    pub fn bind(&mut self, game_id: &str) {
+        if !game_id.is_empty() && self.recall("game").as_str() != Some(game_id) {
+            self.keep.clear();
+            self.note("game", json!(game_id));
+        }
+    }
+
     /// A new day: forget what failed yesterday.
     pub fn new_day(&mut self, day: i64) {
         if self.day != day {
@@ -210,6 +249,10 @@ impl Memory {
 
     pub fn note(&mut self, key: &str, value: Value) {
         self.keep.insert(key.to_string(), value);
+    }
+
+    pub fn forget(&mut self, key: &str) {
+        self.keep.remove(key);
     }
 
     pub fn recall(&self, key: &str) -> &Value {
@@ -288,6 +331,10 @@ pub struct Sequence {
 }
 
 impl Task for Sequence {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        self.tasks.iter().any(|t| t.shut_today(clock))
+    }
+
     fn name(&self) -> String {
         self.label.clone()
     }
@@ -309,8 +356,14 @@ impl Task for Sequence {
         self.tasks.first_mut().and_then(|t| t.on_menu(ctx))
     }
 
+    /// The latest opening of any step still to do: a fetch before a shop visit does not set off before the shop.
     fn not_before(&self) -> Option<i64> {
-        self.tasks.first().and_then(|t| t.not_before())
+        self.tasks.iter().filter_map(|t| t.not_before()).max()
+    }
+
+    /// The earliest closing of any step still to do.
+    fn deadline(&self) -> Option<i64> {
+        self.tasks.iter().filter_map(|t| t.deadline()).min()
     }
 }
 

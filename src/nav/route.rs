@@ -7,8 +7,9 @@ use std::collections::{BinaryHeap, HashMap};
 use serde_json::Value;
 
 use crate::base::JsonExt;
+use crate::data::calendar;
 use crate::world::map::distance;
-use crate::world::Pos;
+use crate::world::{Clock, Pos};
 
 /// One way out of a location.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +75,11 @@ impl WorldGraph {
 
     pub fn add(&mut self, link: Link) {
         self.links.entry(link.from.clone()).or_default().push(link);
+    }
+
+    /// Does the exit at `exit` in `location` lead onto a festival's ground?
+    pub fn leads_to_festival(&self, location: &str, exit: Pos, clock: &Clock) -> bool {
+        self.links.get(location).into_iter().flatten().any(|l| l.exit() == exit && calendar::festival_at(clock, &l.to))
     }
 
     pub fn knows(&self, location: &str) -> bool {
@@ -150,6 +156,7 @@ impl WorldGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::Clock;
     use serde_json::json;
 
     fn graph() -> WorldGraph {
@@ -189,6 +196,17 @@ mod tests {
         let woods_only = |loc: &str, _: Pos, exit: Pos| loc != "Backwoods" || exit != (50, 28);
         assert_eq!(hops(g.route_within("Backwoods", (48, 14), "Farm", 1000, &woods_only)), vec!["Farm"]);
         assert_eq!(hops(g.route_within("Mountain", (2, 13), "Farm", 1000, &woods_only)), vec!["Backwoods", "Farm"], "and further along the route");
+    }
+
+    #[test]
+    fn a_festival_shuts_its_ground() {
+        let g = graph();
+        // the Egg Festival, in the town, early in the morning: no way through it to the shop
+        let egg = Clock { season: crate::world::Season::Spring, day: 13, time: 620, ..Clock::default() };
+        assert!(g.leads_to_festival("BusStop", (34, 23), &egg));
+        assert!(!g.leads_to_festival("BusStop", (0, 23), &egg));
+        let open = |loc: &str, _: Pos, exit: Pos| !g.leads_to_festival(loc, exit, &egg);
+        assert!(g.route_within("Farm", (64, 15), "SeedShop", 1000, &open).is_none());
     }
 
     #[test]

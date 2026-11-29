@@ -58,7 +58,11 @@ impl Collection {
         }
     }
 
+    /// Collections are of objects: a big craftable or a ring with the same number is another thing.
     pub fn is_missing(&self, id: &str) -> bool {
+        if id.starts_with('(') && !id.starts_with("(O)") {
+            return false;
+        }
         let b = crate::world::item::bare(id);
         self.missing.iter().any(|m| m == id || crate::world::item::bare(m) == b)
     }
@@ -114,6 +118,8 @@ pub struct Center {
     /// bundle index -> filled slots
     pub bundles: HashMap<i64, Vec<bool>>,
     pub areas: Vec<bool>,
+    /// which areas show a note now (empty when the bridge does not say)
+    pub notes: Vec<bool>,
     /// the door is open (after the first visit's cutscene)
     pub unlocked: bool,
     /// the Wizard has taught the player to read the Junimos' notes
@@ -184,6 +190,7 @@ impl Progress {
             center: Center {
                 bundles: cc["bundles"].entries().filter_map(|(k, slots)| Some((k.parse().ok()?, slots.list().iter().map(|b| b.flag()).collect()))).collect(),
                 areas: cc["areas"].list().iter().map(|b| b.flag()).collect(),
+                notes: cc["notes"].list().iter().map(|b| b.flag()).collect(),
                 unlocked: cc["unlocked"].flag(),
                 can_read: cc["can_read"].flag(),
                 joja: cc["joja"].flag(),
@@ -349,6 +356,7 @@ mod tests {
         assert_eq!(p.friends_to_max().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["Lewis"]);
         assert_eq!(p.monsters_left().count(), 1);
         assert!(p.shipped.is_missing("(O)190"));
+        assert!(!p.shipped.is_missing("(BC)190"), "a big craftable of the same number");
         assert_eq!(p.center.bundles[&0], vec![true, false]);
         assert!(b.summary().starts_with("25.5% (shipped 2/4"));
     }

@@ -8,6 +8,7 @@
 //! | `GET /map?location=Farm` | a location's tiles (passable, water, tillable, objects) with its warps, doors and shop counters |
 //! | `GET /graph` | every location's warps and doors, to route between locations |
 //! | `GET /npcs` | where every villager is and how the player stands with them |
+//! | `GET /chests` | the farm's chests and what they hold |
 //! | `GET /progress` | the Perfection tracker's inputs: items shipped, fish, recipes, friends, skills, stardrops, bundles |
 //! | `GET /data?name=Data/Crops` | one of the game's data assets as JSON |
 //! | `POST /act {"action": .., ...}` | one action; `{"status": "ok"}` or `{"status": "error", "error": ..}` |
@@ -98,6 +99,9 @@ pub trait Game {
     }
     fn npcs(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/npcs")
+    }
+    fn chests(&mut self) -> Result<Value, GameUnavailable> {
+        self.get("/chests")
     }
     fn progress(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/progress")

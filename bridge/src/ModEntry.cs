@@ -14,6 +14,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using HarmonyLib;
+using Microsoft.Xna.Framework.Audio;
 using Newtonsoft.Json.Linq;
 using StardewModdingAPI;
 using StardewModdingAPI.Events;
@@ -27,6 +28,8 @@ namespace SdvBotBridge
         public int Port { get; set; } = 15540;
         /// <summary>Keep playing while the window is in the background.</summary>
         public bool KeepRunningUnfocused { get; set; } = true;
+        /// <summary>No sound while another window has the focus.</summary>
+        public bool MuteWhenUnfocused { get; set; } = true;
         /// <summary>Updates per frame until the bot says otherwise (1: normal speed).</summary>
         public int Speed { get; set; } = 1;
     }
@@ -62,6 +65,12 @@ namespace SdvBotBridge
             helper.Events.GameLoop.UpdateTicking += OnUpdateTicking;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.GameLoop.SaveLoaded += (s, e) => Settings.Apply(Config);
+            // a walk still under way when the farmer passed out would carry on into the new day, in another place
+            helper.Events.GameLoop.DayStarted += (s, e) =>
+            {
+                if (Game1.player != null)
+                    Game1.player.controller = null;
+            };
             helper.Events.GameLoop.GameLaunched += (s, e) => Settings.Apply(Config);
             server = new Server(Config.Host, Config.Port, incoming, Monitor);
             server.Start();
@@ -97,6 +106,9 @@ namespace SdvBotBridge
         private void OnUpdateTicked(object sender, UpdateTickedEventArgs e)
         {
             Fishing.AfterFrame();
+            Actions.AfterFrame();
+            // after the frame's own updates, so this has the last word on what is heard
+            Settings.Follow(!Config.MuteWhenUnfocused || Game1.game1.IsActive);
             // a request that came in during the frame's update is answered now too (it had nothing to apply)
             while (incoming.TryPeek(out var late) && late.Method == "GET")
             {
@@ -136,10 +148,17 @@ namespace SdvBotBridge
                         ["ready"] = Context.IsWorldReady,
                         ["speed"] = Speed.Factor,
                         ["speed_now"] = Speed.LastFrame,
+                        ["focused"] = Game1.game1.IsActive,
+                        ["audible"] = !Settings.Silenced,
+                        ["volume"] = Game1.options == null ? null : new JArray(Game1.options.musicVolumeLevel, Game1.options.soundVolumeLevel, Game1.options.ambientVolumeLevel, Game1.options.footstepVolumeLevel),
                         ["mods"] = new JArray(Instance.Helper.ModRegistry.GetAll().Select(m => m.Manifest.UniqueID)),
                     };
                 case "/state":
                     return Snapshot.State();
+                case "/chests":
+                    return Snapshot.Chests();
+                case "/events":
+                    return Snapshot.Events(req.Query("location"));
                 case "/map":
                     return Maps.Map(req.Query("location"));
                 case "/graph":
@@ -156,10 +175,13 @@ namespace SdvBotBridge
         }
     }
 
-    /// <summary>Settings the bot needs whatever the player chose: keep running in the background, no sound.</summary>
+    /// <summary>Settings the bot asks for whatever the save says: keep running in the background, and the volume.</summary>
     internal static class Settings
     {
-        public static bool Muted;
+        /// <summary>Every volume slider, 0 to 1; null leaves them as the player set them.</summary>
+        public static float? Volume;
+        /// <summary>The window is not focused and nothing is to be heard.</summary>
+        public static bool Silenced { get; private set; }
 
         public static void Apply(Config config)
         {
@@ -167,13 +189,55 @@ namespace SdvBotBridge
                 return;
             if (config.KeepRunningUnfocused)
                 Game1.options.pauseWhenOutOfFocus = false;
-            if (Muted)
+            if (Volume is float v)
             {
-                Game1.options.musicVolumeLevel = 0f;
-                Game1.options.soundVolumeLevel = 0f;
-                Game1.options.ambientVolumeLevel = 0f;
-                Game1.options.footstepVolumeLevel = 0f;
+                // the options (saved with the game) and the sound engine, as the options menu's sliders set both
+                Game1.options.musicVolumeLevel = v;
+                Game1.options.soundVolumeLevel = v;
+                Game1.options.ambientVolumeLevel = v;
+                Game1.options.footstepVolumeLevel = v;
+                if (!Silenced)
+                    Sliders();
             }
+        }
+
+        /// <summary>
+        /// Heard only when asked to be (the window is focused). The sound engine alone is turned down, so the sliders,
+        /// and the save that keeps them, stay as they are. Every frame while silent: the game turns some back up by itself.
+        /// </summary>
+        public static void Follow(bool audible)
+        {
+            if (Game1.options == null)
+                return;
+            if (!audible)
+            {
+                Silenced = true;
+                SoundEffect.MasterVolume = 0f;
+                Engine(0f, 0f, 0f, 0f);
+            }
+            else if (Silenced)
+            {
+                Silenced = false;
+                SoundEffect.MasterVolume = 1f;
+                Sliders();
+            }
+        }
+
+        /// <summary>The sound engine at what the sliders say.</summary>
+        private static void Sliders()
+        {
+            var o = Game1.options;
+            Engine(o.musicVolumeLevel, o.soundVolumeLevel, o.ambientVolumeLevel, o.footstepVolumeLevel);
+        }
+
+        private static void Engine(float music, float sound, float ambient, float footsteps)
+        {
+            Game1.musicPlayerVolume = music;
+            Game1.ambientPlayerVolume = ambient;
+            Game1.musicCategory.SetVolume(music);
+            Game1.soundCategory.SetVolume(sound);
+            Game1.ambientCategory.SetVolume(ambient);
+            Game1.footstepCategory.SetVolume(footsteps);
         }
     }
 }

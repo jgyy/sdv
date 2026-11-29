@@ -8,7 +8,7 @@ pub mod route;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
-use crate::world::map::{distance, facing, Grid};
+use crate::world::map::{distance, facing, Grid, Tile};
 use crate::world::Pos;
 
 pub use areas::Areas;
@@ -83,6 +83,76 @@ pub fn path_to(grid: &Grid, from: Pos, to: Pos, avoid: &Avoid) -> Option<Vec<Pos
                 cost.insert(next, ng);
                 came.insert(next, here);
                 open.push(Reverse((ng + 10 * distance(next, to), ng, next)));
+            }
+        }
+    }
+    None
+}
+
+/// The way off a blocked tile (the game wakes the farmer in the bed, whose tiles are furniture to the map): across
+/// furniture to the nearest open ground. `None` from open ground, or with no way off.
+pub fn way_out(grid: &Grid, from: Pos, avoid: &Avoid) -> Option<Vec<Pos>> {
+    if grid.passable(from.0, from.1) {
+        return None;
+    }
+    let mut came: HashMap<Pos, Pos> = HashMap::new();
+    let mut queue = VecDeque::from([from]);
+    while let Some(here) = queue.pop_front() {
+        for next in grid.neighbours(here) {
+            if next == from || came.contains_key(&next) || avoid.contains(next) || grid.at(next.0, next.1) == Tile::Wall {
+                continue;
+            }
+            came.insert(next, here);
+            if grid.passable(next.0, next.1) {
+                let mut path = vec![next];
+                while let Some(&prev) = came.get(path.last()?).filter(|p| **p != from) {
+                    path.push(prev);
+                }
+                path.reverse();
+                return Some(path);
+            }
+            queue.push_back(next);
+        }
+    }
+    None
+}
+
+/// What walking through a tile of debris costs, in steps: go round unless there is no way round.
+const CLEARING: i64 = 40;
+
+/// A way from `from` to `to` (or next to it) clearing weeds, stones and twigs that stand in it: the walk up to the first
+/// piece of debris, and that piece's tile. `None` when even clearing opens no way, or there is nothing to clear.
+pub fn clear_towards(grid: &Grid, from: Pos, to: Pos, beside: bool) -> Option<(Vec<Pos>, Pos)> {
+    let mut open = BinaryHeap::from([Reverse((0i64, from))]);
+    let mut cost: HashMap<Pos, i64> = HashMap::from([(from, 0)]);
+    let mut came: HashMap<Pos, Pos> = HashMap::new();
+    while let Some(Reverse((g, here))) = open.pop() {
+        if here == to || (beside && distance(here, to) == 1) {
+            let mut path = vec![here];
+            while let Some(&prev) = came.get(path.last()?) {
+                path.push(prev);
+            }
+            path.reverse();
+            // the walk ends before the first debris (the start is where the player stands)
+            let first = path.iter().skip(1).position(|p| grid.at(p.0, p.1).debris())? + 1;
+            return Some((path[1..first].to_vec(), path[first]));
+        }
+        if g > cost[&here] {
+            continue;
+        }
+        for next in grid.neighbours(here) {
+            let tile = grid.at(next.0, next.1);
+            let step = if tile.passable() {
+                1
+            } else if tile.debris() && next != to {
+                CLEARING
+            } else {
+                continue;
+            };
+            if cost.get(&next).is_none_or(|c| g + step < *c) {
+                cost.insert(next, g + step);
+                came.insert(next, here);
+                open.push(Reverse((g + step, next)));
             }
         }
     }
@@ -186,6 +256,14 @@ mod tests {
     }
 
     #[test]
+    fn out_of_the_bed() {
+        let g = Grid::from_rows("FarmHouse", &["#######", "#..OO##", "#..OO##", "#######"]);
+        assert_eq!(way_out(&g, (4, 1), &Avoid::none()), Some(vec![(3, 1), (2, 1)]));
+        assert_eq!(way_out(&g, (1, 1), &Avoid::none()), None, "on open ground already");
+        assert_eq!(way_out(&g, (4, 1), &Avoid(HashSet::from([(3, 1)]))), Some(vec![(4, 2), (3, 2), (2, 2)]));
+    }
+
+    #[test]
     fn finds_the_short_way_round() {
         let g = grid();
         let p = path_to(&g, (1, 1), (8, 5), &Avoid::none()).unwrap();
@@ -218,6 +296,18 @@ mod tests {
         // already there: an empty path
         let (path, stand, _) = path_next_to(&g, (3, 5), (4, 5), &Avoid::none()).unwrap();
         assert!(path.is_empty() && stand == (3, 5));
+    }
+
+    #[test]
+    fn clears_a_way_through_debris() {
+        let g = Grid::from_rows("Farm", &["#######", "#..S..#", "#..W..#", "#######"]);
+        assert!(path_to(&g, (1, 1), (5, 1), &Avoid::none()).is_none());
+        let (walk, debris) = clear_towards(&g, (1, 1), (5, 1), false).unwrap();
+        assert_eq!(walk, vec![(2, 1)]);
+        assert_eq!(debris, (3, 1));
+        let (walk, debris) = clear_towards(&g, (2, 1), (5, 1), true).unwrap();
+        assert!(walk.is_empty() && debris == (3, 1));
+        assert!(clear_towards(&Grid::from_rows("Farm", &["#####", "#.#.#", "#####"]), (1, 1), (3, 1), false).is_none());
     }
 
     #[test]

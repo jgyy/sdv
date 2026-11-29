@@ -21,12 +21,39 @@ use crate::data::perfection::Progress;
 use crate::data::GameData;
 use crate::learn::Learner;
 use crate::logging::Logger;
+use crate::plan::keep::Keep;
 use crate::plan::{self, DayLog, Inputs};
+use crate::tasks::goto::WALK_PATIENCE;
+use crate::tasks::mine::MEAL_ROOM;
 use crate::tasks::{menus, upkeep::Sleep, Ctx, Maps, Memory, Step, Task};
-use crate::world::{Fishing, Tool, World};
+use crate::world::map::distance;
+use crate::world::{Fishing, Item, ItemKind, Pos, Storage, Tool, World, MEAL_PRICE};
 use crate::{log_debug, log_info, log_warning};
 
 static LOG: Logger = Logger::new("sdvbot");
+
+/// Eat below this share of energy or health, anything worth no more than [`SNACK_PRICE`].
+const EAT_ENERGY: f64 = 0.15;
+const EAT_HEALTH: f64 = 0.4;
+const SNACK_PRICE: i64 = 90;
+/// How early an errand sets off for a shop not yet open (hhmm): waiting at the door beats a long block started just
+/// before, which the errand would then cut short.
+const ERRAND_EARLY: i64 = 100;
+/// How long before a shop shuts its errand must be under way (hhmm).
+const ERRAND_ROOM: i64 = 300;
+/// Seconds a notice with nothing to choose may stay before it is closed rather than clicked.
+const NOTICE_PATIENCE: f64 = 5.0;
+/// Times running one errand may bring the same box back before it is dropped.
+const SAME_BOX_LIMIT: u32 = 3;
+/// Looks a dialogue box is given to finish opening before it is clicked regardless (about a second).
+const OPENING_LOOKS: i64 = 30;
+/// Looks, half a second apart, a new date waits for the night's screens before the day is planned.
+const NIGHT_SETTLE: i64 = 4;
+/// Seconds one menu may stay up, whatever is done about it, before it is just closed.
+const MENU_PATIENCE: f64 = 45.0;
+/// Seconds frozen in the Mines before being freed (a swing takes under half a second; one a monster's hit cut off
+/// never ends).
+const MINE_PATIENCE: f64 = 1.2;
 
 /// The game, shared with the supervisor (which pings it) and with tests (which read what their fake game was asked).
 pub type SharedGame = Rc<RefCell<dyn Game>>;
@@ -145,6 +172,8 @@ pub struct Bot {
     pub args: BotArgs,
     pub data: Option<GameData>,
     pub progress: Progress,
+    /// the farm's chest, read each morning and before the evening
+    pub storage: Option<Storage>,
     pub learner: Learner,
     pub mem: Memory,
     pub maps: Maps,
@@ -168,6 +197,16 @@ pub struct Bot {
     watchdog: Watchdog,
     /// since when (by the bot's clock) the player has looked frozen
     frozen_since: Option<f64>,
+    /// where a walk was last seen, and since when
+    walk_at: Option<(Pos, f64)>,
+    /// the menu on screen, and since when
+    menu_since: Option<(String, f64)>,
+    /// the last box that had to be closed, under which errand, and how many times running
+    closed: Option<(String, u32)>,
+    /// quiet looks seen since the date changed
+    new_day_looks: i64,
+    /// looks at a dialogue box still opening
+    opening_looks: i64,
     /// the clock this bot runs on (tests replace it)
     pub clock: fn() -> f64,
     /// how the bot waits between looks (tests make it instant)
@@ -187,6 +226,7 @@ impl Bot {
             args,
             data: None,
             progress: Progress::default(),
+            storage: None,
             learner,
             mem,
             maps: Maps::default(),
@@ -203,6 +243,11 @@ impl Bot {
             failures_in_a_row: 0,
             watchdog: Watchdog::default(),
             frozen_since: None,
+            walk_at: None,
+            menu_since: None,
+            closed: None,
+            new_day_looks: 0,
+            opening_looks: 0,
             clock: base::monotonic,
             sleeper: base::sleep,
             step_limit: None,
@@ -268,19 +313,41 @@ impl Bot {
             if world.title || !world.ready {
                 return self.title(&world);
             }
-            let step = if world.menu.is_some() || world.event.is_some() {
+            let stale = self.stale_menu(&world);
+            let step = if let Some(step) = stale {
+                step
+            } else if self.still_opening(&world) {
+                // a dialogue box takes no answer until it has opened
+                return Ok(self.scaled(0.3));
+            } else if world.menu.is_some() || world.event.is_some() {
+                self.new_day_looks = 0;
                 self.frozen_since = None;
                 self.with_ctx(&world, |task, ctx| task.and_then(|t| t.on_menu(ctx))).flatten().unwrap_or_else(|| menus::handle(&world))
-            } else if let Some(step) = self.unstick(&world) {
+            } else if let Some(step) = off_the_map(&world).or_else(|| self.jammed_walk(&world)).or_else(|| self.unstick(&world)) {
+                step
+            } else if let Some(step) = self.eat(&world) {
+                step
+            } else if let Some(step) = throw_away(&world) {
                 step
             } else {
                 if world.clock.day_number() != self.day {
+                    // the night's screens (shipping, level ups) can come up a moment after the new date shows: a day
+                    // planned then has its first walks run into them
+                    self.new_day_looks += 1;
+                    if self.day > 0 && self.new_day_looks <= NIGHT_SETTLE {
+                        return Ok(0.5);
+                    }
+                    self.new_day_looks = 0;
                     self.start_day(&world)?;
                 }
                 self.pick_task(&world);
-                match self.with_ctx(&world, |task, ctx| task.map(|t| t.step(ctx))) {
-                    Some(Some(step)) => step,
-                    _ => return Ok(self.scaled(self.args.poll)),
+                if let Some(step) = self.leftover_fishing(&world) {
+                    step
+                } else {
+                    match self.with_ctx(&world, |task, ctx| task.map(|t| t.step(ctx))) {
+                        Some(Some(step)) => step,
+                        _ => return Ok(self.scaled(self.args.poll)),
+                    }
                 }
             };
             match self.carry_out(step, &mut world)? {
@@ -316,7 +383,7 @@ impl Bot {
                     self.failures_in_a_row = 0;
                 }
                 // the minigame answers with its next frame: play it without a full look
-                if answer["fishing"]["phase"].s() == "minigame" && world.menu.is_none() && self.current.is_some() {
+                if answer["fishing"]["phase"].s() == "minigame" && world.menu.as_ref().is_none_or(|m| m.kind == "BobberBar") && self.current.is_some() {
                     world.fishing = parse_fishing(&answer["fishing"]);
                     world.tick = answer["tick"].int_or(world.tick);
                     return Ok(None);
@@ -326,14 +393,14 @@ impl Bot {
             Step::Wait(s) => Ok(Some(self.scaled(s.clamp(0.0, 2.0)))),
             Step::Done => {
                 if let Some(task) = self.current.take() {
-                    log_info!(LOG, "done: {}", task.name());
+                    log_info!(LOG, "done: {}{}", task.name(), outcome(task.achieved(), world));
                     self.last_achieved = task.achieved();
                 }
                 Ok(Some(0.0))
             }
             Step::Fail(why) => {
                 if let Some(task) = self.current.take() {
-                    log_warning!(LOG, "gave up on \"{}\": {}", task.name(), why);
+                    log_warning!(LOG, "gave up on \"{}\"{}: {}", task.name(), outcome(task.achieved(), world), why);
                     self.last_achieved = task.achieved();
                 }
                 Ok(Some(0.0))
@@ -387,6 +454,7 @@ impl Bot {
         let raw = self.game.borrow_mut().progress()?;
         let previous = self.progress.breakdown().percent();
         self.progress = Progress::parse(&raw);
+        self.look_in_chest()?;
         let b = self.progress.breakdown();
         if self.day > 0 {
             self.record_day(world, previous, b.percent());
@@ -399,6 +467,7 @@ impl Bot {
         self.day = world.clock.day_number();
         self.days_started += 1;
         self.daylog = DayLog { day: self.day, ..DayLog::default() };
+        self.mem.bind(&world.game_id);
         self.mem.new_day(self.day);
         self.maps.forget();
         self.queue.clear();
@@ -414,8 +483,12 @@ impl Bot {
             }
         };
         let data = self.data.as_ref().expect("loaded above");
-        let inputs = Inputs { world, data, progress: &self.progress, knobs: &self.learner.knobs };
+        let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
         let tasks = plan::morning(&inputs, &mut self.mem, farm.as_deref());
+        self.daylog.want_chest = self.mem.recall("chest").is_null();
+        let knows = |name: &str| self.progress.known_crafting.iter().any(|r| r == name);
+        self.daylog.want_scarecrow = self.mem.recall("scarecrow").is_null() && knows("Scarecrow");
+        self.daylog.want_furnace = self.mem.recall("furnace").is_null() && knows("Furnace");
         let names: Vec<String> = tasks.iter().map(|t| t.name()).collect();
         log_info!(LOG, "morning: {}", names.join("; "));
         self.queue.extend(tasks);
@@ -428,7 +501,7 @@ impl Bot {
         // past the deadline: drop the task (a fish on the line is landed first)
         if let Some(task) = &self.current {
             if task.deadline().is_some_and(|d| world.clock.time >= d) && world.fishing.phase != "minigame" {
-                log_info!(LOG, "out of time for \"{}\"", task.name());
+                log_info!(LOG, "out of time for \"{}\"{}", task.name(), outcome(task.achieved(), world));
                 self.last_achieved = task.achieved();
                 self.current = None;
             }
@@ -444,23 +517,28 @@ impl Bot {
             return;
         }
         let now = world.clock.time;
-        // a block that ended at once found nothing to do: not again today
+        // a block that got nothing done found nothing to do: not again today
         if let Some((label, started)) = self.block.take() {
             let quick = crate::world::minutes_of(now) - crate::world::minutes_of(started) < plan::EMPTY_BLOCK;
-            if quick || self.last_achieved == Some(0) {
+            // (a full backpack is not the block's fault: it may be tried again once there is room)
+            let full = world.free_slots() == 0 && label != plan::TIDY;
+            if world.free_slots() == 0 && label == plan::TIDY {
+                self.daylog.stayed_full += 1;
+            }
+            if self.last_achieved.map_or(quick, |n| n <= 0) && !full {
                 self.daylog.exhausted.insert(label);
             }
         }
         self.last_achieved = None;
         // errands whose time has come go first, in the order they were planned
-        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later).into_iter().partition(|t| t.not_before().is_none_or(|at| now >= at - 30));
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later).into_iter().partition(|t| t.not_before().is_none_or(|at| now >= at - ERRAND_EARLY));
         self.later = waiting;
         for task in due.into_iter().rev() {
             self.queue.push_front(task);
         }
         // a queued errand that cannot start yet waits
         while let Some(task) = self.queue.pop_front() {
-            if task.not_before().is_some_and(|at| now < at - 30) && !self.daylog.evening {
+            if task.not_before().is_some_and(|at| now < at - ERRAND_EARLY) && !self.daylog.evening {
                 log_info!(LOG, "later: {}", task.name());
                 self.later.push(task);
                 continue;
@@ -469,9 +547,15 @@ impl Bot {
             break;
         }
         if self.current.is_none() {
-            let cap = self.later.iter().filter_map(|t| t.not_before()).min();
+            // what a fetch took out since the morning must not count as still stored, or the tidying after a failed
+            // errand ships it
+            if self.look_in_chest().is_err() {
+                self.storage = None;
+            }
+            // an errand that waits for a shop can run any time until the shop shuts: blocks need only end in time for it
+            let cap = self.later.iter().filter_map(|t| t.deadline().map(|d| d - ERRAND_ROOM).max(t.not_before())).min();
             let Some(data) = self.data.as_ref() else { return };
-            let inputs = Inputs { world, data, progress: &self.progress, knobs: &self.learner.knobs };
+            let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
             match plan::next_block(&inputs, &mut self.daylog, cap) {
                 Some((task, label)) => {
                     log_info!(LOG, "next: {label}");
@@ -495,11 +579,137 @@ impl Bot {
         }
     }
 
+    /// Is a dialogue box still opening? (Only so long: a locked door's notice can say it is for ever, and clicks.)
+    fn still_opening(&mut self, world: &World) -> bool {
+        if !world.menu.as_ref().is_some_and(|m| m.raw["opening"].flag()) {
+            self.opening_looks = 0;
+            return false;
+        }
+        self.opening_looks += 1;
+        self.opening_looks <= OPENING_LOOKS
+    }
+
+    /// A menu that outlasts everything done about it (a click it does not take) would hang the bot for good.
+    fn stale_menu(&mut self, world: &World) -> Option<Step> {
+        let Some(menu) = world.menu.as_ref().filter(|m| m.kind != "BobberBar") else {
+            self.menu_since = None;
+            return None;
+        };
+        let now = self.now();
+        // a notice with nothing to choose should go at a click or two: some stay for good (a bedroom door's) and only
+        // closing them works. (Cutscenes' lines are left to be clicked through.)
+        let notice = menu.kind == "DialogueBox" && menu.responses.is_empty() && world.event.is_none();
+        let patience = if notice { NOTICE_PATIENCE } else { MENU_PATIENCE };
+        let key = format!("{} {}", menu.kind, menu.text);
+        match &self.menu_since {
+            Some((seen, since)) if *seen == key => {
+                if now - since < patience {
+                    return None;
+                }
+            }
+            _ => {
+                self.menu_since = Some((key, now));
+                return None;
+            }
+        }
+        self.menu_since = None;
+        let choices: Vec<&str> = menu.responses.iter().map(|r| r.key.as_str()).collect();
+        log_warning!(LOG, "the {} has not gone away: closing it (text {:?}, choices {:?}, {})", menu.kind, menu.text, choices, menu.raw);
+        // an errand that keeps bringing the same box back is going round in circles
+        let under = format!("{} {} {}", menu.kind, menu.text, self.current.as_ref().map(|t| t.name()).unwrap_or_default());
+        let times = match &self.closed {
+            Some((seen, times)) if *seen == under => times + 1,
+            _ => 1,
+        };
+        self.closed = Some((under, times));
+        if times >= SAME_BOX_LIMIT {
+            self.closed = None;
+            if let Some(task) = self.current.take() {
+                log_warning!(LOG, "dropping \"{}\": the same box keeps coming back", task.name());
+            }
+        }
+        Some(Step::act("menu_close", json!({})))
+    }
+
+    /// What the farm's chest holds now.
+    fn look_in_chest(&mut self) -> Result<(), BotError> {
+        let chests = self.game.borrow_mut().chests()?;
+        self.storage = Storage::parse(&chests);
+        Ok(())
+    }
+
     fn begin_evening(&mut self, world: &World) {
         self.daylog.evening = true;
+        if self.look_in_chest().is_err() {
+            self.storage = None;
+        }
         let Some(data) = self.data.as_ref() else { return };
-        let inputs = Inputs { world, data, progress: &self.progress, knobs: &self.learner.knobs };
+        let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
         self.queue.extend(plan::evening(&inputs, &self.mem));
+    }
+
+    /// A line left in the water by a task that is gone (a restart, a task dropped): finish with it, or no other task
+    /// can move the player.
+    fn leftover_fishing(&mut self, world: &World) -> Option<Step> {
+        if self.current.as_ref().is_some_and(|t| t.fishes()) {
+            return None;
+        }
+        match world.fishing.phase.as_str() {
+            "caught" => Some(Step::Act(Action::bare("fish_ok"))),
+            "waiting" => Some(Step::Act(Action::bare("fish_stop"))),
+            "nibble" => Some(Step::Act(Action::bare("hook"))),
+            "timing" | "casting" | "reeling" | "treasure" => Some(Step::Wait(0.5)),
+            _ => None,
+        }
+    }
+
+    /// A walk that stays on one tile is up against something: end it (the task sends another, round the tile ahead).
+    fn jammed_walk(&mut self, world: &World) -> Option<Step> {
+        if !world.player.walking {
+            self.walk_at = None;
+            return None;
+        }
+        let (now, pos) = (self.now(), world.player.pos());
+        match self.walk_at {
+            Some((at, since)) if at == pos => {
+                if now - since < WALK_PATIENCE {
+                    return None;
+                }
+            }
+            _ => {
+                self.walk_at = Some((pos, now));
+                return None;
+            }
+        }
+        self.walk_at = None;
+        log_info!(LOG, "walk jammed at {} {:?}: ending it", world.player.location, pos);
+        Some(Step::Act(Action::bare("unstick")))
+    }
+
+    /// Out of energy or badly hurt: eat something cheap that nothing else is waiting for.
+    fn eat(&mut self, world: &World) -> Option<Step> {
+        let p = &world.player;
+        let health = p.health as f64 / p.max_health.max(1) as f64;
+        let (dying, hurt) = (health < 0.25, health < EAT_HEALTH);
+        if !(p.energy() < EAT_ENERGY || hurt) || !world.free() || p.walking || !world.fishing.phase.is_empty() || world.clock.time >= 2300 {
+            return None;
+        }
+        // a monster upon the farmer would only knock the meal away: it is hit first, unless the next blow ends it
+        if !dying && world.here.monsters.iter().any(|m| m.health > 0 && distance(p.pos(), (m.x, m.y)) <= MEAL_ROOM) {
+            return None;
+        }
+        // what a bundle, a recipe or a friend is waiting for is not a snack (food for the Mines is)
+        let keep = Keep::build(world, self.data.as_ref()?, &self.progress, self.storage.is_some());
+        let spoken_for = |i: &Item| !keep.food.iter().any(|f| f == i.bare_id()) && keep.counts.get(i.bare_id()).is_some_and(|n| *n >= i.stack);
+        let food = world
+            .items()
+            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt { MEAL_PRICE } else { SNACK_PRICE }))
+            // the first of its kind is shipped, not eaten
+            .filter(|i| dying || (i.stack >= 2 || !self.progress.shipped.is_missing(&i.id)) && !spoken_for(i))
+            // hurt: what heals most; only tired: what is least missed
+            .max_by_key(|i| if hurt { (i.edibility, -i.price) } else { (i.edibility * 100 / i.price.max(1), 0) })?;
+        log_info!(LOG, "eating {} x{} (energy {:.0}, health {})", food.name, food.stack, p.stamina, p.health);
+        Some(Step::act("eat", json!({"slot": food.slot})))
     }
 
     /// A player frozen for too long with nothing on screen to explain it: free it. A tool swing ends in under a second
@@ -508,14 +718,18 @@ impl Bot {
     fn unstick(&mut self, world: &World) -> Option<Step> {
         let p = &world.player;
         let held = world.inventory.get(p.slot.max(0) as usize).and_then(|i| i.as_ref());
-        let fishing = !world.fishing.phase.is_empty() || held.is_some_and(|i| i.tool == Some(Tool::FishingRod));
+        // (a rod left "reeling" with no minigame on screen is stuck like anything else)
+        let reeling = world.fishing.phase == "reeling";
+        let fishing = !reeling && (!world.fishing.phase.is_empty() || held.is_some_and(|i| i.tool == Some(Tool::FishingRod)));
         if !(p.using_tool || !p.can_move) || p.walking || fishing || !world.ready {
             self.frozen_since = None;
             return None;
         }
         let now = self.now();
         let since = *self.frozen_since.get_or_insert(now);
-        if now - since < self.args.unstick_after {
+        // a monster's hit can leave a swing unfinished, and monsters do not wait (but a meal takes a few seconds)
+        let patience = if world.here.mine_level > 0 && !p.eating { self.args.unstick_after.min(MINE_PATIENCE) } else { self.args.unstick_after };
+        if now - since < patience {
             return None;
         }
         self.frozen_since = None;
@@ -594,6 +808,32 @@ impl Bot {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+/// How a task ended, for the log: the game time, where, and how much it got done.
+fn outcome(achieved: Option<i64>, world: &World) -> String {
+    let time = world.clock.to_string();
+    let time = time.split(' ').next_back().unwrap_or("");
+    match achieved {
+        Some(n) => format!(" [{time} {} {:?}, got {n}]", world.player.location, world.player.pos()),
+        None => format!(" [{time} {} {:?}]", world.player.location, world.player.pos()),
+    }
+}
+
+/// Outside the house's walls (a walk that ran on overnight): back to bed.
+fn off_the_map(world: &World) -> Option<Step> {
+    let p = &world.player;
+    let outside = p.location == "FarmHouse" && world.here.width > 0 && (p.x < 0 || p.y < 0 || p.x >= world.here.width || p.y >= world.here.height);
+    outside.then(|| Step::Act(Action::bare("unstick")))
+}
+
+/// Junk takes a slot and needs no walk to be rid of: thrown away as soon as the hands are free.
+fn throw_away(world: &World) -> Option<Step> {
+    if !world.free() || world.player.walking || !world.fishing.phase.is_empty() {
+        return None;
+    }
+    let slots: Vec<i64> = world.items().filter(|i| crate::plan::keep::junk(i)).map(|i| i.slot).collect();
+    (!slots.is_empty()).then(|| Step::act("trash", json!({ "slots": slots })))
 }
 
 fn weather_word(world: &World) -> &'static str {

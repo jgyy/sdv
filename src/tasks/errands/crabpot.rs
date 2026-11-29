@@ -1,0 +1,206 @@
+//! Crab pots: baited traps set in the water by the shore catch the fish no rod does (lobster, crab, shrimp, crayfish,
+//! snails ...), so the fish collection cannot be finished without them. The bot sets them where it can stand beside the
+//! water, remembers where, and each day takes what they hold and baits them again.
+
+use std::collections::HashSet;
+
+use serde_json::{json, Value};
+
+use crate::base::JsonExt;
+use crate::nav::{Avoid, Distances};
+use crate::tasks::{busy, interact, place, Ctx, GoTo, Step, Task};
+use crate::world::map::{distance, Grid};
+use crate::world::Pos;
+
+pub const CRAB_POT: &str = "(O)710";
+pub const BAIT: &str = "(O)685";
+/// Where the bot remembers its pots.
+pub const KEY: &str = "crabpots";
+/// Where the pots go, in order: the sea for most kinds, fresh water for the rest.
+pub const SITES: [&str; 8] = ["Beach", "Beach", "Beach", "Forest", "Beach", "Forest", "Beach", "Town"];
+
+/// The pots remembered: (location, water tile).
+pub fn placed(v: &Value) -> Vec<(String, Pos)> {
+    v.list().iter().filter_map(|p| match p.list() {
+        [l, x, y, ..] => Some((l.text(), (x.int(), y.int()))),
+        _ => None,
+    }).collect()
+}
+
+fn remember(pots: &[(String, Pos)]) -> Value {
+    json!(pots.iter().map(|(l, (x, y))| json!([l, x, y])).collect::<Vec<_>>())
+}
+
+/// The nearest water tile a player can stand beside, that holds no pot yet.
+pub fn pot_site(grid: &Grid, from: Pos, taken: &HashSet<Pos>) -> Option<Pos> {
+    let dist = Distances::new(grid, from, &Avoid::none());
+    dist.reachable()
+        .flat_map(|(stand, d)| grid.neighbours(*stand).map(move |w| (*d, w)))
+        .filter(|(_, w)| grid.water(w.0, w.1) && !taken.iter().any(|t| distance(*t, *w) <= 1))
+        .min_by_key(|(d, w)| (*d, w.0, w.1))
+        .map(|(_, w)| w)
+}
+
+/// Set one pot in `location`.
+pub struct SetPot {
+    pub location: String,
+    goto: Option<GoTo>,
+    site: Option<Pos>,
+    refused: HashSet<Pos>,
+    sent: bool,
+}
+
+impl SetPot {
+    pub fn new(location: &str) -> SetPot {
+        SetPot { location: location.to_string(), goto: None, site: None, refused: HashSet::new(), sent: false }
+    }
+}
+
+impl Task for SetPot {
+    fn name(&self) -> String {
+        format!("set a crab pot at {}", self.location)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(why) => return Step::Fail(why),
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        if w.player.location != self.location {
+            self.goto = Some(GoTo::location(&self.location));
+            return Step::Wait(0.0);
+        }
+        // the pot placed last time shows where it was asked for
+        if let Some(at) = self.site.filter(|_| self.sent) {
+            self.sent = false;
+            if w.here.object_at(at.0, at.1).is_some_and(|o| o.kind == "crabpot") {
+                let mut pots = placed(ctx.mem.recall(KEY));
+                pots.push((self.location.clone(), at));
+                ctx.mem.note(KEY, remember(&pots));
+                ctx.mem.save();
+                return Step::Done;
+            }
+            self.refused.insert(at);
+            self.site = None;
+        }
+        if self.refused.len() > 6 {
+            return Step::Fail(format!("no water in {} takes a pot", self.location));
+        }
+        let Some(slot) = w.slot_of(CRAB_POT) else { return Step::Fail("no crab pot carried".to_string()) };
+        if self.site.is_none() {
+            let grid = match ctx.here() {
+                Ok(g) => g,
+                Err(e) => return Step::Fail(e.0),
+            };
+            let mut taken: HashSet<Pos> = placed(ctx.mem.recall(KEY)).into_iter().filter(|(l, _)| *l == self.location).map(|(_, p)| p).collect();
+            taken.extend(&self.refused);
+            self.site = pot_site(&grid, w.player.pos(), &taken);
+        }
+        let Some(at) = self.site else { return Step::Fail(format!("no water to set a pot in {}", self.location)) };
+        if distance(w.player.pos(), at) != 1 {
+            self.goto = Some(GoTo::next_to(&self.location, at));
+            return Step::Wait(0.0);
+        }
+        self.sent = true;
+        ctx.maps.touch(&self.location);
+        place(slot, at)
+    }
+}
+
+/// Walk the pots: take what they hold, bait the empty ones.
+pub struct TendPots {
+    pots: Vec<(String, Pos)>,
+    goto: Option<GoTo>,
+    tries: i64,
+    pub collected: i64,
+}
+
+impl TendPots {
+    pub fn new(mut pots: Vec<(String, Pos)>) -> TendPots {
+        // one location after another
+        pots.sort();
+        TendPots { pots, goto: None, tries: 0, collected: 0 }
+    }
+
+    fn next(&mut self) {
+        if !self.pots.is_empty() {
+            self.pots.remove(0);
+        }
+        self.tries = 0;
+        self.goto = None;
+    }
+}
+
+impl Task for TendPots {
+    fn name(&self) -> String {
+        format!("tend {} crab pots", self.pots.len())
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(_) => {
+                    self.next();
+                    return Step::Wait(0.0);
+                }
+                other => return other,
+            }
+        }
+        let Some((location, at)) = self.pots.first().cloned() else { return Step::Done };
+        let w = ctx.world;
+        if w.player.location != location || distance(w.player.pos(), at) != 1 {
+            self.goto = Some(GoTo::next_to(&location, at));
+            return Step::Wait(0.0);
+        }
+        let Some(pot) = w.here.object_at(at.0, at.1).filter(|o| o.kind == "crabpot") else {
+            // gone: forget it
+            let pots: Vec<(String, Pos)> = placed(ctx.mem.recall(KEY)).into_iter().filter(|p| *p != (location.clone(), at)).collect();
+            ctx.mem.note(KEY, remember(&pots));
+            self.next();
+            return Step::Wait(0.0);
+        };
+        self.tries += 1;
+        if self.tries > 3 {
+            self.next();
+            return Step::Wait(0.0);
+        }
+        // holding a tool, so nothing is put into the pot by mistake
+        let tool = w.items().find(|i| i.tool.is_some()).map(|i| i.slot);
+        if pot.ready {
+            self.collected += 1;
+            return interact(at, tool);
+        }
+        match w.slot_of(BAIT).filter(|_| !pot.bait) {
+            Some(bait) => interact(at, Some(bait)),
+            None => {
+                self.next();
+                Step::Wait(0.0)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pots_go_where_the_water_can_be_reached() {
+        let g = Grid::from_rows("Beach", &["######", "#..#~#", "#..~~#", "######"]);
+        let first = pot_site(&g, (1, 1), &HashSet::new()).unwrap();
+        assert_eq!(first, (3, 2), "the water beside the floor");
+        assert!(pot_site(&g, (1, 1), &HashSet::from([(3, 2)])).is_none(), "the other water cannot be reached");
+        assert_eq!(placed(&remember(&[("Beach".to_string(), (3, 2))])), vec![("Beach".to_string(), (3, 2))]);
+    }
+}

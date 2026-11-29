@@ -3,6 +3,8 @@
 
 use serde_json::json;
 
+use crate::base::JsonExt;
+use crate::tasks::shop::Service;
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 
@@ -29,9 +31,26 @@ impl Task for Museum {
         "donate to the museum".to_string()
     }
 
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        locked_for_a_festival(clock)
+    }
+
+    /// Its door opens at eight and shuts at six.
+    fn not_before(&self) -> Option<i64> {
+        Some(800)
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        Some(1800)
+    }
+
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if let Some(wait) = busy(ctx.world) {
             return wait;
+        }
+        // set off early or not, there is no way in before the door opens
+        if ctx.world.clock.time < 800 {
+            return Step::Wait(1.0);
         }
         if ctx.world.player.location != "ArchaeologyHouse" {
             let goto = self.goto.get_or_insert_with(|| GoTo::location("ArchaeologyHouse"));
@@ -48,6 +67,140 @@ impl Task for Museum {
             1 => Step::act("museum_donate", json!({})),
             2 => Step::act("museum_rewards", json!({})),
             _ => Step::Done,
+        }
+    }
+}
+
+/// The first note in the Community Center cannot be read yet: looking at it is what brings the Wizard's letter.
+pub struct FirstNote {
+    goto: Option<GoTo>,
+    looked: i64,
+}
+
+impl FirstNote {
+    pub fn new() -> FirstNote {
+        FirstNote { goto: None, looked: 0 }
+    }
+}
+
+impl Default for FirstNote {
+    fn default() -> Self {
+        FirstNote::new()
+    }
+}
+
+impl Task for FirstNote {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        locked_for_a_festival(clock)
+    }
+
+    fn name(&self) -> String {
+        "look at the Junimo note".to_string()
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let menu = ctx.world.menu.as_ref()?;
+        (menu.kind == "JunimoNoteMenu").then(|| Step::act("menu_close", json!({})))
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.looked >= 2 {
+            return Step::Done;
+        }
+        let grid = match ctx.grid("CommunityCenter") {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        // the Crafts Room's note is the one that shows first
+        let Some(note) = grid.spot("note_1") else { return Step::Fail("no note in the Community Center".to_string()) };
+        let w = ctx.world;
+        if w.player.location == "CommunityCenter" && distance(w.player.pos(), note) <= 1 {
+            self.looked += 1;
+            return interact(note, None);
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::next_to("CommunityCenter", note));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
+/// Geode, frozen geode, magma geode, omni geode.
+pub const GEODES: [&str; 4] = ["535", "536", "537", "749"];
+/// What Clint charges to break one.
+pub const GEODE_PRICE: i64 = 25;
+
+/// Have Clint break the geodes carried: minerals for the museum.
+pub struct Geodes {
+    counter: Service,
+    /// Clint's screen has come up
+    open: bool,
+    finished: bool,
+    waited: i64,
+}
+
+impl Geodes {
+    pub fn new() -> Option<Geodes> {
+        Some(Geodes { counter: Service::new("Geodes", "crack geodes", &["Process"])?, open: false, finished: false, waited: 0 })
+    }
+
+    /// One more geode onto the anvil, or close the screen.
+    fn crack(&mut self, ctx: &mut Ctx) -> Step {
+        let w = ctx.world;
+        let Some(menu) = w.menu.as_ref() else { return Step::Wait(0.2) };
+        if menu.raw["busy"].flag() {
+            return Step::Wait(0.3);
+        }
+        let held = menu.raw["held"].int() > 0;
+        let slot = w.items().find(|i| GEODES.contains(&i.bare_id())).map(|i| i.slot);
+        if (!held && slot.is_none()) || w.player.money < GEODE_PRICE || w.free_slots() == 0 {
+            self.finished = true;
+            return Step::act("menu_close", json!({}));
+        }
+        Step::act("crack_geode", json!({ "slot": slot.unwrap_or(-1) }))
+    }
+}
+
+impl Task for Geodes {
+    fn name(&self) -> String {
+        "have Clint break geodes".to_string()
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        self.counter.not_before()
+    }
+
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        self.counter.shut_today(clock)
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        if ctx.world.menu.as_ref().is_some_and(|m| m.kind == "GeodeMenu") {
+            self.open = true;
+            return Some(self.crack(ctx));
+        }
+        self.counter.on_menu(ctx)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if self.finished || self.open {
+            return Step::Done;
+        }
+        match self.counter.step(ctx) {
+            // asked: the screen takes a moment to come up
+            Step::Done if self.waited < 20 => {
+                self.waited += 1;
+                Step::Wait(0.2)
+            }
+            Step::Done => Step::Fail("Clint's geode screen never opened".to_string()),
+            other => other,
         }
     }
 }
@@ -84,7 +237,16 @@ impl Bundles {
     }
 }
 
+/// The town's doors stay shut while a big festival is on.
+fn locked_for_a_festival(clock: &crate::world::Clock) -> bool {
+    crate::data::calendar::big_festival(clock).is_some()
+}
+
 impl Task for Bundles {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        locked_for_a_festival(clock)
+    }
+
     fn name(&self) -> String {
         let names: Vec<&str> = self.areas.iter().filter_map(|a| AREAS.get(*a).copied()).collect();
         format!("fill bundles in {}", names.join(", "))

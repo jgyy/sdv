@@ -4,11 +4,12 @@
 
 use serde_json::json;
 
+use crate::base;
 use crate::data::calendar;
 use crate::nav::{self, Avoid};
-use crate::tasks::{interact, Ctx, Step, Task};
-use crate::world::map::{distance, facing};
-use crate::world::Pos;
+use crate::tasks::{interact, use_tool, Ctx, Step, Task};
+use crate::world::map::{distance, facing, Grid, Tile};
+use crate::world::{Pos, Tool};
 
 /// Where to go.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +48,15 @@ pub const STUCK_REPLAN: i64 = 2; // walks that got nowhere before the map is rea
 pub const STUCK_GAME_PATH: i64 = 4; // ... before the game's own pathfinder is asked instead
 pub const STUCK_GIVE_UP: i64 = 7;
 
+/// Seconds a walk may stand on one tile before it is given up and planned again (the game's path follower pushes on
+/// against whatever is in its way for good).
+pub const WALK_PATIENCE: f64 = 1.5;
+/// The most tool swings spent clearing a way in one walk.
+pub const CLEAR_SWINGS: i64 = 40;
+/// Tries at a door that changes nothing before it counts as shut, and the seconds each is given to let one through.
+const DOOR_TRIES: i64 = 3;
+const DOOR_PATIENCE: f64 = 0.7;
+
 pub struct GoTo {
     pub target: Target,
     /// where the player stood when the last walk was sent
@@ -55,11 +65,18 @@ pub struct GoTo {
     avoid: Avoid,
     /// walks sent (for the log)
     pub walks: i64,
+    swings: i64,
+    /// the path last sent
+    path: Vec<Pos>,
+    /// where a walk was last seen to be, and since when
+    standing: Option<(Pos, f64)>,
+    /// the door being tried: (location and tile, when last, how many times)
+    knock: Option<((String, Pos), f64, i64)>,
 }
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), walks: 0 }
+        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None }
     }
 
     pub fn tile(location: &str, at: Pos) -> GoTo {
@@ -99,6 +116,27 @@ impl GoTo {
         self.walks += 1;
     }
 
+    /// Debris stands in the only way to `to`: walk up to it and clear it.
+    fn clear_a_way(&mut self, grid: &Grid, ctx: &mut Ctx, to: Pos, beside: bool) -> Option<Step> {
+        if self.swings >= CLEAR_SWINGS {
+            return None;
+        }
+        let pos = ctx.world.player.pos();
+        let (walk, debris) = nav::clear_towards(grid, pos, to, beside)?;
+        if !walk.is_empty() {
+            return Some(self.walk(walk, ctx));
+        }
+        let w = ctx.world;
+        let tool = match grid.at(debris.0, debris.1) {
+            Tile::Stone => w.tool(Tool::Pickaxe).map(|t| t.slot),
+            Tile::Twig => w.tool(Tool::Axe).map(|t| t.slot),
+            _ => crate::tasks::farm::scythe(w).map(|s| s.slot).or_else(|| w.weapon().map(|t| t.slot)),
+        }?;
+        self.swings += 1;
+        ctx.maps.touch(&ctx.world.player.location);
+        Some(use_tool(tool, debris))
+    }
+
     fn walk(&mut self, path: Vec<Pos>, ctx: &mut Ctx) -> Step {
         let here = (ctx.world.player.location.clone(), ctx.world.player.pos());
         self.sent_from(here.clone());
@@ -113,7 +151,33 @@ impl GoTo {
             return Step::act("walk_to", json!({"x": goal.0, "y": goal.1}));
         }
         let tiles: Vec<[i64; 2]> = path.iter().map(|p| [p.0, p.1]).collect();
+        self.path = path;
+        self.standing = None;
         Step::act("walk", json!({ "path": tiles }))
+    }
+
+    /// Has the walk under way stopped getting anywhere? Then the tile ahead is to be gone round.
+    fn jammed(&mut self, pos: Pos) -> bool {
+        let now = base::monotonic();
+        match self.standing {
+            Some((at, since)) if at == pos => {
+                if now - since < WALK_PATIENCE {
+                    return false;
+                }
+            }
+            _ => {
+                self.standing = Some((pos, now));
+                return false;
+            }
+        }
+        let ahead = self.path.iter().position(|p| *p == pos).map_or(self.path.first(), |i| self.path.get(i + 1)).copied();
+        if let Some(tile) = ahead {
+            self.avoid.0.insert(tile);
+        }
+        crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "walk jammed at {pos:?} (ahead {ahead:?}) going to {}", self.target);
+        self.standing = None;
+        self.stuck += 1;
+        true
     }
 }
 
@@ -123,7 +187,7 @@ impl Task for GoTo {
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
-        if ctx.world.player.walking {
+        if ctx.world.player.walking && !self.jammed(ctx.world.player.pos()) {
             return Step::Wait(0.15);
         }
         if self.stuck >= STUCK_GIVE_UP {
@@ -136,7 +200,19 @@ impl Task for GoTo {
         };
         let here = ctx.world.player.location.clone();
         let pos = ctx.world.player.pos();
+        // in the bed the farmer woke in, or other furniture: out of it first
+        if here == "FarmHouse" {
+            if let Ok(grid) = ctx.grid(&here) {
+                if let Some(path) = nav::way_out(&grid, pos, &self.avoid) {
+                    return self.walk(path, ctx);
+                }
+            }
+        }
         if here != location {
+            // a floor of the Mines is reached by the elevator at their entrance
+            if let Some(floor) = location.strip_prefix("UndergroundMine").and_then(|n| n.parse::<i64>().ok()) {
+                return self.take_lift(ctx, &here, pos, floor);
+            }
             return self.leave_towards(ctx, &here, pos, &location);
         }
         let Some(tile) = tile else { return Step::Done };
@@ -152,6 +228,9 @@ impl Task for GoTo {
                 Some((path, _, _)) if path.is_empty() => Step::Done,
                 Some((path, _, _)) => self.walk(path, ctx),
                 None => {
+                    if let Some(step) = self.clear_a_way(&grid, ctx, tile, true) {
+                        return step;
+                    }
                     self.stuck += 1;
                     ctx.maps.touch(&here);
                     if self.stuck >= STUCK_GIVE_UP {
@@ -168,6 +247,9 @@ impl Task for GoTo {
             match nav::path_to(&grid, pos, tile, &self.avoid) {
                 Some(path) => self.walk(path, ctx),
                 None => {
+                    if let Some(step) = self.clear_a_way(&grid, ctx, tile, false) {
+                        return step;
+                    }
                     self.stuck += 1;
                     ctx.maps.touch(&here);
                     if self.stuck >= STUCK_GIVE_UP {
@@ -182,8 +264,38 @@ impl Task for GoTo {
 }
 
 impl GoTo {
+    /// To a Mines floor the elevator knows: to the entrance, to the elevator, down.
+    fn take_lift(&mut self, ctx: &mut Ctx, here: &str, pos: Pos, floor: i64) -> Step {
+        if here != "Mine" {
+            return self.leave_towards(ctx, here, pos, "Mine");
+        }
+        let grid = match ctx.grid(here) {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let Some(lift) = grid.spot("elevator").filter(|_| ctx.world.player.deepest_mine >= floor) else {
+            return Step::Fail(format!("the elevator does not go to floor {floor}"));
+        };
+        if distance(pos, lift) <= 1 {
+            self.sent_from((here.to_string(), pos));
+            return Step::act("elevator", json!({ "level": floor }));
+        }
+        match nav::path_next_to(&grid, pos, lift, &self.avoid) {
+            Some((path, _, _)) if !path.is_empty() => self.walk(path, ctx),
+            _ => {
+                self.stuck += 1;
+                Step::Wait(0.3)
+            }
+        }
+    }
+
     /// Head for the first exit on the way to `goal`.
     fn leave_towards(&mut self, ctx: &mut Ctx, here: &str, pos: Pos, goal: &str) -> Step {
+        // the Mines' floors have no exits on the map: out the way a player leaves them
+        if here.starts_with("UndergroundMine") {
+            self.sent_from((here.to_string(), pos));
+            return Step::act("leave_mine", json!({}));
+        }
         let graph = match ctx.graph() {
             Ok(g) => g,
             Err(e) => return Step::Fail(e.0),
@@ -195,17 +307,37 @@ impl GoTo {
             Err(e) => return Step::Fail(e.0),
         };
         let areas = ctx.maps.known_areas();
-        let reaches = |location: &str, from: Pos, exit: Pos| areas.get(location).is_none_or(|a| a.connects(from, exit));
-        let Some(route) = graph.route_within(here, pos, goal, ctx.world.clock.time, &reaches) else {
+        let shut = ctx.maps.shut_doors();
+        // a festival's ground is out of bounds, to pass through or to go to
+        let clock = &ctx.world.clock;
+        if calendar::festival_at(clock, goal) {
+            return Step::Fail(format!("{goal} is taken over by a festival"));
+        }
+        let reaches = |location: &str, from: Pos, exit: Pos| {
+            areas.get(location).is_none_or(|a| a.connects(from, exit)) && !graph.leads_to_festival(location, exit, clock) && !shut.contains(&(location.to_string(), exit))
+        };
+        let Some(route) = graph.route_within(here, pos, goal, clock.time, &reaches) else {
             return Step::Fail(format!("no route from {here} to {goal}"));
         };
         let Some(link) = route.first() else { return Step::Done };
-        if calendar::festival_at(&ctx.world.clock, &link.to) && link.to != goal {
-            return Step::Fail(format!("{} is taken over by a festival", link.to));
-        }
         let exit = link.exit();
         if link.door {
             if distance(pos, exit) == 1 {
+                let door = (here.to_string(), exit);
+                let now = base::monotonic();
+                let (at, tries) = self.knock.as_ref().filter(|k| k.0 == door).map_or((0.0, 0), |k| (k.1, k.2));
+                if tries > 0 && now - at < DOOR_PATIENCE {
+                    return Step::Wait(0.1);
+                }
+                if tries >= DOOR_TRIES {
+                    crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "the door to {} at {here} {exit:?} stays shut", link.to);
+                    ctx.maps.shut_door(here, exit);
+                    self.knock = None;
+                    self.stuck = 0;
+                    self.last = None;
+                    return Step::Wait(0.0);
+                }
+                self.knock = Some((door, now, tries + 1));
                 self.sent_from((here.to_string(), pos));
                 return interact(exit, None);
             }
@@ -218,7 +350,15 @@ impl GoTo {
             };
         }
         if pos == exit {
-            // on the warp tile and still here: step off and on again, or ask the bridge to check the warp
+            // on the warp tile and still here: step off and on again, or ask the bridge to check the warp. A passage
+            // that keeps turning the farmer back counts as shut.
+            if self.stuck >= DOOR_TRIES {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "the way to {} at {here} {exit:?} stays shut", link.to);
+                ctx.maps.shut_door(here, exit);
+                self.stuck = 0;
+                self.last = None;
+                return Step::Wait(0.0);
+            }
             self.sent_from((here.to_string(), pos));
             return Step::act("warp", json!({}));
         }
@@ -236,6 +376,10 @@ impl GoTo {
                         }
                     }
                     _ => {
+                        // weeds or stones between here and the way out
+                        if let Some(step) = self.clear_a_way(&grid, ctx, exit, true) {
+                            return step;
+                        }
                         self.stuck += 1;
                         ctx.maps.touch(here);
                         Step::Wait(0.3)

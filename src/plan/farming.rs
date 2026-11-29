@@ -5,12 +5,14 @@
 use std::collections::HashSet;
 
 use crate::data::bundles;
+use crate::data::calendar::{self, Shop};
 use crate::data::perfection::Progress;
 use crate::data::GameData;
 use crate::learn::Knobs;
+use crate::tasks::farm::{Chores, FREE_TILES};
 use crate::tasks::plot;
-use crate::tasks::shop::Want;
-use crate::tasks::Memory;
+use crate::tasks::shop::{Shopping, Want};
+use crate::tasks::{Ctx, Memory, Sequence, Step, Task};
 use crate::world::{Grid, Pos, World};
 
 /// The smallest plot (the 15 parsnip seeds the game starts with).
@@ -21,7 +23,8 @@ pub const SAMPLE: i64 = 5;
 
 /// How many plot tiles the farm should have now.
 pub fn plot_target(world: &World, knobs: &Knobs, sprinklers: bool) -> usize {
-    let by_money = MIN_PLOT as f64 + world.player.money as f64 / 1000.0 * 3.0 * knobs.get("plot_growth");
+    // a tile for every hundred gold on hand: seeds cost 20g to 100g, and a crop pays them back several times over
+    let by_money = MIN_PLOT as f64 + world.player.money as f64 / 100.0 * knobs.get("plot_growth");
     let by_skill = MIN_PLOT as f64 + world.player.skills.farming as f64 * 6.0;
     let cap = if sprinklers { MAX_PLOT as f64 } else { knobs.get("hand_water_cap") };
     by_money.min(by_skill * 2.0).min(cap).max(MIN_PLOT as f64) as usize
@@ -48,17 +51,65 @@ pub fn free_tiles(world: &World, plot_tiles: &[Pos]) -> usize {
     plot_tiles.iter().filter(|(x, y)| world.here.dirt_at(*x, *y).is_none_or(|d| d.crop.is_none())).count()
 }
 
+/// Buy seeds for the plot tiles the morning's chores saw standing empty, then plant them.
+pub struct SeedRun {
+    inner: Option<Sequence>,
+    shop: &'static Shop,
+}
+
+impl SeedRun {
+    pub fn new() -> Option<SeedRun> {
+        Some(SeedRun { inner: None, shop: calendar::shop("SeedShop")? })
+    }
+}
+
+impl Task for SeedRun {
+    fn name(&self) -> String {
+        "buy and plant seeds".to_string()
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        Some(self.shop.open)
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        self.inner.as_ref().map_or(Some(self.shop.close), |s| s.deadline())
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        self.inner.as_mut().and_then(|s| s.on_menu(ctx))
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if self.inner.is_none() {
+            let seen = ctx.mem.recall(FREE_TILES);
+            let free = if seen[0].as_i64() == Some(ctx.mem.day) { seen[1].as_u64().unwrap_or(0) as usize } else { 0 };
+            let wants = seeds_to_buy(ctx.world, ctx.data, ctx.progress, ctx.knobs, "SeedShop", free);
+            let Some(shop) = Shopping::new("SeedShop", wants).filter(|s| !s.wants.is_empty()) else { return Step::Done };
+            self.inner = Some(Sequence { label: self.name(), tasks: vec![Box::new(shop), Box::new(Chores::new(LAST_PLANTING))] });
+        }
+        self.inner.as_mut().map_or(Step::Done, |s| s.step(ctx))
+    }
+}
+
+/// Planting goes on until then.
+pub const LAST_PLANTING: i64 = 2200;
+
 /// Seeds to buy at `shop` for `free` empty tiles: the best crop for most of them, a few of each needed one.
 pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: &Knobs, shop: &str, free: usize) -> Vec<Want> {
     if free == 0 {
         return Vec::new();
     }
-    let carried: i64 = world.items().filter(|i| i.is_seed()).map(|i| i.stack).sum();
+    // (last season's seeds in the backpack take no room in the plot)
+    let in_season = |seed: &str| data.crops.by_seed(seed).is_none_or(|c| c.grows_in(world.clock.season));
+    let carried: i64 = world.items().filter(|i| i.is_seed() && in_season(i.bare_id())).map(|i| i.stack).sum();
     let mut free = free as i64 - carried;
     if free <= 0 {
         return Vec::new();
     }
-    let budget = (world.player.money as f64 * knobs.get("seed_budget")) as i64;
+    // (not out of what a bigger backpack is about to cost)
+    let spare = world.player.money - crate::plan::milestones::backpack_due(world).unwrap_or(0);
+    let budget = (spare as f64 * knobs.get("seed_budget")) as i64;
     let quality = 1.0 + world.player.skills.farming as f64 * 0.03;
     let options = data.crops.plantable(shop, world.clock.season, world.clock.day, 0.0, quality);
     if options.is_empty() {
@@ -130,6 +181,19 @@ mod tests {
         assert_eq!(buy[1].id.as_deref(), Some("(O)474"));
         assert_eq!(buy[1].count, (1000 - 100) / 80);
         assert!(!buy.iter().any(|w| w.id.as_deref() == Some("(O)473")), "no trellis crops in the walked plot");
+    }
+
+    #[test]
+    fn old_seeds_take_no_room() {
+        let d = data();
+        let w = World::parse(&json!({"time": {"day": 1, "season": "spring"}, "player": {"money": 2000}, "inventory": [
+            {"slot": 0, "id": "(O)999", "type": "object", "category": -74, "stack": 3},
+            {"slot": 1, "id": "(O)472", "type": "object", "category": -74, "stack": 4}
+        ]}));
+        let count = |w: &World| seeds_to_buy(w, &d, &Progress::default(), &Knobs::default(), "SeedShop", 10).iter().map(|w| w.count).sum::<i64>();
+        assert_eq!(count(&w), 3, "seven seeds in hand will grow");
+        let summer = World::parse(&json!({"time": {"day": 1, "season": "summer"}}));
+        assert!(!d.crops.by_seed("472").unwrap().grows_in(summer.clock.season));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::base::JsonExt;
 use crate::data::calendar::{self, Shop};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
-use crate::world::{Menu, Pos};
+use crate::world::{Grid, Menu, Pos};
 
 /// One thing to buy: by id or by name, how many, and the most to spend on it.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +51,26 @@ pub fn affordable(want: &Want, entry: &serde_json::Value, money: i64) -> i64 {
     want.count.min(stock).min(want.budget / price).min(money / price).max(0)
 }
 
+/// Where a customer stands: below the counter (the shopkeeper is behind it), when there is floor there.
+pub fn counter_front(grid: &Grid, counter: Pos) -> Option<Pos> {
+    let below = (counter.0, counter.1 + 1);
+    grid.passable(below.0, below.1).then_some(below)
+}
+
+fn at_counter(pos: Pos, counter: Pos, front: Option<Pos>) -> bool {
+    match front {
+        Some(f) => pos == f,
+        None => distance(pos, counter) <= 1,
+    }
+}
+
+fn walk_to_counter(location: &str, counter: Pos, front: Option<Pos>) -> GoTo {
+    match front {
+        Some(f) => GoTo::tile(location, f),
+        None => GoTo::next_to(location, counter),
+    }
+}
+
 pub struct Shopping {
     pub shop: &'static Shop,
     pub wants: Vec<Want>,
@@ -70,7 +90,7 @@ impl Shopping {
         let pos = ctx.world.player.pos();
         grid.actions
             .iter()
-            .filter(|(_, _, a)| self.shop.counter.iter().any(|c| a.contains(c)))
+            .filter(|(_, _, a)| self.shop.is_counter(a))
             .map(|(x, y, _)| (*x, *y))
             .min_by_key(|p| distance(pos, *p))
     }
@@ -107,6 +127,10 @@ impl Shopping {
 }
 
 impl Task for Shopping {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        !self.shop.opens_today(clock)
+    }
+
     fn name(&self) -> String {
         let what: Vec<String> = self.wants.iter().map(|w| format!("{} x{}", w.name.clone().or(w.id.clone()).unwrap_or_default(), w.count)).collect();
         format!("shop at {} ({})", self.shop.id, what.join(", "))
@@ -150,7 +174,11 @@ impl Task for Shopping {
         let w = ctx.world;
         if w.player.location == self.shop.location {
             let Some(counter) = self.counter(ctx) else { return Step::Fail(format!("no counter found in {}", self.shop.location)) };
-            if distance(w.player.pos(), counter) <= 1 {
+            let front = match ctx.here() {
+                Ok(g) => counter_front(&g, counter),
+                Err(e) => return Step::Fail(e.0),
+            };
+            if at_counter(w.player.pos(), counter, front) {
                 self.tries += 1;
                 if self.tries > 3 {
                     ctx.mem.failed(&format!("shop:{}", self.shop.id), 1);
@@ -159,7 +187,7 @@ impl Task for Shopping {
                 self.goto = None;
                 return interact(counter, None);
             }
-            let goto = self.goto.get_or_insert_with(|| GoTo::next_to(self.shop.location, counter));
+            let goto = self.goto.get_or_insert_with(|| walk_to_counter(self.shop.location, counter, front));
             return match goto.step(ctx) {
                 Step::Done => {
                     self.goto = None;
@@ -187,15 +215,20 @@ pub struct Service {
     goto: Option<GoTo>,
     used: bool,
     next_answer: usize,
+    waited: i64,
 }
 
 impl Service {
     pub fn new(shop_id: &str, label: &str, answers: &[&str]) -> Option<Service> {
-        Some(Service { shop: calendar::shop(shop_id)?, answers: answers.iter().map(|a| a.to_string()).collect(), label: label.to_string(), goto: None, used: false, next_answer: 0 })
+        Some(Service { shop: calendar::shop(shop_id)?, answers: answers.iter().map(|a| a.to_string()).collect(), label: label.to_string(), goto: None, used: false, next_answer: 0, waited: 0 })
     }
 }
 
 impl Task for Service {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        !self.shop.opens_today(clock)
+    }
+
     fn name(&self) -> String {
         self.label.clone()
     }
@@ -220,6 +253,11 @@ impl Task for Service {
             return wait;
         }
         if self.used {
+            // the next question can take a moment to show
+            if self.next_answer < self.answers.len() && self.waited < 10 {
+                self.waited += 1;
+                return Step::Wait(0.1);
+            }
             return Step::Done;
         }
         if !self.shop.open_at(&ctx.world.clock) {
@@ -227,15 +265,18 @@ impl Task for Service {
             return if opens_later { Step::Wait(1.0) } else { Step::Fail(format!("{} is closed", self.shop.id)) };
         }
         let w = ctx.world;
-        let counter = ctx.grid(self.shop.location).ok().and_then(|g| {
-            g.actions.iter().filter(|(_, _, a)| self.shop.counter.iter().any(|c| a.contains(c))).map(|(x, y, _)| (*x, *y)).min_by_key(|p| distance(w.player.pos(), *p))
-        });
+        let grid = match ctx.grid(self.shop.location) {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let counter = grid.actions.iter().filter(|(_, _, a)| self.shop.is_counter(a)).map(|(x, y, _)| (*x, *y)).min_by_key(|p| distance(w.player.pos(), *p));
         let Some(counter) = counter else { return Step::Fail(format!("no counter in {}", self.shop.location)) };
-        if w.player.location == self.shop.location && distance(w.player.pos(), counter) <= 1 {
+        let front = counter_front(&grid, counter);
+        if w.player.location == self.shop.location && at_counter(w.player.pos(), counter, front) {
             self.used = true;
             return interact(counter, None);
         }
-        let goto = self.goto.get_or_insert_with(|| GoTo::next_to(self.shop.location, counter));
+        let goto = self.goto.get_or_insert_with(|| walk_to_counter(self.shop.location, counter, front));
         match goto.step(ctx) {
             Step::Done => {
                 self.goto = None;

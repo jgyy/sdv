@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use crate::nav::{Avoid, Distances};
 use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::map::{distance, Tile};
-use crate::world::{Pos, Tool};
+use crate::world::{Pos, Tool, World};
 
 /// Pick up every forage item in each location of a round.
 pub struct Forage {
@@ -69,7 +69,7 @@ impl Task for Forage {
             Err(e) => return Step::Fail(e.0),
         };
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
-        let items: Vec<Pos> = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| (o.x, o.y)).filter(|p| !self.skip.contains(&(location.clone(), *p))).collect();
+        let items: Vec<Pos> = finds(w).into_iter().filter(|p| !self.skip.contains(&(location.clone(), *p))).collect();
         let Some((&at, _)) = dist.nearest_next_to(&items, |p| *p) else {
             self.round.remove(0);
             return Step::Wait(0.0);
@@ -78,11 +78,24 @@ impl Task for Forage {
             self.picked += 1;
             self.skip.insert((location.clone(), at));
             ctx.maps.touch(&location);
-            return interact(at, None);
+            // a spot in the ground is dug up; everything else is picked
+            return match w.tool(Tool::Hoe).filter(|_| w.here.spots.iter().any(|s| (s.x, s.y) == at && s.kind != "panning")) {
+                Some(hoe) => use_tool(hoe.slot, at),
+                None => interact(at, None),
+            };
         }
         self.goto = Some(GoTo::next_to(&location, at));
         Step::Wait(0.0)
     }
+}
+
+/// What there is to gather here: wild items lying about, spring onions and the like grown wild, dig spots, and bushes
+/// with berries.
+fn finds(w: &World) -> Vec<Pos> {
+    let lying = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| (o.x, o.y));
+    let wild = w.here.dirt.iter().filter(|d| !w.here.farm && d.crop.as_ref().is_some_and(|c| c.ready && !c.dead)).map(|d| (d.x, d.y));
+    let dig = w.here.spots.iter().filter(|s| s.kind != "panning" && w.tool(Tool::Hoe).is_some()).map(|s| (s.x, s.y));
+    lying.chain(wild).chain(dig).chain(w.here.bushes.iter().copied()).collect()
 }
 
 /// Clear debris and fell trees on a location (the farm) until the deadline or the stamina reserve.
@@ -124,7 +137,10 @@ impl Task for Lumber {
         if let Some(goto) = self.goto.as_mut() {
             match goto.step(ctx) {
                 Step::Done => self.goto = None,
-                Step::Fail(_) => {
+                Step::Fail(why) => {
+                    if ctx.world.player.location != self.location {
+                        return Step::Fail(why);
+                    }
                     if let Some((p, _)) = self.target.take() {
                         self.skip.insert(p);
                     }
@@ -135,7 +151,8 @@ impl Task for Lumber {
             }
         }
         let w = ctx.world;
-        if w.player.energy() < self.reserve || w.free_slots() == 0 {
+        // (wood and stone stack: a full backpack still takes more of them)
+        if w.player.energy() < self.reserve {
             return Step::Done;
         }
         if w.player.location != self.location {
@@ -161,6 +178,8 @@ impl Task for Lumber {
             self.hits = 0;
         }
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
+        // until the scarecrow is up, weeds (its fiber) come first
+        let want_fiber = ctx.mem.recall("scarecrow").is_null();
         let mut best: Option<(i64, Pos, Tool)> = None;
         for y in 0..grid.h {
             for x in 0..grid.w {
@@ -179,7 +198,8 @@ impl Task for Lumber {
                 }
                 if let Some(d) = dist.next_to((x, y)) {
                     // trees give the most wood per step walked
-                    let cost = d - if tool == Tool::Axe && grid.at(x, y) == Tile::Tree { 8 } else { 0 };
+                    let favoured = (tool == Tool::Axe && grid.at(x, y) == Tile::Tree) || (tool == Tool::Weapon && want_fiber);
+                    let cost = d - if favoured { 8 } else { 0 };
                     if best.is_none_or(|(c, _, _)| cost < c) {
                         best = Some((cost, (x, y), tool));
                     }

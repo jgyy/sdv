@@ -42,9 +42,10 @@ pub fn big_festival(clock: &Clock) -> Option<&'static Festival> {
     festivals_on(clock.season, clock.day).find(|f| f.ends_day)
 }
 
-/// Is `location` taken over by a festival at this time? (Walking in starts it.)
+/// Is `location` taken over by a festival? It is shut all morning while the festival is set up, and walking in while
+/// it runs starts it.
 pub fn festival_at(clock: &Clock, location: &str) -> bool {
-    festivals_on(clock.season, clock.day).any(|f| f.ends_day && f.location == location && clock.time >= f.open - 100 && clock.time < f.close)
+    festivals_on(clock.season, clock.day).any(|f| f.ends_day && f.location == location && clock.time < f.close)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +53,7 @@ pub struct Shop {
     /// the game's shop id (Data/Shops)
     pub id: &'static str,
     pub location: &'static str,
-    /// the counter: the first action tile whose action contains one of these
+    /// the counter: action tiles whose action is one of these, or starts with one followed by a space
     pub counter: &'static [&'static str],
     /// the answer to give when the counter asks what the player wants ("" if it opens the shop at once)
     pub answer: &'static str,
@@ -62,19 +63,22 @@ pub struct Shop {
     pub closed: &'static [i64],
 }
 
-pub const SHOPS: [Shop; 12] = [
-    Shop { id: "SeedShop", location: "SeedShop", counter: &["SeedShop"], answer: "", open: 900, close: 1700, closed: &[3] },
+pub const SHOPS: [Shop; 14] = [
+    Shop { id: "SeedShop", location: "SeedShop", counter: &["Buy General"], answer: "", open: 900, close: 1700, closed: &[3] },
+    // the backpack on Pierre's shelf: sold without Pierre
+    Shop { id: "Backpack", location: "SeedShop", counter: &["BuyBackpack"], answer: "", open: 900, close: 1700, closed: &[3] },
     Shop { id: "Blacksmith", location: "Blacksmith", counter: &["Blacksmith"], answer: "Shop", open: 900, close: 1600, closed: &[] },
     Shop { id: "ClintUpgrade", location: "Blacksmith", counter: &["Blacksmith"], answer: "Upgrade", open: 900, close: 1600, closed: &[] },
+    Shop { id: "Geodes", location: "Blacksmith", counter: &["Blacksmith"], answer: "Process", open: 900, close: 1600, closed: &[] },
     Shop { id: "Carpenter", location: "ScienceHouse", counter: &["Carpenter"], answer: "Shop", open: 900, close: 1700, closed: &[2] },
     Shop { id: "AnimalShop", location: "AnimalShop", counter: &["AnimalShop"], answer: "Supplies", open: 900, close: 1600, closed: &[1, 2] },
-    Shop { id: "FishShop", location: "FishShop", counter: &["FishShop"], answer: "", open: 900, close: 1700, closed: &[6] },
+    Shop { id: "FishShop", location: "FishShop", counter: &["Buy Fish"], answer: "", open: 900, close: 1700, closed: &[6] },
     Shop { id: "Saloon", location: "Saloon", counter: &["Saloon"], answer: "", open: 1200, close: 2400, closed: &[] },
-    Shop { id: "Joja", location: "JojaMart", counter: &["Joja"], answer: "", open: 900, close: 2300, closed: &[] },
+    Shop { id: "Joja", location: "JojaMart", counter: &["JojaShop"], answer: "", open: 900, close: 2300, closed: &[] },
     Shop { id: "ShadowShop", location: "Sewer", counter: &["ShadowShop"], answer: "", open: 600, close: 2600, closed: &[] },
     Shop { id: "Dwarf", location: "Mine", counter: &["Dwarf"], answer: "", open: 600, close: 2600, closed: &[] },
     Shop { id: "AdventureShop", location: "AdventureGuild", counter: &["AdventureShop"], answer: "", open: 1400, close: 2600, closed: &[] },
-    Shop { id: "Sandy", location: "SandyHouse", counter: &["Sandy"], answer: "", open: 900, close: 2300, closed: &[] },
+    Shop { id: "Sandy", location: "SandyHouse", counter: &["Buy SandyShop"], answer: "", open: 900, close: 2300, closed: &[] },
 ];
 
 pub fn shop(id: &str) -> Option<&'static Shop> {
@@ -82,12 +86,22 @@ pub fn shop(id: &str) -> Option<&'static Shop> {
 }
 
 impl Shop {
+    /// Is a map's action tile this shop's counter?
+    pub fn is_counter(&self, action: &str) -> bool {
+        self.counter.iter().any(|c| action == *c || action.strip_prefix(c).is_some_and(|rest| rest.starts_with(' ')))
+    }
+
     /// Is it open at this time today (and not closed for a festival)?
     pub fn open_at(&self, clock: &Clock) -> bool {
         if self.closed.contains(&clock.weekday()) || clock.time < self.open || clock.time >= self.close {
             return false;
         }
         !(big_festival(clock).is_some() && !matches!(self.location, "Sewer" | "Mine" | "SandyHouse"))
+    }
+
+    /// Does it open at all on this day?
+    pub fn opens_today(&self, clock: &Clock) -> bool {
+        self.open_at(&Clock { time: self.open, ..clock.clone() })
     }
 
     /// Minutes of opening left today.
@@ -124,6 +138,19 @@ mod tests {
         let derby = Clock { season: Season::Summer, day: 20, ..Clock::default() };
         assert!(big_festival(&derby).is_none(), "the Trout Derby does not end the day");
         assert_eq!(festivals_on(Season::Winter, 16).next().unwrap().name, "Night Market");
+    }
+
+    #[test]
+    fn counters_by_their_action() {
+        let pierre = shop("SeedShop").unwrap();
+        assert!(pierre.is_counter("Buy General"));
+        // a signpost's text, and the shelf the backpacks are on, are not Pierre's counter
+        assert!(!pierre.is_counter("Message \"SeedShop.10\""));
+        assert!(!pierre.is_counter("BuyBackpack"));
+        assert!(shop("Backpack").unwrap().is_counter("BuyBackpack"));
+        assert!(shop("Carpenter").unwrap().is_counter("Carpenter"));
+        assert!(!shop("Joja").unwrap().is_counter("JoinJoja"));
+        assert!(shop("FishShop").unwrap().is_counter("Buy Fish"));
     }
 
     #[test]

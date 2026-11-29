@@ -86,6 +86,9 @@ impl Weather {
     }
 }
 
+/// Food worth no more than this is a meal rather than a thing to sell.
+pub const MEAL_PRICE: i64 = 150;
+
 /// The in-game date and time.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clock {
@@ -202,6 +205,8 @@ pub struct Player {
     pub slot: i64,
     pub can_move: bool,
     pub using_tool: bool,
+    /// a meal under way (a few seconds, with no moving)
+    pub eating: bool,
     /// walking a path the bridge was given
     pub walking: bool,
     pub skills: Skills,
@@ -299,13 +304,15 @@ pub struct Thing {
     pub y: i64,
     pub id: String,
     pub name: String,
-    /// machine, forage, stone, weed, twig, chest, sprinkler, scarecrow, container (mine barrels), other
+    /// machine, forage, stone, weed, twig, chest, sprinkler, scarecrow, container (mine barrels), crabpot, other
     pub kind: String,
     /// a machine's product is ready
     pub ready: bool,
     pub minutes: i64,
     /// what a machine holds or has made
     pub held: Option<String>,
+    /// a crab pot with bait in it
+    pub bait: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -404,6 +411,8 @@ pub struct Place {
     pub ladders: Vec<Pos>,
     pub shafts: Vec<Pos>,
     pub spots: Vec<Spot>,
+    /// bushes with berries to shake off
+    pub bushes: Vec<Pos>,
     /// the shipping bin's tile, on the farm
     pub bin: Option<Pos>,
 }
@@ -422,6 +431,21 @@ impl Place {
     }
 }
 
+/// A storage chest on the farm and what it holds (`/chests`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Storage {
+    pub at: Pos,
+    pub items: Vec<Item>,
+}
+
+impl Storage {
+    /// The first chest standing on the farm.
+    pub fn parse(v: &Value) -> Option<Storage> {
+        let chest = v["chests"].list().iter().find(|c| c["location"].s() == "Farm")?;
+        Some(Storage { at: (chest["x"].int(), chest["y"].int()), items: chest["items"].list().iter().filter_map(Item::parse).collect() })
+    }
+}
+
 /// Everything the bot reads before a decision.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
@@ -431,6 +455,8 @@ pub struct World {
     pub ready: bool,
     /// on the title screen
     pub title: bool,
+    /// the save's own number: what the bot remembers about one farm is not true of another
+    pub game_id: String,
     /// save folders the title screen offers
     pub saves: Vec<String>,
     pub clock: Clock,
@@ -467,6 +493,7 @@ impl World {
             tick: v["tick"].int(),
             ready: v["ready"].flag(),
             title: v["title"].flag(),
+            game_id: v["game_id"].text(),
             saves: v["saves"].strings(),
             clock: Clock {
                 time: t["time"].int_or(600),
@@ -493,6 +520,7 @@ impl World {
                 slot: p["slot"].int(),
                 can_move: p["can_move"].flag(),
                 using_tool: p["using_tool"].flag(),
+                eating: p["eating"].flag(),
                 walking: p["walking"].flag(),
                 skills: Skills {
                     farming: s["farming"].int(),
@@ -552,6 +580,7 @@ impl World {
                         ready: o["ready"].flag(),
                         minutes: o["minutes"].int(),
                         held: o["held"].as_str().map(str::to_string),
+                        bait: o["bait"].flag(),
                     })
                     .collect(),
                 dirt: h["dirt"]
@@ -608,12 +637,22 @@ impl World {
                 ladders: pos_list(&h["ladders"]),
                 shafts: pos_list(&h["shafts"]),
                 spots: h["spots"].list().iter().map(|s| Spot { x: s["x"].int(), y: s["y"].int(), kind: s["kind"].text() }).collect(),
+                bushes: h["bushes"].list().iter().map(|b| (b["x"].int(), b["y"].int())).collect(),
                 bin: match h["bin"].list() {
                     [x, y, ..] => Some((x.int(), y.int())),
                     _ => None,
                 },
             },
         }
+    }
+
+    /// This world as it would be with the chest's things in hand too (to see what could be made or given).
+    pub fn with_stored(&self, storage: Option<&Storage>) -> World {
+        let mut all = self.clone();
+        if let Some(s) = storage {
+            all.inventory.extend(s.items.iter().cloned().map(Some));
+        }
+        all
     }
 
     /// The items carried (empty slots left out).
@@ -642,7 +681,7 @@ impl World {
     }
 
     pub fn free_slots(&self) -> i64 {
-        self.inventory.iter().take(self.player.backpack.max(0) as usize).filter(|s| s.is_none()).count() as i64
+        (self.player.backpack - self.items().count() as i64).max(0)
     }
 
     /// The best melee weapon carried.
@@ -651,8 +690,11 @@ impl World {
     }
 
     /// The best food carried that is safe to eat: (slot, energy it gives).
+    /// What to eat when hurt: the most filling of the cheap food (a nibble of something worthless heals next to
+    /// nothing and takes as long), else whatever there is.
     pub fn food(&self) -> Option<&Item> {
-        self.items().filter(|i| i.edibility > 0 && i.kind == ItemKind::Object).max_by_key(|i| i.edibility * 100 / i.price.max(1))
+        let edible = || self.items().filter(|i| i.edibility > 0 && i.kind == ItemKind::Object);
+        edible().filter(|i| i.price <= MEAL_PRICE).max_by_key(|i| (i.edibility, -i.price)).or_else(|| edible().min_by_key(|i| i.price))
     }
 
     /// Nothing is in the way of the bot acting: no menu, event or tool swing, and the player can move.

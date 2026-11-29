@@ -131,6 +131,8 @@ pub struct Grid {
     pub actions: Vec<(i64, i64, String)>,
     /// the farmhouse bed, the shipping bin, the TV, the kitchen ...: named spots the bridge points out
     pub spots: Vec<(String, i64, i64)>,
+    /// tiles the watering can fills at
+    pub refill: Vec<(i64, i64)>,
 }
 
 impl Grid {
@@ -169,6 +171,7 @@ impl Grid {
                 .collect(),
             actions: v["actions"].list().iter().map(|o| (o["x"].int(), o["y"].int(), o["action"].text())).collect(),
             spots: v["spots"].entries().map(|(k, o)| (k.clone(), o["x"].int(), o["y"].int())).collect(),
+            refill: v["refill"].list().iter().map(|p| (p[0].int(), p[1].int())).collect(),
         }
     }
 

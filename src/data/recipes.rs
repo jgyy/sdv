@@ -25,7 +25,7 @@ pub struct Recipe {
 
 impl Recipe {
     /// Is a category ingredient (negative id) met by an item of that category?
-    fn ingredient_matches(ingredient: &str, item_id: &str, category: i64) -> bool {
+    pub fn matches(ingredient: &str, item_id: &str, category: i64) -> bool {
         match ingredient.parse::<i64>() {
             Ok(n) if n < 0 => category == n || (n == -777 && item_id_is_wild_seed(item_id)),
             _ => bare(item_id) == ingredient,
@@ -34,7 +34,7 @@ impl Recipe {
 
     /// How many of an ingredient the player carries.
     pub fn have(world: &World, ingredient: &str) -> i64 {
-        world.items().filter(|i| Recipe::ingredient_matches(ingredient, &i.id, i.category)).map(|i| i.stack).sum()
+        world.items().filter(|i| Recipe::matches(ingredient, &i.id, i.category)).map(|i| i.stack).sum()
     }
 
     /// Ingredients still short: (ingredient, how many more).

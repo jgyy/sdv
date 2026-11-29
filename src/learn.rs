@@ -2,7 +2,7 @@
 //! keen to fish, mine or socialise, how fast to grow the plot) are knobs with a few settings each. Every season plays
 //! one setting of each, drawn by Thompson sampling from how much each setting gained in the seasons it was played:
 //! Perfection points, plus gold at [`GOLD_PER_POINT`] (the Golden Clock and the obelisks are bought with gold).
-//! `seasons.jsonl` keeps one line per season.
+//! `seasons.jsonl` keeps one line per season, and `season.json` the one under way (so a restart does not draw anew).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -134,7 +134,20 @@ impl Learner {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .map(|text| text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| Season::from_json(&v)).collect())
             .unwrap_or_default();
-        Learner { path: path.map(Path::to_path_buf), history, knobs: Knobs::default(), tune, rng: Random::unseeded(), start: None }
+        let mut out = Learner { path: path.map(Path::to_path_buf), history, knobs: Knobs::default(), tune, rng: Random::unseeded(), start: None };
+        // the season a restart interrupted
+        let under_way = out.under_way().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        if let Some(v) = under_way.filter(|_| tune) {
+            if let Some(key) = v["season"].as_str() {
+                out.knobs = Knobs::from_json(&v["knobs"]);
+                out.start = Some((key.to_string(), v["perfection"].float(), v["gold"].int()));
+            }
+        }
+        out
+    }
+
+    fn under_way(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_file_name("season.json"))
     }
 
     pub fn seeded(mut self, seed: i128) -> Learner {
@@ -150,6 +163,10 @@ impl Learner {
         self.knobs = if self.tune { draw(&self.history, &mut self.rng) } else { Knobs::default() };
         self.start = Some((key.to_string(), perfection, gold));
         log_info!(LOG, "{key}: settings {}", self.knobs.to_json());
+        let now = json!({"season": key, "knobs": self.knobs.to_json(), "perfection": perfection, "gold": gold});
+        if let Some(Err(e)) = self.under_way().map(|path| std::fs::write(path, now.to_string())) {
+            log_warning!(LOG, "could not note the season under way: {e}");
+        }
     }
 
     /// The season ended: record what it gained.
@@ -209,8 +226,13 @@ mod tests {
         l.begin("Y1 spring", 0.0, 500); // the same season again: nothing changes
         assert_eq!(l.end(3.0, 1_000_500), Some(4.0));
         assert_eq!(l.end(3.0, 0), None);
+        l.begin("Y1 summer", 3.0, 0);
+        let mut restarted = Learner::new(Some(&path), true);
+        restarted.begin("Y1 summer", 9.0, 9);
+        assert_eq!(restarted.knobs, l.knobs, "a restart keeps the season's settings");
+        assert_eq!(restarted.end(4.0, 0), Some(1.0), "and measures it from where it began");
         let again = Learner::new(Some(&path), true);
-        assert_eq!(again.history.len(), 1);
+        assert_eq!(again.history.len(), 2);
         assert_eq!(again.history[0].reward, 4.0);
         let fixed = Learner::new(None, false);
         assert_eq!(fixed.knobs, Knobs::default());

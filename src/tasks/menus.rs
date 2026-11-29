@@ -58,6 +58,11 @@ pub fn handle(world: &World) -> Step {
     }
     let Some(menu) = &world.menu else { return Step::Wait(0.1) };
     match menu.kind.as_str() {
+        // the fishing minigame: closing it would leave the rod hanging in the water for good
+        "BobberBar" => match &world.fishing.bar {
+            Some(bar) => Step::act("fish_hold", json!({"hold": bar.fish < bar.bar + bar.height / 2.0})),
+            None => Step::Wait(0.1),
+        },
         "DialogueBox" => match answer(menu) {
             Some(key) if !menu.responses.is_empty() => Step::act("answer", json!({ "key": key })),
             _ => Step::act("menu_click", json!({})),
@@ -115,6 +120,15 @@ mod tests {
         assert_eq!(handle(&skippable), Step::act("skip_event", json!({})));
         let unskippable = World::parse(&json!({"ready": true, "event": {"id": "1", "skippable": false}}));
         assert_eq!(handle(&unskippable), Step::act("menu_click", json!({})));
+    }
+
+    #[test]
+    fn the_fishing_minigame_is_never_closed() {
+        // closing it left the rod "reeling" for good: not one fish was ever landed
+        let w = World::parse(&json!({"ready": true, "menu": {"type": "BobberBar"}, "fishing": {"phase": "minigame", "bar": {"fish": 100.0, "bar": 300.0, "height": 96.0}}}));
+        assert_eq!(handle(&w), Step::act("fish_hold", json!({"hold": true})));
+        let unread = World::parse(&json!({"ready": true, "menu": {"type": "BobberBar"}}));
+        assert!(matches!(handle(&unread), Step::Wait(_)));
     }
 
     #[test]

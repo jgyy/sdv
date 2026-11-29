@@ -53,6 +53,23 @@ impl Task for Craft {
                 };
             }
         }
+        // short of something (spent on another errand since the morning): say what, rather than send a craft the game
+        // refuses (a kitchen also draws on its fridge, which cannot be seen from here)
+        if let Some(r) = ctx.data.recipes.get(&self.recipe, self.cooking).filter(|_| !self.cooking) {
+            for (id, n) in &r.ingredients {
+                let have = crate::data::recipes::Recipe::have(ctx.world, id);
+                if have < n * self.count {
+                    return Step::Fail(format!("{} of the {} {id} it takes", have, n * self.count));
+                }
+            }
+        }
+        // room for what it makes: a free slot, or one the recipe will empty
+        let empties = ctx.data.recipes.get(&self.recipe, self.cooking).is_some_and(|r| {
+            r.ingredients.iter().any(|(id, n)| ctx.world.items().any(|i| crate::data::recipes::Recipe::matches(id, &i.id, i.category) && i.stack <= *n))
+        });
+        if ctx.world.free_slots() == 0 && !empties {
+            return Step::Fail("no room in the backpack for what it makes".to_string());
+        }
         self.sent = true;
         Step::act("craft", json!({"name": self.recipe, "cooking": self.cooking, "count": self.count}))
     }
@@ -63,13 +80,15 @@ pub struct Place {
     pub id: String,
     pub location: String,
     pub at: Pos,
+    /// the name the bot remembers this place by, once the thing is there
+    pub remember: Option<String>,
     goto: Option<GoTo>,
     tries: i64,
 }
 
 impl Place {
     pub fn new(id: &str, location: &str, at: Pos) -> Place {
-        Place { id: id.to_string(), location: location.to_string(), at, goto: None, tries: 0 }
+        Place { id: id.to_string(), location: location.to_string(), at, remember: None, goto: None, tries: 0 }
     }
 }
 
@@ -84,6 +103,10 @@ impl Task for Place {
         }
         let w = ctx.world;
         if w.player.location == self.location && w.here.object_at(self.at.0, self.at.1).is_some_and(|o| crate::world::item::same(&o.id, &self.id)) {
+            if let Some(key) = &self.remember {
+                ctx.mem.note(key, json!([self.at.0, self.at.1]));
+                ctx.mem.save();
+            }
             return Step::Done;
         }
         let Some(slot) = w.slot_of(&self.id) else { return Step::Fail(format!("no {} carried", self.id)) };
@@ -141,8 +164,12 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
             if m.held.is_some() || m.minutes > 0 {
                 return None;
             }
-            // the most valuable input it takes
-            let input = world.items().filter(|i| !keep(i) && takes(&m.name, i)).max_by_key(|i| i.price);
+            // the most valuable input it takes. (Ore is kept only to be smelted: a furnace gets it, five and a coal.)
+            let fits = |i: &Item| match m.name.as_str() {
+                "Furnace" => matches!(i.bare_id(), "378" | "380" | "384" | "386") && i.stack >= 5 && world.count("382") > 0,
+                _ => !keep(i) && takes(&m.name, i),
+            };
+            let input = world.items().filter(|i| fits(i)).max_by_key(|i| i.price);
             input.map(|i| (m, Some(i)))
         })
         .collect()
@@ -153,12 +180,13 @@ pub struct Machines {
     pub location: String,
     goto: Option<GoTo>,
     done: HashSet<Pos>,
+    target: Option<Pos>,
     keep: Box<dyn Fn(&Item) -> bool>,
 }
 
 impl Machines {
     pub fn new(location: &str, keep: Box<dyn Fn(&Item) -> bool>) -> Machines {
-        Machines { location: location.to_string(), goto: None, done: HashSet::new(), keep }
+        Machines { location: location.to_string(), goto: None, done: HashSet::new(), target: None, keep }
     }
 }
 
@@ -173,7 +201,15 @@ impl Task for Machines {
         }
         if let Some(goto) = self.goto.as_mut() {
             match goto.step(ctx) {
-                Step::Done | Step::Fail(_) => self.goto = None,
+                Step::Done => self.goto = None,
+                Step::Fail(why) if ctx.world.player.location != self.location => return Step::Fail(why),
+                Step::Fail(_) => {
+                    self.goto = None;
+                    // the machine walked to cannot be reached: leave it
+                    if let Some(at) = self.target.take() {
+                        self.done.insert(at);
+                    }
+                }
                 other => return other,
             }
         }
@@ -199,6 +235,7 @@ impl Task for Machines {
             self.done.insert(at);
             return interact(at, input.map(|i| i.slot));
         }
+        self.target = Some(at);
         self.goto = Some(GoTo::next_to(&self.location, at));
         Step::Wait(0.0)
     }
@@ -231,5 +268,11 @@ mod tests {
         let jobs = machine_jobs(&w, &|i| i.slot == 0);
         assert_eq!(jobs[0].1.unwrap().slot, 1, "the melon is kept for something else");
         assert!(takes("Furnace", w.items().nth(2).unwrap()));
+        // an empty furnace is fed the ore though ore is kept, but only with coal to burn
+        let mut forge = w.clone();
+        forge.here.objects = World::parse(&json!({"here": {"objects": [{"x": 1, "y": 1, "name": "Furnace", "kind": "machine"}]}})).here.objects;
+        assert!(machine_jobs(&forge, &|_| true).is_empty(), "no coal");
+        forge.inventory.push(crate::world::Item::parse(&json!({"slot": 3, "id": "(O)382", "name": "Coal", "type": "object", "category": -15, "stack": 2})));
+        assert_eq!(machine_jobs(&forge, &|_| true)[0].1.unwrap().bare_id(), "378");
     }
 }

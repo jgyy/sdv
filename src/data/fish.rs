@@ -134,12 +134,12 @@ impl FishTable {
         self.0.get(bare(id))
     }
 
-    /// Of these fish, those biting today, grouped by location: location -> fish ids.
-    pub fn today_by_location(&self, wanted: &[String], clock: &Clock, level: i64) -> HashMap<String, Vec<String>> {
+    /// Of these fish, those biting today before `until` (hhmm), grouped by location: location -> fish ids.
+    pub fn today_by_location(&self, wanted: &[String], clock: &Clock, level: i64, until: i64) -> HashMap<String, Vec<String>> {
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for id in wanted {
             let Some(f) = self.get(id) else { continue };
-            if !f.bites_today(clock, level) || f.legendary {
+            if !f.bites_today(clock, level) || f.legendary || !f.next_window(clock.time).is_some_and(|(from, _)| from < until) {
                 continue;
             }
             for place in f.places(clock.season) {
@@ -185,8 +185,12 @@ mod tests {
     fn grouped_by_place() {
         let t = table();
         let rain = Clock { time: 1000, season: Season::Spring, weather: Weather::Rain, ..Clock::default() };
-        let by = t.today_by_location(&["143".to_string(), "128".to_string()], &rain, 0);
+        let by = t.today_by_location(&["143".to_string(), "128".to_string()], &rain, 0, 2600);
         assert_eq!(by.get("Town"), Some(&vec!["143".to_string()]));
+        // one that bites only in the afternoon does not count in the morning
+        let noon = Clock { time: 800, season: Season::Summer, ..Clock::default() };
+        assert!(t.today_by_location(&["128".to_string()], &noon, 0, 1100).is_empty());
+        assert!(!t.today_by_location(&["128".to_string()], &noon, 0, 1300).is_empty());
         assert!(!by.contains_key("Beach"));
     }
 }

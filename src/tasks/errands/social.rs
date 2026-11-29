@@ -32,21 +32,40 @@ pub struct Social {
     pub until: i64,
     goto: Option<GoTo>,
     tries: i64,
+    sorted: bool,
     pub talks: i64,
     pub gifts: i64,
 }
 
 impl Social {
     pub fn new(visits: Vec<Visit>, until: i64) -> Social {
-        Social { visits, until, goto: None, tries: 0, talks: 0, gifts: 0 }
+        Social { visits, until, goto: None, tries: 0, sorted: false, talks: 0, gifts: 0 }
     }
 
-    fn next_visit(&mut self) {
+    fn next_visit(&mut self, why: &str, world: &World) {
         if !self.visits.is_empty() {
-            self.visits.remove(0);
+            let v = self.visits.remove(0);
+            crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "{}: {why} [{} {:?}, {} walks]", v.npc, world.player.location, world.player.pos(), self.goto.as_ref().map_or(0, |g| g.walks));
         }
         self.goto = None;
         self.tries = 0;
+        self.sorted = false;
+    }
+
+    /// The visit reached soonest from here goes next (those behind a shut door go last).
+    fn nearest_first(&mut self, ctx: &mut Ctx) {
+        let Ok(graph) = ctx.graph() else { return };
+        let here = ctx.world.player.location.clone();
+        let (pos, time) = (ctx.world.player.pos(), ctx.world.clock.time);
+        let mut costed: Vec<(i64, Visit)> = std::mem::take(&mut self.visits)
+            .into_iter()
+            .map(|v| {
+                let cost = ctx.npc_at(&v.npc).ok().flatten().filter(|(l, _)| !ctx.maps.barred(l)).and_then(|(l, p)| graph.route_cost(&here, pos, &l, p, time));
+                (cost.unwrap_or(i64::MAX), v)
+            })
+            .collect();
+        costed.sort_by_key(|(c, _)| *c);
+        self.visits = costed.into_iter().map(|(_, v)| v).collect();
     }
 }
 
@@ -68,9 +87,13 @@ impl Task for Social {
         if let Some(wait) = busy(ctx.world) {
             return wait;
         }
+        if !self.sorted {
+            self.sorted = true;
+            self.nearest_first(ctx);
+        }
         let Some(visit) = self.visits.first().cloned() else { return Step::Done };
         if self.tries > 4 {
-            self.next_visit();
+            self.next_visit("would not talk", ctx.world);
             return Step::Wait(0.0);
         }
         // how the visit stands
@@ -83,17 +106,27 @@ impl Task for Social {
         let gift_slot = visit.gift.as_ref().and_then(|g| ctx.world.slot_of(g));
         let gift_due = gift_slot.is_some() && !me["gifted_today"].flag() && (me["gifts_week"].int() < 2 || me["birthday"].flag());
         if talked && !gift_due {
-            self.next_visit();
+            self.next_visit("seen", ctx.world);
             return Step::Wait(0.0);
         }
         let Ok(Some((location, at))) = ctx.npc_at(&visit.npc) else {
-            self.next_visit();
+            self.next_visit("not anywhere", ctx.world);
             return Step::Wait(0.0);
         };
+        if ctx.maps.barred(&location) {
+            self.next_visit("behind a shut door", ctx.world);
+            return Step::Wait(0.0);
+        }
         let w = ctx.world;
         if w.player.location == location && distance(w.player.pos(), at) <= 1 {
             self.goto = None;
             self.tries += 1;
+            // passing through a doorway: a talk aimed there can poke the door instead, whose "not good enough
+            // friends" notice stays up
+            if ctx.grid(&location).is_ok_and(|g| g.actions.iter().any(|(x, y, a)| (*x, *y) == at && a.starts_with("Door "))) {
+                ctx.maps.forget_npcs();
+                return Step::Wait(1.0);
+            }
             // the talk first, with a tool in hand (holding an object would give it); then the gift
             if !talked {
                 self.talks += 1;
@@ -111,8 +144,12 @@ impl Task for Social {
                 self.goto = None;
                 Step::Wait(0.0)
             }
-            Step::Fail(_) => {
-                self.next_visit();
+            Step::Fail(why) => {
+                // no way in: not tried again today (a walk that merely got stuck may do better later)
+                if why.starts_with("no ") {
+                    ctx.maps.bar(&location);
+                }
+                self.next_visit(&why, ctx.world);
                 Step::Wait(0.0)
             }
             other => other,

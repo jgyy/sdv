@@ -7,10 +7,11 @@ It restarts the game when it crashes or freezes, and rebuilds its mod after a ga
 It is written in Rust and heuristic, not an LLM, so it costs nothing to run nonstop. The game runs a small SMAPI mod
 (`bridge/`) that only reports what the player can see and carries out simple actions; every decision is made in Rust.
 
-**Status (2026-11-29): new.** The Rust bot passes its tests, including whole in-game seasons against a fake game, and
-the bridge compiles against Stardew Valley 1.6.15 and SMAPI 4.5.2. It has **not yet been run against the real game**:
-expect the first live sessions to need fixes. See [what it does today](#the-road-to-perfection) for what is automated
-and what is not yet.
+**Status (2026-11-29): playing, with much still to do.** It plays the real game (Stardew Valley 1.6.15, SMAPI 4):
+it farms, fishes, mines and fights, forages, shops, ships, crafts, smelts, donates, gives gifts and goes to bed. In its
+first in-game spring and summer it passed 8% Perfection. Live play found many faults the fake-game tests had missed,
+most of them silent (an empty watering can, a sword that never swung, a furnace never fed), now fixed. **It cannot yet
+reach 100% Perfection:** several parts are not automated at all. See [what it does today](#the-road-to-perfection).
 
 ## Quick start
 
@@ -73,20 +74,24 @@ Perfection (`Utility.percentGameComplete`) is eleven parts. What the bot does fo
 
 | Part (weight) | Automated now | Not yet |
 |---|---|---|
-| Produce & forage shipped (15) | crops from Pierre's chosen by profit with a bonus for crops the collection or a bundle needs, forage rounds, fish and mining finds; everything not needed elsewhere is shipped | animal products (no coop or barn yet), most artisan goods, desert and island items |
-| Fish (10) | fishing blocks where today's missing fish bite; the minigame controller catches about 90% of legendary-difficulty fish in its tests; rods bought and upgraded | crab pots, legendary fish spots, the Night Market submarine, desert and island fish, bait and tackle |
+| Produce & forage shipped (15) | crops from Pierre's chosen by profit with a bonus for crops the collection or a bundle needs, forage rounds (berry bushes too), fish and mining finds; everything not needed elsewhere is shipped, and one of each kept material (wood, coal, ore ...) once | animal products (no coop or barn yet), most artisan goods, desert and island items |
+| Fish (10) | fishing blocks where today's missing fish bite; the minigame controller catches about 90% of legendary-difficulty fish in its tests; the pools on Mines floors 20, 60 and 100 (by elevator); rods bought and upgraded; bait on the rods that take it; crab pots made or bought, set, baited and emptied daily | legendary fish spots, the Night Market submarine, desert and island fish, tackle |
 | Cooking (10) | Queen of Sauce on Sundays and Wednesdays, recipes bought at the Saloon, each known recipe cooked once when the ingredients are at hand (after the kitchen upgrade, which it buys) | fetching missing ingredients on purpose |
-| Crafting (10) | each known recipe crafted once when the materials are at hand; chest, furnace and scarecrow placed | fetching materials on purpose, placing sprinklers and most machines |
-| Great friends (11) | daily visits: a talk and the best loved or liked gift carried, birthdays first, two gifts a week | dating and marriage, villagers that need a key or a quest first |
+| Crafting (10) | each known recipe crafted once when the materials are at hand; chest, furnace (smelting twice a day) and scarecrow placed; Robin's recipes bought once there is money | fetching materials on purpose, placing sprinklers and most machines |
+| Great friends (11) | daily visits: a talk and the best loved or liked gift carried or stored, birthdays first, two gifts a week; a few cheap, widely liked things are kept by for this | dating and marriage, villagers that need a key or a quest first |
 | Farmer level (5) | comes from all of the above | |
-| Stardrops (10) | Mines floor 100 (mining), Krobus's (bought once the Rusty Key is found), the museum's (everything donatable is donated) | the Fair's star tokens, the spouse's, the Old Master Cannoli's, Master Angler's |
-| Monster Slayer Hero (10) | monsters fought while mining | Skull Cavern, the Volcano, hunting for one goal |
+| Stardrops (10) | Mines floor 100 (mining), Krobus's (bought once the Rusty Key is found), the museum's (everything donatable is donated, geodes broken at Clint's) | the Fair's star tokens, the spouse's, the Old Master Cannoli's, Master Angler's |
+| Monster Slayer Hero (10) | monsters fought while mining (long morning dives while the Mines are shallow) | Skull Cavern, the Volcano, hunting for one goal |
 | Golden Walnuts (5) | | Ginger Island |
 | Obelisks (4), Golden Clock (10) | gold is earned and kept | the Wizard's building menu (and the Magic Ink quest before it) |
 
-The Community Center is filled from what is carried (and the Vault's gold); its door and the Wizard's lesson in Junimo
-are visited when their letters arrive. Day-to-day plumbing (tools upgraded at Clint's, backpacks, the house upgrade,
-mail, level-up professions, end-of-day screens, cutscenes) is handled.
+The Community Center is filled from what is carried or stored (and the Vault's gold); its door and the Wizard's lesson
+in Junimo are visited when their letters arrive. Day-to-day plumbing (tools upgraded at Clint's, backpacks, the house
+upgrade, mail, level-up professions, end-of-day screens, cutscenes) is handled. A storage chest is built early: junk is
+thrown away, spare materials go into the chest and come back out when a recipe, a bundle, a gift or the furnace needs
+them. The farmer eats when exhausted or hurt, and clears a way through weeds, stones and twigs that block the only
+path. A door that will not open (a shop's closing day, a locked house) is left alone until the next day, and a menu that
+outlasts everything done about it is closed after 45 seconds.
 
 ## Setup
 
@@ -101,8 +106,9 @@ curl -s http://127.0.0.1:15540/   # while the game runs: the bridge answers
 
 For a Steam copy of the game the bot first starts Steam (`steam -silent`) if it is not running, and waits up to two
 minutes for it to log in; let Steam remember your password. It starts SMAPI directly from the game folder when it finds it (`StardewModdingAPI`), else
-`steam -applaunch 413150` (`--launch-cmd` for anything else). It sets the game to keep running in the background and
-mutes it. The game only saves when the player sleeps, so a crash or a stop loses at most the current in-game day.
+`steam -applaunch 413150` (`--launch-cmd` for anything else). It sets the game to keep running in the background, with
+every volume slider at full and no sound while another window has the focus (`MuteWhenUnfocused` in the mod's
+`config.json`). The game only saves when the player sleeps, so a crash or a stop loses at most the current in-game day.
 
 **Game updates.** When the game's files change, the bridge is rebuilt before the next launch; when SMAPI reports it
 failed to load, it is rebuilt and retried with growing pauses (5 minutes, up to hourly). The bridge is also rebuilt
@@ -145,7 +151,8 @@ process is not enough to stop it: the unit restarts it.
 
 In the log directory: `bot.log` (rotated at 20 MB), `game.log` (the game's output), `days.jsonl` (one line per day:
 date, money, Perfection, what was done, the settings), `seasons.jsonl` (each season's settings and what it gained),
-`memory.json` (the farm plot and where the chest and machines are), `data/` (the game data last read from the bridge).
+`memory.json` (the farm plot and where the chest and machines are), `season.json` (the season under way and its
+settings), `data/` (the game data last read from the bridge).
 
 ## Development
 

@@ -116,6 +116,17 @@ namespace SdvBotBridge
             return t;
         }
 
+        /// <summary>Tiles the watering can fills at: more than the open water, as a pond's edge tiles count too.</summary>
+        private static JArray Refill(GameLocation loc, int w, int h)
+        {
+            var a = new JArray();
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    if (loc.CanRefillWateringCanOnTile(x, y))
+                        a.Add(new JArray(x, y));
+            return a;
+        }
+
         /// <summary>Buildings-layer actions: (x, y, text).</summary>
         public static List<(int x, int y, string action)> Actions(GameLocation loc)
         {
@@ -268,6 +279,7 @@ namespace SdvBotBridge
                 ["h"] = h,
                 ["tiles"] = rows,
                 ["dig"] = digRows,
+                ["refill"] = Refill(loc, w, h),
                 ["warps"] = new JArray(exits.Where(e => !(bool)e["door"])),
                 ["doors"] = new JArray(exits.Where(e => (bool)e["door"])),
                 ["actions"] = new JArray(actions.Select(a => new JObject { ["x"] = a.x, ["y"] = a.y, ["action"] = a.action })),

@@ -12,10 +12,17 @@ use crate::world::map::distance;
 use crate::world::{Pos, Thing, Tool, World};
 
 /// Health share below which the bot eats (or leaves, with nothing to eat).
-pub const HURT: f64 = 0.4;
+pub const HURT: f64 = 0.5;
 pub const TIRED: f64 = 0.1;
+/// A meal takes seconds and a blow during it leaves the farmer stuck: eaten only with no monster this close (tiles).
+pub const MEAL_ROOM: i64 = 4;
 /// Tiles within which a monster is fought rather than walked past.
 pub const FIGHT_RANGE: i64 = 2;
+/// Blows that take nothing off a monster before the sword is given up on it (a crab in its shell takes none), blows of
+/// the pickaxe tried on a crab's shell then, and looks spent waiting for one that never comes.
+const SHRUGGED: i64 = 4;
+const SHELL_BLOWS: i64 = 4;
+const WAITED: i64 = 20;
 
 /// Ore and gem nodes, by the words in their names.
 const ORE: [&str; 6] = ["Copper", "Iron", "Gold", "Iridium", "Gem", "Mystic"];
@@ -35,6 +42,12 @@ pub struct Mining {
     phase: Phase,
     goto: Option<GoTo>,
     skip: HashSet<Pos>,
+    /// monsters left alone on this floor (by where they sit)
+    inert: HashSet<Pos>,
+    /// the monster being hit: where, its health, blows since that changed
+    struck: Option<(Pos, i64, i64)>,
+    /// the monster being waited for: where, looks so far
+    awaited: Option<(Pos, i64)>,
     floor: i64,
     pub floors: i64,
     pub kills: i64,
@@ -42,7 +55,15 @@ pub struct Mining {
 
 impl Mining {
     pub fn new(until: i64, target: i64, want_ore: bool) -> Mining {
-        Mining { until, target, want_ore, phase: Phase::Down, goto: None, skip: HashSet::new(), floor: -1, floors: 0, kills: 0 }
+        Mining { until, target, want_ore, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0 }
+    }
+
+    /// Turn back, saying why (once).
+    fn turn_back(&mut self, why: &str, w: &World) {
+        if self.phase != Phase::Leave {
+            self.phase = Phase::Leave;
+            crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "leaving the Mines from floor {}: {why}", w.here.mine_level);
+        }
     }
 
     fn walk(&mut self, ctx: &mut Ctx, target: GoTo) -> Step {
@@ -53,11 +74,12 @@ impl Mining {
                 Step::Wait(0.0)
             }
             Step::Fail(why) => {
-                if let Some(p) = match &goto.target {
-                    crate::tasks::Target::Next(_, p) | crate::tasks::Target::Tile(_, p) => Some(*p),
-                    _ => None,
-                } {
-                    self.skip.insert(p);
+                match &goto.target {
+                    crate::tasks::Target::Next(_, p) | crate::tasks::Target::Tile(_, p) => {
+                        self.skip.insert(*p);
+                    }
+                    // the Mines themselves cannot be reached
+                    _ => return Step::Fail(why),
                 }
                 self.goto = None;
                 crate::log_debug!(crate::logging::Logger::new("sdvbot.mine"), "{why}");
@@ -65,6 +87,49 @@ impl Mining {
             }
             other => other,
         }
+    }
+}
+
+impl Mining {
+    /// The blow (or the turn towards it) for the nearest monster within reach.
+    fn fight(&mut self, w: &World) -> Option<Step> {
+        let weapon = w.weapon()?;
+        let m = w.here.monsters.iter().filter(|m| m.health > 0 && !self.inert.contains(&(m.x, m.y))).min_by_key(|m| distance(w.player.pos(), (m.x, m.y)))?;
+        let (at, d) = ((m.x, m.y), distance(w.player.pos(), (m.x, m.y)));
+        if d <= 1 && !w.player.using_tool && w.player.can_move {
+            let blows = match self.struck {
+                Some((p, health, n)) if p == at && health == m.health => n,
+                _ => 0,
+            };
+            self.struck = Some((at, m.health, blows + 1));
+            if blows < SHRUGGED {
+                self.kills += 1;
+                return Some(use_tool(weapon.slot, at));
+            }
+            // nothing comes off: the pickaxe breaks a crab's shell, anything else is left to itself
+            if blows < SHRUGGED + SHELL_BLOWS && m.name.contains("Crab") {
+                if let Some(pick) = w.tool(Tool::Pickaxe) {
+                    return Some(use_tool(pick.slot, at));
+                }
+            }
+            self.inert.insert(at);
+            self.struck = None;
+            return None;
+        }
+        if d <= FIGHT_RANGE && self.goto.is_none() && !w.player.walking && w.player.can_move && !w.player.using_tool {
+            let looks = match self.awaited {
+                Some((p, n)) if p == at => n,
+                _ => 0,
+            };
+            if looks >= WAITED {
+                self.inert.insert(at);
+                return None;
+            }
+            self.awaited = Some((at, looks + 1));
+            // let it come; turn to face it
+            return Some(Step::act("face", json!({"x": m.x, "y": m.y})));
+        }
+        None
     }
 }
 
@@ -102,34 +167,31 @@ impl Task for Mining {
         let level = w.here.mine_level;
         // fighting comes before waiting out a swing: monsters do not wait
         if level > 0 {
-            if let (Some(weapon), Some(m)) = (w.weapon(), w.here.monsters.iter().filter(|m| m.health > 0).min_by_key(|m| distance(w.player.pos(), (m.x, m.y)))) {
-                let d = distance(w.player.pos(), (m.x, m.y));
-                if d <= 1 && !w.player.using_tool {
-                    self.kills += 1;
-                    return use_tool(weapon.slot, (m.x, m.y));
-                }
-                if d <= FIGHT_RANGE && self.goto.is_none() && !w.player.walking {
-                    // let it come; turn to face it
-                    return Step::act("face", json!({"x": m.x, "y": m.y}));
-                }
+            if let Some(step) = self.fight(w) {
+                return step;
             }
         }
         if let Some(wait) = busy(w) {
             return wait;
         }
         let health = w.player.health as f64 / w.player.max_health.max(1) as f64;
-        if health < HURT {
+        let crowded = w.here.monsters.iter().any(|m| m.health > 0 && !self.inert.contains(&(m.x, m.y)) && distance(w.player.pos(), (m.x, m.y)) <= MEAL_ROOM);
+        if health < HURT && !(crowded && health >= HURT / 2.0) {
             match w.food() {
                 Some(food) => return Step::act("eat", json!({"slot": food.slot})),
-                None => self.phase = Phase::Leave,
+                None => self.turn_back("hurt, with nothing to eat", w),
             }
         }
-        if w.clock.time >= self.until || w.player.energy() < TIRED || w.free_slots() == 0 {
-            self.phase = Phase::Leave;
+        // (a full backpack is no reason to turn back: what stacks is still picked up, and the way down is the point)
+        if w.clock.time >= self.until {
+            self.turn_back("out of time", w);
+        } else if w.player.energy() < TIRED {
+            self.turn_back("too tired", w);
         }
         if level != self.floor {
             self.floor = level;
             self.skip.clear();
+            self.inert.clear();
             self.goto = None;
             if level > 0 {
                 self.floors += 1;
@@ -225,7 +287,7 @@ impl Task for Mining {
             }
             return self.walk(ctx, GoTo::next_to(&here, shaft));
         }
-        self.phase = Phase::Leave;
+        self.turn_back("nothing to break and no way down", w);
         Step::Wait(0.0)
     }
 }
@@ -242,6 +304,19 @@ mod tests {
         assert_eq!(elevator_floor(23, 40), 20);
         assert_eq!(elevator_floor(80, 40), 40);
         assert_eq!(elevator_floor(80, 43), 40);
+    }
+
+    #[test]
+    fn a_crab_in_its_shell_is_cracked_or_left() {
+        let w = World::parse(&json!({"player": {"x": 5, "y": 5, "can_move": true}, "here": {"mine_level": 6, "monsters": [{"name": "Rock Crab", "x": 5, "y": 4, "health": 30}]},
+            "inventory": [{"slot": 0, "id": "(W)0", "name": "Rusty Sword", "type": "weapon", "tool": "MeleeWeapon"}, {"slot": 1, "id": "(T)Pickaxe", "type": "tool", "tool": "Pickaxe"}]}));
+        let mut task = Mining::new(2200, 10, false);
+        let slots: Vec<Option<i64>> = (0..9).map(|_| task.fight(&w).map(|s| match s {
+            Step::Act(a) => a.params["slot"].as_i64().unwrap(),
+            _ => -1,
+        })).collect();
+        assert_eq!(slots, vec![Some(0), Some(0), Some(0), Some(0), Some(1), Some(1), Some(1), Some(1), None]);
+        assert!(task.fight(&w).is_none(), "left alone from then on");
     }
 
     #[test]

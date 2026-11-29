@@ -154,7 +154,7 @@ impl FakeGame {
 
         let mut shop = Place::new(12, 10);
         shop.set((5, 3), 'O');
-        shop.actions.push(((5, 3), "OpenShop SeedShop down".to_string()));
+        shop.actions.push(((5, 3), "Buy General".to_string()));
         shop.set((5, 9), '.');
         shop.warps.insert((5, 9), ("Town".to_string(), (10, 3)));
         places.insert("SeedShop".to_string(), shop);
@@ -352,6 +352,7 @@ impl FakeGame {
             "tick": self.tick,
             "ready": true,
             "title": false,
+            "game_id": "1",
             "time": {"time": self.time, "day": (self.day - 1) % 28 + 1, "season": "spring", "year": 1, "weather": "sun", "tomorrow": "sun", "days_played": self.days_played},
             "player": {"name": "Rusty", "location": self.loc, "x": self.pos.0, "y": self.pos.1, "stamina": self.stamina, "max_stamina": 270, "health": 100, "max_health": 100,
                        "money": self.money, "can_move": !self.stuck, "using_tool": self.stuck, "walking": false, "backpack": 12, "skills": {}, "flags": []},
@@ -467,7 +468,7 @@ impl FakeGame {
                     self.pass_minutes(1);
                     return json!({"status": "ok"});
                 }
-                if self.place().actions.iter().any(|(t, a)| *t == at && a.starts_with("OpenShop SeedShop")) {
+                if self.place().actions.iter().any(|(t, a)| *t == at && a.starts_with("Buy General")) {
                     self.menu = Some(json!({"type": "ShopMenu", "shop": "SeedShop", "stock": [{"id": PARSNIP_SEEDS, "name": "Parsnip Seeds", "price": 20, "stock": 2147483647}]}));
                     return json!({"status": "ok"});
                 }
@@ -570,6 +571,14 @@ impl FakeGame {
                 self.new_day();
                 json!({"status": "ok"})
             }
+            "trash" => {
+                for slot in p["slots"].list() {
+                    if let Some(s) = self.inventory.get_mut(slot.int() as usize) {
+                        *s = None;
+                    }
+                }
+                json!({"status": "ok"})
+            }
             "craft" | "face" | "select" | "eat" | "store" => json!({"status": "ok"}),
             other => self.refuse(&format!("the fake game has no {other}")),
         }
@@ -596,6 +605,7 @@ impl Game for FakeGame {
             },
             "/graph" => self.graph_json(),
             "/npcs" => json!({"npcs": []}),
+            "/chests" => json!({"chests": []}),
             "/progress" => self.progress_json(),
             "/data" => FakeGame::data_json(&arg),
             _ => json!({"status": "error", "error": "no such endpoint"}),

@@ -3,9 +3,14 @@
 
 use serde_json::json;
 
+use crate::base::JsonExt;
+
+use crate::nav::{Avoid, Distances};
+use crate::plan::keep::{Keep, ROOM};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
-use crate::world::{Pos, World};
+use crate::data::recipes::Recipe;
+use crate::world::{Grid, Pos, Storage, World};
 
 /// Picks inventory slots for a job (what to store).
 pub type Picker = Box<dyn Fn(&World) -> Vec<i64>>;
@@ -172,15 +177,17 @@ impl Task for Mailbox {
     }
 }
 
-/// Watch the Queen of Sauce (a new recipe on Sundays, a repeat on Wednesdays).
+/// Watch the Queen of Sauce (a new recipe on Sundays, a repeat on Wednesdays): stand near the television, switch it on,
+/// choose the channel and let the show run.
 pub struct WatchTv {
     goto: Option<GoTo>,
-    watched: bool,
+    sent: i64,
+    answered: bool,
 }
 
 impl WatchTv {
     pub fn new() -> WatchTv {
-        WatchTv { goto: None, watched: false }
+        WatchTv { goto: None, sent: 0, answered: false }
     }
 }
 
@@ -188,6 +195,17 @@ impl Default for WatchTv {
     fn default() -> Self {
         WatchTv::new()
     }
+}
+
+/// The floor tile within two steps of the television that is nearest.
+fn viewing_spot(grid: &Grid, tv: Pos, from: Pos) -> Option<Pos> {
+    let dist = Distances::new(grid, from, &Avoid::none());
+    (-2..=2)
+        .flat_map(|dx| (-2..=2).map(move |dy| (tv.0 + dx, tv.1 + dy)))
+        .filter(|p| distance(*p, tv) <= 2)
+        .filter_map(|p| dist.to(p).map(|d| (d, p)))
+        .min()
+        .map(|(_, p)| p)
 }
 
 impl Task for WatchTv {
@@ -198,6 +216,7 @@ impl Task for WatchTv {
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let menu = ctx.world.menu.as_ref()?;
         let show = menu.responses.iter().find(|r| r.text.contains("Queen of Sauce") || r.key == "The")?;
+        self.answered = true;
         Some(Step::act("answer", json!({ "key": show.key })))
     }
 
@@ -205,20 +224,27 @@ impl Task for WatchTv {
         if let Some(wait) = busy(ctx.world) {
             return wait;
         }
-        if self.watched {
+        if self.answered {
             return Step::Done;
         }
-        let tv = match ctx.grid("FarmHouse") {
-            Ok(g) => g.spot("tv"),
+        if self.sent > 3 {
+            return Step::Fail("the television would not switch on".to_string());
+        }
+        let grid = match ctx.grid("FarmHouse") {
+            Ok(g) => g,
             Err(e) => return Step::Fail(e.0),
         };
-        let Some(tv) = tv else { return Step::Done };
+        let Some(tv) = grid.spot("tv") else { return Step::Done };
         let w = ctx.world;
-        if w.player.location == "FarmHouse" && distance(w.player.pos(), tv) <= 1 {
-            self.watched = true;
-            return interact(tv, None);
+        if w.player.location == "FarmHouse" && distance(w.player.pos(), tv) <= 2 {
+            self.sent += 1;
+            return Step::act("tv", json!({}));
         }
-        walk(&mut self.goto, ctx, || GoTo::next_to("FarmHouse", tv)).unwrap_or(Step::Wait(0.0))
+        if w.player.location != "FarmHouse" {
+            return walk(&mut self.goto, ctx, || GoTo::location("FarmHouse")).unwrap_or(Step::Wait(0.0));
+        }
+        let Some(spot) = viewing_spot(&grid, tv, w.player.pos()) else { return Step::Fail("no floor near the television".to_string()) };
+        walk(&mut self.goto, ctx, || GoTo::tile("FarmHouse", spot)).unwrap_or(Step::Wait(0.0))
     }
 }
 
@@ -281,5 +307,202 @@ impl Task for Visit {
             return wait;
         }
         self.goto.step(ctx)
+    }
+}
+
+/// The farm's storage chest: the one remembered if it stands, else any chest on the farm.
+pub fn farm_chest(ctx: &mut Ctx) -> Option<Pos> {
+    let chests = ctx.game.chests().ok()?;
+    let on_farm: Vec<Pos> = chests["chests"].list().iter().filter(|c| c["location"].s() == "Farm").map(|c| (c["x"].int(), c["y"].int())).collect();
+    let remembered = crate::tasks::plot::from_json(&json!([ctx.mem.recall("chest")])).first().copied();
+    remembered.filter(|p| on_farm.contains(p)).or_else(|| on_farm.first().copied())
+}
+
+enum Stage {
+    Ship(Ship),
+    Store(Store),
+}
+
+/// Make room in the backpack: throw the junk away, ship what is to be sold (and, with no chest, what can best be
+/// spared), then put what is wanted least soon in the chest. In the evening everything to be sold is shipped even when
+/// there is room.
+pub struct Tidy {
+    keep: Keep,
+    evening: bool,
+    stage: Option<Stage>,
+    chest: Option<Option<Pos>>,
+    trashes: i64,
+    start_free: Option<i64>,
+    free: i64,
+    stored: bool,
+}
+
+impl Tidy {
+    pub fn new(keep: Keep, evening: bool) -> Tidy {
+        Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false }
+    }
+}
+
+impl Task for Tidy {
+    fn name(&self) -> String {
+        if self.evening {
+            "ship the day's goods".to_string()
+        } else {
+            "make room in the backpack".to_string()
+        }
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        Some(self.free - self.start_free.unwrap_or(self.free))
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        self.free = ctx.world.free_slots();
+        self.start_free.get_or_insert(self.free);
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let trash = self.keep.trash(ctx.world);
+        if !trash.is_empty() && self.trashes < 3 {
+            self.trashes += 1;
+            return Step::act("trash", json!({ "slots": trash }));
+        }
+        let chest = match self.chest {
+            Some(c) => c,
+            None => {
+                let c = farm_chest(ctx);
+                self.chest = Some(c);
+                c
+            }
+        };
+        let room = if self.evening { ROOM + 2 } else { ROOM };
+        if self.stage.is_none() && !self.stored {
+            if !self.evening && ctx.world.free_slots() >= room {
+                return Step::Done;
+            }
+            let keep = self.keep.clone();
+            let spare = chest.is_none();
+            self.stage = Some(Stage::Ship(Ship::new(Box::new(move |w| {
+                let mut out = keep.sell(w);
+                if spare {
+                    let more: Vec<(i64, i64)> = keep.spare(w, room).into_iter().filter(|(s, _)| !out.iter().any(|(t, _)| t == s)).collect();
+                    out.extend(more);
+                }
+                out
+            }))));
+        }
+        match self.stage.as_mut() {
+            Some(Stage::Ship(ship)) => match ship.step(ctx) {
+                Step::Done => {
+                    self.stage = None;
+                    self.stored = true;
+                    if let Some(at) = chest {
+                        if ctx.world.free_slots() < room {
+                            let keep = self.keep.clone();
+                            self.stage = Some(Stage::Store(Store::new(at, Box::new(move |w| keep.store_slots(w, room)))));
+                        }
+                    }
+                    Step::Wait(0.0)
+                }
+                other => other,
+            },
+            Some(Stage::Store(store)) => match store.step(ctx) {
+                Step::Done => {
+                    self.stage = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            },
+            None => Step::Done,
+        }
+    }
+}
+
+/// Take things out of the storage chest: (qualified id, how many).
+pub struct Withdraw {
+    pub at: Pos,
+    pub items: Vec<(String, i64)>,
+    goto: Option<GoTo>,
+    sent: bool,
+}
+
+impl Withdraw {
+    pub fn new(at: Pos, items: Vec<(String, i64)>) -> Withdraw {
+        Withdraw { at, items, goto: None, sent: false }
+    }
+}
+
+impl Task for Withdraw {
+    fn name(&self) -> String {
+        let what: Vec<String> = self.items.iter().map(|(id, n)| format!("{id} x{n}")).collect();
+        format!("take {} from the chest", what.join(", "))
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.sent || self.items.is_empty() {
+            return Step::Done;
+        }
+        let w = ctx.world;
+        if w.player.location == "Farm" && distance(w.player.pos(), self.at) <= 1 {
+            self.sent = true;
+            let items: Vec<serde_json::Value> = self.items.iter().map(|(id, n)| json!([id, n])).collect();
+            return Step::act("withdraw", json!({"x": self.at.0, "y": self.at.1, "items": items}));
+        }
+        let at = self.at;
+        walk(&mut self.goto, ctx, || GoTo::next_to("Farm", at)).unwrap_or(Step::Wait(0.0))
+    }
+}
+
+/// What the chest holds towards each of `needs` (bare id or negative category, count) not already carried.
+pub fn shortfall(world: &World, storage: &Storage, needs: &[(String, i64)]) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = Vec::new();
+    for (id, n) in needs {
+        let mut short = n - Recipe::have(world, id);
+        for item in &storage.items {
+            if short <= 0 {
+                break;
+            }
+            if Recipe::matches(id, &item.id, item.category) {
+                let take = item.stack.min(short);
+                out.push((item.id.clone(), take));
+                short -= take;
+            }
+        }
+    }
+    out
+}
+
+/// Fetch from the chest what an errand needs. What to take is worked out when it runs, not when the day was planned:
+/// making room may have put things away since.
+pub struct Fetch {
+    needs: Vec<(String, i64)>,
+    inner: Option<Withdraw>,
+}
+
+impl Fetch {
+    pub fn new(needs: Vec<(String, i64)>) -> Fetch {
+        Fetch { needs, inner: None }
+    }
+}
+
+impl Task for Fetch {
+    fn name(&self) -> String {
+        "fetch from the chest".to_string()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if self.inner.is_none() {
+            let storage = ctx.game.chests().ok().and_then(|v| Storage::parse(&v));
+            let Some(storage) = storage else { return Step::Done };
+            let take = shortfall(ctx.world, &storage, &self.needs);
+            if take.is_empty() {
+                return Step::Done;
+            }
+            self.inner = Some(Withdraw::new(storage.at, take));
+        }
+        self.inner.as_mut().map_or(Step::Done, |w| w.step(ctx))
     }
 }

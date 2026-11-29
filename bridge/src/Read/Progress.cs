@@ -100,6 +100,9 @@ namespace SdvBotBridge
             var flags = new JArray(Snapshot.Flags.Where(f => p.mailReceived.Contains(f) || Game1.MasterPlayer.mailReceived.Contains(f)));
             if (p.eventsSeen.Contains("611439"))
                 flags.Add("ccIntroSeen");
+            // Willy has handed over the first fishing rod
+            if (p.eventsSeen.Contains("739330"))
+                flags.Add("rodGiven");
             return new JObject
             {
                 ["percent"] = Utility.percentGameComplete(),
@@ -119,6 +122,8 @@ namespace SdvBotBridge
                 {
                     ["bundles"] = bundles,
                     ["areas"] = cc == null ? new JArray() : new JArray(cc.areasComplete.ToArray()),
+                    // which areas show a note to put things in (they appear as others are finished)
+                    ["notes"] = cc == null ? new JArray() : new JArray(Enumerable.Range(0, 6).Select(a => cc.shouldNoteAppearInArea(a))),
                     ["unlocked"] = p.mailReceived.Contains("ccDoorUnlock") && p.eventsSeen.Contains("611439"),
                     ["can_read"] = p.hasOrWillReceiveMail("canReadJunimoText"),
                     ["joja"] = p.mailReceived.Contains("JojaMember"),

@@ -46,6 +46,10 @@ namespace SdvBotBridge
                 case "place": return Place(Util.Int(body, "slot", -1), Util.Int(body, "x"), Util.Int(body, "y"));
                 case "ship": return Ship(body);
                 case "store": return Store(body);
+                case "withdraw": return Withdraw(body);
+                case "trash": return Trash(body);
+                case "tv": return WatchTv();
+                case "attach": return Attach(Util.Int(body, "rod", -1), Util.Int(body, "slot", -1));
                 case "eat": return Eat(Util.Int(body, "slot", -1));
                 case "craft": return Craft(Util.Str(body, "name"), Util.Bool(body, "cooking"), Math.Max(1, Util.Int(body, "count", 1)));
                 case "cast": return Fishing.Cast(Util.Int(body, "slot", -1), Util.Int(body, "dir", -1), (float)(body["power"]?.ToObject<double>() ?? 1.0));
@@ -67,6 +71,7 @@ namespace SdvBotBridge
                 case "leave_mine": return LeaveMine();
                 case "museum_donate": return MuseumDonate();
                 case "museum_rewards": return MuseumRewards();
+                case "crack_geode": return Menus.CrackGeode(Util.Int(body, "slot", -1));
                 case "bundle_deposit": return BundleDeposit();
                 default: return Util.Error($"unknown action {action}");
             }
@@ -95,6 +100,8 @@ namespace SdvBotBridge
 
         private static JObject Busy()
         {
+            if (P.isEating)
+                return Util.Error("the player is eating");
             if (!P.CanMove)
                 return Util.Error("the player cannot move now");
             if (P.UsingTool)
@@ -167,13 +174,35 @@ namespace SdvBotBridge
                 return Util.Error("a menu or cutscene is up");
             if (Game1.globalFade || Game1.fadeToBlack || Game1.newDay)
                 return Util.Error("the screen is fading");
+            // a rod left reeling with no minigame is stuck too; any other fishing goes on by itself
+            // a walk pushing against something it cannot pass goes on for good: end it, the bot plans another
+            if (P.controller != null && P.CanMove && !P.UsingTool)
+            {
+                P.controller = null;
+                P.Halt();
+                return Util.Ok("stopped the walk");
+            }
+            if (Game1.currentLocation is FarmHouse home && !home.isTileOnMap(P.TilePoint.X, P.TilePoint.Y))
+            {
+                P.controller = null;
+                P.Position = Utility.PointToVector2(home.GetPlayerBedSpot()) * 64f;
+                return Util.Ok("back by the bed from outside the walls");
+            }
             if (P.CurrentTool is FishingRod rod && rod.inUse())
-                return Util.Error("fishing");
-            if (P.CanMove && !P.UsingTool)
+            {
+                if (Fishing.Phase() != "reeling")
+                    return Util.Error("fishing");
+                rod.resetState();
+            }
+            if (P.CanMove && !P.UsingTool && !P.isEating)
                 return Util.Error("the player is not stuck");
             bool wasUsing = P.UsingTool, couldMove = P.CanMove;
             Fishing.Hold = false;
             P.completelyStopAnimatingOrDoingAction();
+            // a meal cut off part way leaves the player "eating" for good
+            P.isEating = false;
+            P.itemToEat = null;
+            P.freezePause = 0;
             P.forceCanMove();
             P.UsingTool = false;
             P.CanMove = true;
@@ -186,12 +215,33 @@ namespace SdvBotBridge
 
         private static JObject Face(JObject body)
         {
+            // turning mid-swing or mid-meal cuts the animation off and leaves the player frozen
+            if (Busy() is JObject busy)
+                return busy;
             int dir = body["dir"] != null ? Util.Int(body, "dir") : Util.Facing(P.TilePoint, new Point(Util.Int(body, "x"), Util.Int(body, "y")));
             P.faceDirection(dir);
             return Util.Ok();
         }
 
         // ---------------------------------------------------------------- tools and things
+
+        /// <summary>Updates a weapon swing is given (a normal one takes far fewer).</summary>
+        private const int SwingTicks = 45;
+        private static int swingEnds;
+
+        /// <summary>A swing a monster cut into can fail to end, leaving the farmer holding it for good: end it.</summary>
+        public static void AfterFrame()
+        {
+            if (swingEnds == 0 || Game1.ticks < swingEnds)
+                return;
+            swingEnds = 0;
+            if (Context.IsWorldReady && P.UsingTool && P.CurrentTool is MeleeWeapon weapon && !weapon.isScythe())
+            {
+                P.completelyStopAnimatingOrDoingAction();
+                P.UsingTool = false;
+                P.forceCanMove();
+            }
+        }
 
         private static JObject UseTool(int slot, int x, int y)
         {
@@ -208,6 +258,12 @@ namespace SdvBotBridge
             P.lastClick = new Vector2(x * 64 + 32, y * 64 + 32);
             Game1.wasMouseVisibleThisFrame = false;
             P.BeginUsingTool();
+            // a sword, dagger or club swings when the button is let go; begun and not ended it never finishes
+            if (P.CurrentItem is MeleeWeapon weapon && !weapon.isScythe())
+            {
+                P.EndUsingTool();
+                swingEnds = Game1.ticks + SwingTicks;
+            }
             return Util.Ok();
         }
 
@@ -295,12 +351,107 @@ namespace SdvBotBridge
             return new JObject { ["status"] = "ok", ["stored"] = moved };
         }
 
+        /// <summary>Take items out of a chest: [[id, count], ...], as dragging them across its menu would.</summary>
+        private static JObject Withdraw(JObject body)
+        {
+            var at = new Vector2(Util.Int(body, "x"), Util.Int(body, "y"));
+            if (!(Game1.currentLocation.objects.TryGetValue(at, out var obj) && obj is Chest chest))
+                return Util.Error("no chest there");
+            if (Util.Distance(P.TilePoint, new Point((int)at.X, (int)at.Y)) > 1)
+                return Util.Error("the chest is out of reach");
+            int taken = 0;
+            foreach (var want in body["items"] as JArray ?? new JArray())
+            {
+                string id = (string)want[0];
+                int count = (int)want[1];
+                var items = chest.Items;
+                for (int i = 0; i < items.Count && count > 0; i++)
+                {
+                    var item = items[i];
+                    if (item == null || item.QualifiedItemId != id)
+                        continue;
+                    int n = Math.Min(count, item.Stack);
+                    var part = item.getOne();
+                    part.Stack = n;
+                    if (!P.couldInventoryAcceptThisItem(part))
+                        break;
+                    P.addItemToInventoryBool(part);
+                    item.Stack -= n;
+                    if (item.Stack <= 0)
+                        items[i] = null;
+                    count -= n;
+                    taken += n;
+                }
+                chest.clearNulls();
+            }
+            return taken > 0 ? new JObject { ["status"] = "ok", ["taken"] = taken } : Util.Error("nothing taken (not there, or no room)");
+        }
+
+        /// <summary>The inventory's trash can: throw away the items in these slots (never tools).</summary>
+        private static JObject Trash(JObject body)
+        {
+            int trashed = 0;
+            foreach (var slot in (body["slots"] as JArray ?? new JArray()).Select(t => (int)t))
+            {
+                if (slot < 0 || slot >= P.Items.Count || P.Items[slot] == null)
+                    continue;
+                var item = P.Items[slot];
+                if (item is Tool || !item.canBeTrashed())
+                    continue;
+                Utility.trashItem(item);
+                P.Items[slot] = null;
+                trashed++;
+            }
+            return trashed > 0 ? new JObject { ["status"] = "ok", ["trashed"] = trashed } : Util.Error("nothing could be thrown away");
+        }
+
+        /// <summary>Put bait or tackle on a rod, as dropping it on the rod in the inventory does.</summary>
+        private static JObject Attach(int rodSlot, int slot)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            if (rodSlot < 0 || rodSlot >= P.Items.Count || !(P.Items[rodSlot] is FishingRod rod))
+                return Util.Error("no fishing rod in that slot");
+            if (slot < 0 || slot >= P.Items.Count || !(P.Items[slot] is StardewValley.Object item) || !rod.canThisBeAttached(item))
+                return Util.Error("that cannot go on the rod");
+            P.Items[slot] = rod.attach(item);
+            return Util.Ok();
+        }
+
+        /// <summary>The farmhouse television, from beside it (its tile can sit behind furniture).</summary>
+        private static JObject WatchTv()
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            var tv = Game1.currentLocation.furniture.OfType<TV>().FirstOrDefault();
+            if (tv == null)
+                return Util.Error("no television here");
+            var box = tv.GetBoundingBox();
+            var t = P.TilePoint;
+            int dx = Math.Max(0, Math.Max(box.Left / 64 - t.X, t.X - (box.Right - 1) / 64));
+            int dy = Math.Max(0, Math.Max(box.Top / 64 - t.Y, t.Y - (box.Bottom - 1) / 64));
+            if (dx + dy > 3)
+                return Util.Error("too far from the television");
+            tv.checkForAction(P, false);
+            return Util.Ok();
+        }
+
         private static JObject Eat(int slot)
         {
             if (Busy() is JObject busy)
                 return busy;
+            bool inHand = P.CurrentToolIndex == slot;
             if (!Select(slot) || P.ActiveObject == null || P.ActiveObject.Edibility <= 0)
                 return Util.Error("nothing edible in that slot");
+            // taken in hand and eaten in the same instant, the carrying pose takes over the meal, which then never
+            // ends: it is held first and eaten when asked again
+            if (!inHand)
+                return Util.Ok("held to be eaten");
+            // a farmer still walking, even on the spot, plays the walk over the meal, which then never ends
+            P.controller = null;
+            P.Halt();
+            // the meal is what is held, not whatever an earlier one left behind
+            P.itemToEat = null;
             P.eatHeldObject();
             return Util.Ok();
         }
@@ -534,8 +685,8 @@ namespace SdvBotBridge
             var config = ModEntry.Instance.Config;
             if (body["pause_when_unfocused"] != null)
                 config.KeepRunningUnfocused = !Util.Bool(body, "pause_when_unfocused");
-            if (body["mute"] != null)
-                Settings.Muted = Util.Bool(body, "mute");
+            if (body["volume"] != null)
+                Settings.Volume = Math.Clamp((float)body["volume"].ToObject<double>(), 0f, 1f);
             if (body["speed"] != null)
                 Speed.Set((int)Math.Round(body["speed"].ToObject<double>()));
             Settings.Apply(config);

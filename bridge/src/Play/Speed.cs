@@ -7,9 +7,9 @@
 // patch), so they cannot call back into this patch.
 //
 // The game runs at normal speed whenever exact timing matters or there is nothing to speed up: no world loaded, a menu
-// open (the clock stands still then anyway, and the day's save runs from one), the night between two days, the fishing
-// rod in use (the bot times the cast, the bite and the minigame frame by frame), and a monster close by (the bot
-// reacts once a frame). Extra updates stop for the frame once they have taken most of it, so a slow machine runs as
+// open (the clock stands still then anyway, and the day's save runs from one), the night between two days, a cast
+// charging or a bite waiting to be hooked (the bot times those frame by frame; the minigame is a menu), and a
+// monster close by (the bot reacts once a frame). Extra updates stop for the frame once they have taken most of it, so a slow machine runs as
 // fast as it can rather than falling behind; and after repeated errors in them the speed-up turns itself off.
 
 using System;
@@ -33,8 +33,9 @@ namespace SdvBotBridge
         public static int LastFrame = 1;
         /// <summary>Milliseconds of a frame the extra updates may take.</summary>
         private const double BudgetMs = 13.0;
-        /// <summary>A monster this close (in tiles) puts the game back to normal speed.</summary>
-        private const int MonsterRange = 12;
+        /// <summary>A monster this close (in tiles) puts the game back to normal speed. (Checked before every extra
+        /// update, so one closing in is met at normal speed; a wider range left the whole of a mine floor slow.)</summary>
+        private const int MonsterRange = 6;
         private static bool patched;
         private static bool inside;
         private static int errors;
@@ -124,7 +125,14 @@ namespace SdvBotBridge
             if (Game1.gameMode != Game1.playingGameMode || Game1.newDay || Game1.activeClickableMenu != null)
                 return false;
             var p = Game1.player;
-            if (p.CurrentTool is FishingRod rod && (p.UsingTool || rod.inUse()))
+            // a meal begun at normal speed never ends (seen live: still eating after many seconds), and the sooner it
+            // is over with a monster about the better
+            if (p.isEating)
+                return true;
+            // charging a cast and a bite waiting to be hooked need the bot's timing; the rest of fishing (the wait, the
+            // animations either side of the minigame) goes faster. Checked before every extra update, so a nibble is
+            // met at normal speed. (The minigame is a menu: normal speed anyway.)
+            if (p.CurrentTool is FishingRod rod && (rod.isTimingCast || (rod.isNibbling && !rod.hit && !rod.isReeling && !rod.pullingOutOfWater && !rod.fishCaught)))
                 return false;
             var here = p.TilePoint;
             return !Game1.currentLocation.characters.OfType<Monster>().Any(m => m.Health > 0 && Util.Distance(m.TilePoint, here) <= MonsterRange);

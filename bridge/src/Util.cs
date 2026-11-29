@@ -109,6 +109,11 @@ namespace SdvBotBridge
             {
                 j["tool"] = tool;
                 j["level"] = item is Tool t ? t.UpgradeLevel : 0;
+                if (item is FishingRod rod)
+                {
+                    // bait on it (-1: this rod takes none)
+                    j["bait"] = rod.UpgradeLevel < 2 ? -1 : rod.GetBait()?.Stack ?? 0;
+                }
                 if (item is WateringCan can)
                 {
                     j["water"] = can.IsBottomless ? can.waterCanMax : can.WaterLeft;

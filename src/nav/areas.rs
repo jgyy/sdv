@@ -6,6 +6,12 @@
 use crate::world::map::Grid;
 use crate::world::Pos;
 
+/// Ground that can be got across: walkable, or debris the walker clears on the way (a green rain can wall the farmer
+/// in with weeds, and a route must still be offered).
+fn crossable(grid: &Grid, x: i64, y: i64) -> bool {
+    grid.passable(x, y) || grid.at(x, y).debris()
+}
+
 /// The walkable tiles of a grid, numbered by connected area (0: not walkable).
 #[derive(Clone, Debug)]
 pub struct Areas {
@@ -21,7 +27,7 @@ impl Areas {
         let mut next = 0;
         for y in 0..h {
             for x in 0..w {
-                if id[(y * w + x) as usize] != 0 || !grid.passable(x, y) {
+                if id[(y * w + x) as usize] != 0 || !crossable(grid, x, y) {
                     continue;
                 }
                 next += 1;
@@ -30,7 +36,7 @@ impl Areas {
                 while let Some(here) = stack.pop() {
                     for (a, b) in grid.neighbours(here) {
                         let i = (b * w + a) as usize;
-                        if id[i] == 0 && grid.passable(a, b) {
+                        if id[i] == 0 && crossable(grid, a, b) {
                             id[i] = next;
                             stack.push((a, b));
                         }
@@ -74,6 +80,12 @@ impl Areas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debris_does_not_cut_a_location_in_two() {
+        let grid = Grid::from_rows("Farm", &["#######", "#..W..#", "#######"]);
+        assert!(Areas::new(&grid).connects((1, 1), (5, 1)));
+    }
 
     #[test]
     fn exits_in_another_area_are_out_of_reach() {

@@ -22,6 +22,8 @@ namespace SdvBotBridge
             {
                 case DialogueBox db:
                     o["text"] = db.getCurrentString() ?? "";
+                    // still opening or closing: clicks and answers are ignored until it has
+                    o["opening"] = db.transitioning;
                     if (db.isQuestion && db.responses != null)
                         o["responses"] = new JArray(db.responses.Select(r => new JObject { ["key"] = r.responseKey, ["text"] = r.responseText }));
                     o["question"] = Game1.currentLocation?.lastQuestionKey ?? "";
@@ -42,6 +44,11 @@ namespace SdvBotBridge
                     var inv = ig.ItemsToGrabMenu?.actualInventory;
                     o["items"] = inv == null ? new JArray() : new JArray(inv.Select((it, i) => (JToken)Util.ItemJson(it, i) ?? JValue.CreateNull()));
                     o["shipping"] = ig.shippingBin;
+                    break;
+                case GeodeMenu gm:
+                    // a geode being broken, and those still held on the cursor
+                    o["busy"] = gm.geodeAnimationTimer > 0;
+                    o["held"] = gm.heldItem?.Stack ?? 0;
                     break;
                 case JunimoNoteMenu jm:
                     o["area"] = jm.whichArea;
@@ -189,11 +196,43 @@ namespace SdvBotBridge
         {
             if (!(Game1.activeClickableMenu is LevelUpMenu lu) || !lu.isProfessionChooser)
                 return Util.Error("no profession to choose");
-            int i = Professions(lu).IndexOf(profession);
-            if (i < 0)
+            if (!Professions(lu).Contains(profession))
                 return Util.Error($"profession {profession} is not offered");
-            Click(lu, i == 0 ? lu.leftProfession : lu.rightProfession);
+            // the screen reads the mouse itself rather than taking clicks: apply the choice the way it would
+            var reflection = ModEntry.Instance.Helper.Reflection;
+            int skill = reflection.GetField<int>(lu, "currentSkill").GetValue();
+            int level = reflection.GetField<int>(lu, "currentLevel").GetValue();
+            Game1.player.professions.Add(profession);
+            lu.getImmediateProfessionPerk(profession);
+            lu.isActive = false;
+            lu.informationUp = false;
+            lu.isProfessionChooser = false;
+            // the level has been dealt with: off the list the night works through
+            var levels = Game1.player.newLevels;
+            for (int i = levels.Count - 1; i >= 0; i--)
+                if (levels[i].X == skill && levels[i].Y == level)
+                    levels.RemoveAt(i);
             return Util.Ok();
+        }
+
+        /// <summary>Break one geode at Clint's: the geode from the slot onto the anvil, by the menu's own clicks.</summary>
+        public static JObject CrackGeode(int slot)
+        {
+            if (!(Game1.activeClickableMenu is GeodeMenu gm))
+                return Util.Error("Clint's geode screen is not open");
+            if (gm.geodeAnimationTimer > 0)
+                return Util.Error("a geode is being broken");
+            if (gm.heldItem == null)
+            {
+                var items = Game1.player.Items;
+                if (slot < 0 || slot >= items.Count || slot >= gm.inventory.inventory.Count || !Utility.IsGeode(items[slot]))
+                    return Util.Error("no geode in that slot");
+                var at = gm.inventory.inventory[slot].bounds.Center;
+                gm.receiveLeftClick(at.X, at.Y, true);
+            }
+            var anvil = gm.geodeSpot.bounds.Center;
+            gm.receiveLeftClick(anvil.X, anvil.Y, true);
+            return gm.geodeAnimationTimer > 0 ? Util.Ok() : Util.Error("Clint would not break it");
         }
 
         public static JObject GrabAll()

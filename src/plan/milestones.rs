@@ -7,18 +7,35 @@ use std::collections::HashSet;
 use crate::data::bundles::{self, BundleState};
 use crate::data::calendar;
 use crate::data::perfection::Progress;
+use crate::data::recipes::Recipe;
 use crate::data::GameData;
-use crate::plan::keep::Keep;
+use crate::tasks::crabpot::{self, SetPot, TendPots, SITES};
 use crate::tasks::craft::{Craft, Place};
-use crate::tasks::donate::{area_number, Bundles, Museum};
+use crate::tasks::donate::{area_number, Bundles, FirstNote, Geodes, Museum, GEODES, GEODE_PRICE};
 use crate::tasks::shop::{Service, Shopping, Want};
-use crate::tasks::upkeep::Visit;
+use crate::tasks::upkeep::{shortfall, Fetch, Tidy, Visit};
+use crate::plan::keep::Keep;
 use crate::tasks::{plot, GoTo, Memory, Sequence, Task};
+use crate::world::item::category;
 use crate::world::map::{distance, Tile};
-use crate::world::{Grid, Pos, Tool, World};
+use crate::world::{Grid, Pos, Storage, Tool, World};
 
 /// Gold kept back after any purchase (seeds and the unexpected).
 pub const CUSHION: i64 = 1500;
+/// Gold kept back after the first backpack: it pays for itself at once.
+pub const BACKPACK_CUSHION: i64 = 200;
+/// Geodes in stock that make a trip to Clint worth it.
+pub const GEODE_TRIP: i64 = 3;
+
+/// The price of a bigger backpack, when it is time to buy one (other shopping leaves that much alone).
+pub fn backpack_due(world: &World) -> Option<i64> {
+    let (money, size) = (world.player.money, world.player.backpack);
+    match size {
+        1..=12 => (money >= 2000 + BACKPACK_CUSHION).then_some(2000),
+        24 => (money >= 10000 + 5000).then_some(10000),
+        _ => None,
+    }
+}
 /// Most recipes crafted or cooked in one morning (each is a short trip at most).
 pub const RECIPES_A_DAY: usize = 6;
 
@@ -96,7 +113,7 @@ pub fn bundle_areas(world: &World, data: &GameData, progress: &Progress) -> Vec<
             }
         });
         if can {
-            if let Some(a) = area_number(&s.bundle.area) {
+            if let Some(a) = area_number(&s.bundle.area).filter(|&a| progress.center.notes.get(a).copied().unwrap_or(true)) {
                 if !areas.contains(&a) {
                     areas.push(a);
                 }
@@ -106,47 +123,127 @@ pub fn bundle_areas(world: &World, data: &GameData, progress: &Progress) -> Vec<
     areas
 }
 
+/// What the Bamboo Pole costs at Willy's.
+pub const ROD_PRICE: i64 = 500;
+
+/// A rod to buy because the one Willy gave is gone: worth more than seeds, since fish pay at once.
+pub fn rod_to_buy(world: &World, progress: &Progress) -> Option<Shopping> {
+    if world.tool(Tool::FishingRod).is_some() || !progress.has("rodGiven") || world.player.money < ROD_PRICE {
+        return None;
+    }
+    Shopping::new("FishShop", vec![Want::named("Bamboo Pole", 1, ROD_PRICE)])
+}
+
+/// What must come out of the chest for `needs` (bare id or negative category, count) to be in hand: nothing when it is
+/// carried already, `None` when carried and stored together do not cover it.
+pub fn from_chest(world: &World, storage: Option<&Storage>, needs: &[(String, i64)]) -> Option<Vec<(String, i64)>> {
+    let take = storage.map_or_else(Vec::new, |s| shortfall(world, s, needs));
+    let all = world.with_stored(storage);
+    needs.iter().all(|(id, n)| Recipe::have(&all, id) >= *n).then_some(take)
+}
+
+/// `task`, with a trip to the chest first for whatever of `needs` is not carried by then.
+fn fetching(needs: Vec<(String, i64)>, task: Box<dyn Task>) -> Box<dyn Task> {
+    Box::new(Sequence { label: task.name(), tasks: vec![Box::new(Fetch::new(needs)), task] })
+}
+
+/// Most crab pots kept.
+pub const POTS: usize = SITES.len();
+
+/// Walk the pots set already, set the ones in hand, and come by more (made, or bought from Willy).
+fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &Memory, out: &mut Vec<Box<dyn Task>>) {
+    let pots = crabpot::placed(mem.recall(crabpot::KEY));
+    let all = world.with_stored(storage);
+    let bait = all.count(crabpot::BAIT);
+    // bait for a few days of every pot
+    if !pots.is_empty() && bait < pots.len() as i64 * 2 && world.player.money >= 500 {
+        if let Some(s) = Shopping::new("FishShop", vec![Want::id(crabpot::BAIT, 40, 250)]) {
+            out.push(Box::new(s));
+        }
+    }
+    if !pots.is_empty() {
+        out.push(fetching(vec![("685".to_string(), pots.len() as i64)], Box::new(TendPots::new(pots.clone()))));
+    }
+    let spare = (POTS - pots.len().min(POTS)) as i64;
+    let have = all.count(crabpot::CRAB_POT).min(spare);
+    for n in 0..have {
+        let site = SITES[(pots.len() as i64 + n) as usize % SITES.len()];
+        out.push(fetching(vec![("710".to_string(), 1)], Box::new(SetPot::new(site))));
+    }
+    if have > 0 || spare == 0 {
+        return;
+    }
+    // one more a day
+    let recipe = data.recipes.get("Crab Pot", false).filter(|_| progress.known_crafting.iter().any(|r| r == "Crab Pot"));
+    match recipe.filter(|r| from_chest(world, storage, &r.ingredients).is_some()) {
+        Some(r) => out.push(fetching(r.ingredients.clone(), Box::new(Craft::new("Crab Pot", false, 1)))),
+        None if world.player.skills.fishing >= 3 && world.player.money >= POT_PRICE + CUSHION * 2 => {
+            if let Some(s) = Shopping::new("FishShop", vec![Want::id(crabpot::CRAB_POT, 1, POT_PRICE)]) {
+                out.push(Box::new(s));
+            }
+        }
+        None => {}
+    }
+}
+
+/// What a crab pot costs at Willy's.
+const POT_PRICE: i64 = 1500;
+
 /// Today's errands, in the order to run them.
-pub fn errands(world: &World, data: &GameData, progress: &Progress, keep: &Keep, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn Task>> {
+pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn Task>> {
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     let money = world.player.money;
+    // what is carried and what is stored
+    let all = world.with_stored(storage);
     let clock = &world.clock;
     // the story
     if progress.has("ccDoorUnlock") && !progress.center.unlocked && clock.time < 1700 && !calendar::festival_at(clock, "Town") {
         out.push(Box::new(Visit::new("open the Community Center", GoTo::location("CommunityCenter"))));
     }
+    if progress.has("ccIntroSeen") && !progress.has("wizardJunimoNote") && !progress.center.can_read && !progress.center.joja && !calendar::festival_at(clock, "Town") {
+        out.push(Box::new(FirstNote::new()));
+    }
     if progress.has("wizardJunimoNote") && !progress.center.can_read {
         out.push(Box::new(Visit::new("see the Wizard", GoTo::location("WizardHouse"))));
     }
-    if world.tool(Tool::FishingRod).is_none() {
-        if mem.recall("willy").is_null() && clock.days_played >= 2 {
-            mem.note("willy", serde_json::json!(clock.days_played));
-            out.push(Box::new(Visit::new("meet Willy at the beach", GoTo::location("Beach"))));
-        } else if money >= 500 + CUSHION / 2 {
-            if let Some(s) = Shopping::new("FishShop", vec![Want::named("Bamboo Pole", 1, 600)]) {
-                out.push(Box::new(s));
-            }
-        }
+    // Willy hands over his old rod the first time the player comes to the beach in the daytime, from day 2
+    if world.tool(Tool::FishingRod).is_none() && !progress.has("rodGiven") && clock.days_played >= 2 && clock.time < 1700 && !calendar::festival_at(clock, "Beach") {
+        out.push(Box::new(Visit::new("meet Willy at the beach", GoTo::location("Beach"))));
     }
     // donations
-    if world.items().any(|i| progress.museum.is_missing(&i.id)) {
-        out.push(Box::new(Museum::new()));
+    // a few geodes in stock: Clint breaks them, and the museum takes what is inside
+    let geodes: Vec<(String, i64)> = GEODES.iter().map(|id| (id.to_string(), all.count(id))).filter(|(_, n)| *n > 0).collect();
+    let count: i64 = geodes.iter().map(|(_, n)| n).sum();
+    if count >= GEODE_TRIP && !progress.museum.missing.is_empty() && money >= count * GEODE_PRICE + CUSHION {
+        out.extend(Geodes::new().map(|g| fetching(geodes, Box::new(g))));
     }
-    let areas = bundle_areas(world, data, progress);
+    if all.items().any(|i| progress.museum.is_missing(&i.id)) {
+        let needs: Vec<(String, i64)> = storage.iter().flat_map(|s| &s.items).filter(|i| progress.museum.is_missing(&i.id)).map(|i| (i.bare_id().to_string(), 1)).collect();
+        out.push(fetching(needs, Box::new(Museum::new())));
+    }
+    let areas = bundle_areas(&all, data, progress);
     if !areas.is_empty() {
-        out.push(Box::new(Bundles::new(areas)));
+        let states = bundles::states(&data.bundles, &progress.center.bundles);
+        let needs: Vec<(String, i64)> = states.iter().flat_map(|s| s.wanted()).filter(|it| !it.is_gold()).map(|it| (it.id.clone(), it.count)).collect();
+        out.push(fetching(needs, Box::new(Bundles::new(areas))));
     }
-    // purchases
-    if world.player.backpack <= 12 && money >= 2000 + CUSHION {
-        out.extend(Shopping::new("SeedShop", vec![Want::named("Large Pack", 1, 2000)]).map(|s| Box::new(s) as Box<dyn Task>));
-    } else if world.player.backpack == 24 && money >= 10000 + 5000 {
-        out.extend(Shopping::new("SeedShop", vec![Want::named("Deluxe Pack", 1, 10000)]).map(|s| Box::new(s) as Box<dyn Task>));
+    // purchases: room to carry things comes first
+    if backpack_due(world).is_some() {
+        out.extend(Service::new("Backpack", "buy a bigger backpack", &["Purchase"]).map(|s| Box::new(s) as Box<dyn Task>));
+    }
+    // bait for a rod that takes it
+    if let Some(on_rod) = world.tool(Tool::FishingRod).and_then(|r| r.bait) {
+        let carried: i64 = world.items().filter(|i| i.category == category::BAIT).map(|i| i.stack).sum();
+        if on_rod + carried < 20 && money >= 1000 {
+            out.extend(Shopping::new("FishShop", vec![Want::id("(O)685", 50, 300)]).map(|s| Box::new(s) as Box<dyn Task>));
+        }
     }
     if let Some(rod) = world.tool(Tool::FishingRod) {
         let fishing = world.player.skills.fishing;
         let want = if fishing >= 6 && !rod.name.contains("Iridium") && money >= 7500 + 5000 {
             Some(("Iridium Rod", 7500))
-        } else if fishing >= 2 && (rod.name.contains("Bamboo") || rod.name.contains("Training")) && money >= 1800 + CUSHION {
+        // the Fiberglass Rod takes bait, which about doubles the catch: it pays for itself in days
+        } else if fishing >= 2 && (rod.name.contains("Bamboo") || rod.name.contains("Training")) && money - backpack_due(world).unwrap_or(0) >= 1800 + BACKPACK_CUSHION {
             Some(("Fiberglass Rod", 1800))
         } else {
             None
@@ -155,42 +252,39 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, keep: &Keep,
             out.extend(Shopping::new("FishShop", vec![Want::named(name, 1, price)]).map(|s| Box::new(s) as Box<dyn Task>));
         }
     }
-    if let Some((name, gold, _)) = upgrade_choice(world) {
-        out.extend(Shopping::new("ClintUpgrade", vec![Want::named(&name, 1, gold)]).map(|s| Box::new(s) as Box<dyn Task>));
+    if let Some((name, gold, bar)) = upgrade_choice(&all) {
+        let needs = vec![(bar.to_string(), 5)];
+        if from_chest(world, storage, &needs).is_some() {
+            out.extend(Shopping::new("ClintUpgrade", vec![Want::named(&name, 1, gold)]).map(|s| fetching(needs, Box::new(s))));
+        }
     }
-    if progress.known_cooking.len() < progress.cooking.total() as usize && money >= 3000 && clock.weekday() != 7 {
+    // (the Saloon's recipes hardly change: a look on Fridays)
+    if progress.known_cooking.len() < progress.cooking.total() as usize && money >= 3000 && clock.weekday() == 5 {
         out.extend(Shopping::new("Saloon", vec![Want::recipes((money - CUSHION) / 3)]).map(|s| Box::new(s) as Box<dyn Task>));
+    }
+    // Robin's crafting recipes (floors, braziers, lamp posts): cheap, and each counts once made. A look every Monday.
+    if progress.known_crafting.len() < progress.crafting.total() as usize && money >= 3000 && clock.weekday() == 1 {
+        out.extend(Shopping::new("Carpenter", vec![Want::recipes((money - CUSHION) / 4)]).map(|s| Box::new(s) as Box<dyn Task>));
     }
     if world.player.has("rusty_key") && !progress.stardrop("CF_Sewer") && money >= 20000 + 5000 {
         out.extend(Shopping::new("ShadowShop", vec![Want::named("Stardrop", 1, 20000)]).map(|s| Box::new(s) as Box<dyn Task>));
     }
-    if world.player.house == 0 && world.player.house_upgrade_days <= 0 && money >= 10000 + CUSHION && world.count("388") >= 450 {
-        out.extend(Service::new("Carpenter", "have Robin upgrade the house", &["Upgrade", "Yes"]).map(|s| Box::new(s) as Box<dyn Task>));
-    }
-    // each recipe once
-    let mut made = 0;
-    for name in progress.crafting.missing.iter().filter(|n| progress.known_crafting.contains(n)) {
-        if made >= RECIPES_A_DAY {
-            break;
-        }
-        if data.recipes.get(name, false).is_some_and(|r| r.makeable(world)) {
-            out.push(Box::new(Craft::new(name, false, 1)));
-            made += 1;
+    if world.player.house == 0 && world.player.house_upgrade_days <= 0 && money >= 10000 + CUSHION {
+        let needs = vec![("388".to_string(), 450)];
+        if from_chest(world, storage, &needs).is_some() {
+            out.extend(Service::new("Carpenter", "have Robin upgrade the house", &["Upgrade", "Yes"]).map(|s| fetching(needs, Box::new(s))));
         }
     }
-    if world.player.house >= 1 {
-        for name in progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)) {
-            if made >= RECIPES_A_DAY {
-                break;
-            }
-            if data.recipes.get(name, true).is_some_and(|r| r.makeable(world)) {
-                out.push(Box::new(Craft::new(name, true, 1)));
-                made += 1;
-            }
-        }
-    }
-    // the farm's chest, furnace and scarecrow
+    // the farm's chest, furnace and scarecrow first (they want materials the other recipes would use up)
     if let Some(farm) = farm {
+        // a day lost to a crash or restart takes what was set down in it: forget what is not standing
+        for key in ["chest", "furnace", "scarecrow"] {
+            if let Some(p) = plot::from_json(&serde_json::json!([mem.recall(key)])).first() {
+                if farm.at(p.0, p.1) != Tile::Object {
+                    mem.forget(key);
+                }
+            }
+        }
         let plot_tiles: HashSet<Pos> = plot::from_json(mem.recall("plot")).into_iter().collect();
         let home = farm.spot("bin").unwrap_or((farm.w / 2, farm.h / 2));
         let mut taken = plot_tiles.clone();
@@ -204,18 +298,21 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, keep: &Keep,
                 return;
             }
             let have = world.count(id) > 0;
-            let makeable = data.recipes.get(recipe, false).is_some_and(|r| r.makeable(world));
-            if !have && !makeable {
+            let needs = data.recipes.get(recipe, false).filter(|r| from_chest(world, storage, &r.ingredients).is_some()).map(|r| r.ingredients.clone());
+            if !have && needs.is_none() {
                 return;
             }
             let Some(at) = free_spot(farm, near, &taken) else { return };
             taken.insert(at);
-            mem.note(key, serde_json::json!([at.0, at.1]));
             let mut steps: Vec<Box<dyn Task>> = Vec::new();
             if !have {
-                steps.push(Box::new(Craft::new(recipe, false, 1)));
+                // the morning's harvest may have filled the last slot: ship first
+                steps.push(Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false)));
+                steps.push(fetching(needs.unwrap_or_default(), Box::new(Craft::new(recipe, false, 1))));
             }
-            steps.push(Box::new(Place::new(id, "Farm", at)));
+            let mut place = Place::new(id, "Farm", at);
+            place.remember = Some(key.to_string());
+            steps.push(Box::new(place));
             out.push(Box::new(Sequence { label: format!("set up a {recipe}"), tasks: steps }));
         };
         build("chest", "Chest", "(BC)130", home, &mut out);
@@ -226,7 +323,41 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, keep: &Keep,
             build("scarecrow", "Scarecrow", "(BC)8", centre, &mut out);
         }
     }
-    let _ = keep;
+    crab_pots(world, data, progress, storage, mem, &mut out);
+    // (what is made needs somewhere to go)
+    let with_room = |task: Box<dyn Task>| -> Box<dyn Task> {
+        let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+        Box::new(Sequence { label: task.name(), tasks: vec![tidy, task] })
+    };
+    // each recipe once (the chest's wood is left alone until it is made)
+    let chest_due = mem.recall("chest").is_null() && !out.iter().any(|t| t.name() == "set up a Chest");
+    // (and the furnace's stone: bars are what the tools and sprinklers are made of)
+    let furnace_due = mem.recall("furnace").is_null() && progress.known_crafting.iter().any(|r| r == "Furnace");
+    let mut made = 0;
+    // (what is being set up today gets crafted by that)
+    let set_up: Vec<String> = out.iter().filter_map(|t| t.name().strip_prefix("set up a ").map(str::to_string)).collect();
+    for name in progress.crafting.missing.iter().filter(|n| progress.known_crafting.contains(n) && n.as_str() != "Chest" && !set_up.contains(n)) {
+        if made >= RECIPES_A_DAY {
+            break;
+        }
+        let spends = |what: &str, r: &crate::data::recipes::Recipe| r.ingredients.iter().any(|(id, _)| id == what);
+        let Some(r) = data.recipes.get(name, false).filter(|r| !(chest_due && spends("388", r)) && !(furnace_due && name != "Furnace" && spends("390", r))) else { continue };
+        if from_chest(world, storage, &r.ingredients).is_some() {
+            out.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, false, 1)))));
+            made += 1;
+        }
+    }
+    if world.player.house >= 1 {
+        for name in progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)) {
+            if made >= RECIPES_A_DAY {
+                break;
+            }
+            if let Some(r) = data.recipes.get(name, true).filter(|r| from_chest(world, storage, &r.ingredients).is_some()) {
+                out.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, true, 1)))));
+                made += 1;
+            }
+        }
+    }
     out
 }
 
@@ -234,6 +365,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, keep: &Keep,
 mod tests {
     use super::*;
     use crate::data::bundles::BundleSet;
+    use crate::world::Item;
     use serde_json::json;
 
     #[test]
@@ -258,6 +390,17 @@ mod tests {
         let at = free_spot(&g, (2, 2), &HashSet::new()).unwrap();
         assert!(distance(at, (2, 2)) >= 2);
         assert!(g.neighbours(at).all(|n| g.passable(n.0, n.1)));
+    }
+
+    #[test]
+    fn what_comes_out_of_the_chest() {
+        let w = World::parse(&json!({"inventory": [{"slot": 0, "id": "(O)388", "type": "object", "stack": 20}]}));
+        let chest = Storage { at: (1, 1), items: vec![Item::parse(&json!({"id": "(O)388", "type": "object", "stack": 100})).unwrap()] };
+        let need = |n| vec![("388".to_string(), n)];
+        assert_eq!(from_chest(&w, Some(&chest), &need(15)), Some(vec![]));
+        assert_eq!(from_chest(&w, Some(&chest), &need(50)), Some(vec![("(O)388".to_string(), 30)]));
+        assert_eq!(from_chest(&w, Some(&chest), &need(150)), None);
+        assert_eq!(from_chest(&w, None, &need(50)), None);
     }
 
     #[test]

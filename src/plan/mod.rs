@@ -19,11 +19,10 @@ use crate::tasks::farm::Chores;
 use crate::tasks::fish::Fishing;
 use crate::tasks::forage::{Forage, Lumber};
 use crate::tasks::mine::Mining;
-use crate::tasks::shop::Shopping;
 use crate::tasks::social::Social;
-use crate::tasks::upkeep::{Mailbox, Ship, Sleep, Store, WatchTv};
-use crate::tasks::{plot, Memory, Sequence, Task};
-use crate::world::{minutes_of, time_of, Grid, World};
+use crate::tasks::upkeep::{Fetch, Mailbox, Sleep, Tidy, WatchTv};
+use crate::tasks::{Memory, Sequence, Task};
+use crate::world::{minutes_of, time_of, Grid, Storage, World};
 use activities::{Activity, Kind};
 use keep::Keep;
 
@@ -39,6 +38,8 @@ pub const REPEAT: f64 = 0.6;
 /// What the planner reads.
 pub struct Inputs<'a> {
     pub world: &'a World,
+    /// the farm's chest, as it was this morning
+    pub storage: Option<&'a Storage>,
     pub data: &'a GameData,
     pub progress: &'a Progress,
     pub knobs: &'a Knobs,
@@ -52,16 +53,46 @@ pub struct DayLog {
     pub blocks: HashMap<String, i64>,
     pub exhausted: HashSet<String>,
     pub evening: bool,
+    /// no storage chest yet: wood for one is worth going for
+    pub want_chest: bool,
+    /// a scarecrow is known but not up: crows eat the crops until the fiber for it is in
+    pub want_scarecrow: bool,
+    /// a furnace is known but not up: no bars until its ore and stone are in
+    pub want_furnace: bool,
+    /// the last block picked
+    pub last: String,
+    /// times making room has left the backpack full
+    pub stayed_full: i64,
+    /// blocks run today by kind
+    pub kinds: HashMap<&'static str, i64>,
 }
 
 /// A block that ends this soon (game minutes) found nothing to do: it is not tried again today.
 pub const EMPTY_BLOCK: i64 = 10;
+/// The block that makes room in a full backpack.
+pub const TIDY: &str = "make room";
+/// Wood a storage chest takes, and what gathering it is worth while there is none (the backpack fills up without one).
+pub const CHEST_WOOD: i64 = 50;
+pub const CHEST_VALUE: f64 = 2.5;
+/// The fiber a scarecrow takes, and what clearing the farm for it is worth while there is none.
+pub const SCARECROW_FIBER: i64 = 20;
+pub const SCARECROW_VALUE: f64 = 1.1;
+/// The stone a furnace takes (clearing the farm for it is worth as much as for a scarecrow).
+pub const FURNACE_STONE: i64 = 25;
+/// What the day's first round of visits is worth at least.
+pub const SOCIAL_DAILY: f64 = 1.0;
+/// What the bot remembers placing that wants tending.
+pub const MACHINE_KEYS: [&str; 1] = ["furnace"];
 
 /// The morning: mail, TV, chores, machines, seeds, errands.
 pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn Task>> {
     let w = i.world;
     let mut out: Vec<Box<dyn Task>> = Vec::new();
-    let keep = Keep::build(w, i.data, i.progress);
+    let mut keep = Keep::build(w, i.data, i.progress, i.storage.is_some());
+    keep.discount(i.storage);
+    if w.free_slots() < keep::ROOM {
+        out.push(Box::new(Tidy::new(keep.clone(), false)));
+    }
     if w.player.has("mail_waiting") {
         out.push(Box::new(Mailbox::new()));
     }
@@ -75,23 +106,23 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         farming::ensure_plot(mem, farm, target);
     }
     out.push(Box::new(Chores::new(CHORES_BY)));
-    let keep_for_machines = keep.clone();
-    out.push(Box::new(Machines::new("Farm", Box::new(move |item| keep_for_machines.keeps(item)))));
-    // seeds for the empty plot tiles, then plant them
-    let plot_tiles = plot::from_json(mem.recall("plot"));
+    // a lost fishing rod is bought again before any seeds
+    let mut spent = 0;
+    if let Some(rod) = milestones::rod_to_buy(w, i.progress) {
+        spent = milestones::ROD_PRICE;
+        out.push(Box::new(rod));
+    }
+    out.extend(tend_machines(i, mem, &keep));
+    // seeds for the empty plot tiles, then plant them (once the chores have seen which are empty)
     if w.clock.season != crate::world::Season::Winter {
-        let free = farming::free_tiles(w, &plot_tiles);
-        let wants = farming::seeds_to_buy(w, i.data, i.progress, i.knobs, "SeedShop", free);
-        if !wants.is_empty() {
-            if let Some(shop) = Shopping::new("SeedShop", wants) {
-                if shop.shop.open_at(&crate::world::Clock { time: shop.shop.open.max(w.clock.time), ..w.clock.clone() }) {
-                    // buying and planting go together (and wait together for the shop to open)
-                    out.push(Box::new(Sequence { label: "buy and plant seeds".to_string(), tasks: vec![Box::new(shop), Box::new(Chores::new(1500))] }));
-                }
-            }
+        let open_today = |s: &farming::SeedRun| s.not_before().is_some_and(|t| crate::data::calendar::shop("SeedShop").is_some_and(|p| p.open_at(&crate::world::Clock { time: t.max(w.clock.time), ..w.clock.clone() })));
+        // money set aside for a rod to be bought again is not spent on seeds
+        if let Some(run) = farming::SeedRun::new().filter(|r| open_today(r) && w.player.money > spent) {
+            out.push(Box::new(run));
         }
     }
-    out.extend(milestones::errands(w, i.data, i.progress, &keep, mem, farm));
+    out.extend(milestones::errands(w, i.data, i.progress, i.storage, mem, farm));
+    out.retain(|t| !t.shut_today(&w.clock));
     out
 }
 
@@ -106,6 +137,35 @@ pub fn activity_task(a: &Activity, until: i64, w: &World) -> Box<dyn Task> {
     }
 }
 
+/// A round of visits whose gifts wait in the chest fetches them first.
+fn with_gifts(a: &Activity, w: &World, storage: Option<&Storage>, task: Box<dyn Task>) -> Box<dyn Task> {
+    let (Kind::Social(visits), Some(storage)) = (&a.kind, storage) else { return task };
+    let mut needs: Vec<(String, i64)> = Vec::new();
+    for gift in visits.iter().filter_map(|v| v.gift.as_ref()) {
+        match needs.iter_mut().find(|(id, _)| id == gift) {
+            Some((_, n)) => *n += 1,
+            None => needs.push((gift.clone(), 1)),
+        }
+    }
+    needs.retain(|(id, n)| w.count(id) < *n && storage.items.iter().any(|i| i.is(id)));
+    needs.truncate(w.free_slots().max(0) as usize);
+    if needs.is_empty() {
+        return task;
+    }
+    Box::new(Sequence { label: task.name(), tasks: vec![Box::new(Fetch::new(needs)), task] })
+}
+
+/// What to take from the chest to smelt a bar: five of the best ore there is enough of, and a coal.
+fn smelting(w: &World, storage: Option<&Storage>) -> Vec<(String, i64)> {
+    for ore in ["386", "384", "380", "378"] {
+        let needs = vec![(ore.to_string(), 5), ("382".to_string(), 1)];
+        if milestones::from_chest(w, storage, &needs).is_some_and(|take| !take.is_empty()) {
+            return needs;
+        }
+    }
+    Vec::new()
+}
+
 /// The next activity block from now, ending by `cap` (hhmm) if given (an errand waits then), or `None` when it is
 /// time for the evening.
 pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box<dyn Task>, String)> {
@@ -113,10 +173,21 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
     if w.clock.time >= LAST_START || log.evening {
         return None;
     }
-    let keep = Keep::build(w, i.data, i.progress);
+    let mut keep = Keep::build(w, i.data, i.progress, i.storage.is_some());
+    keep.discount(i.storage);
+    // with no room and nothing that can be done about it, only what carries nothing home is left
+    let hopeless = w.free_slots() == 0 && log.stayed_full >= 2;
+    // the walk to the bin costs hours: only when there is no room at all, or almost none and much to be rid of
+    let crowded = w.free_slots() == 0 || (w.free_slots() == 1 && keep.sell(w).len() + keep.trash(w).len() >= 2);
+    if crowded && log.last != TIDY && !hopeless && (!log.exhausted.contains(TIDY) || w.free_slots() == 0) {
+        log.last = TIDY.to_string();
+        return Some((Box::new(Tidy::new(keep, false)), TIDY.to_string()));
+    }
     let tired = w.player.energy() < 0.2;
     let mut best: Option<(f64, Activity)> = None;
-    for a in activities::candidates(w, i.data, i.progress, i.knobs, &keep) {
+    // wood in the chest counts: what is gathered for the house need not all be carried
+    let all = w.with_stored(i.storage);
+    for a in activities::candidates(&all, i.data, i.progress, i.knobs, &keep) {
         if w.clock.time < a.from - 100 || w.clock.time >= a.to {
             continue;
         }
@@ -124,11 +195,29 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
         if tired && !matches!(a.kind, Kind::Social(_) | Kind::Forage(_)) {
             continue;
         }
+        if hopeless && !matches!(a.kind, Kind::Social(_)) {
+            continue;
+        }
         if log.exhausted.contains(&a.label()) {
             continue;
         }
-        let repeats = log.blocks.get(&a.label()).copied().unwrap_or(0);
-        let v = a.value * REPEAT.powi(repeats as i32);
+        // another block of the same kind (fishing anywhere, mining any floor) is worth less than a first
+        let repeats = log.kinds.get(a.kind.name()).copied().unwrap_or(0);
+        let chest_wood = log.want_chest && a.kind == Kind::Lumber && w.count("388") < CHEST_WOOD;
+        // friendship grows only so much a day (a talk, two gifts a week): a day without a round of visits is lost
+        let visits = repeats == 0 && matches!(a.kind, Kind::Social(_));
+        let short = (log.want_scarecrow && all.count("771") < SCARECROW_FIBER) || (log.want_furnace && all.count("390") < FURNACE_STONE);
+        let materials = short && a.kind == Kind::Lumber && repeats == 0;
+        let floor = if chest_wood {
+            CHEST_VALUE
+        } else if materials {
+            SCARECROW_VALUE
+        } else if visits {
+            SOCIAL_DAILY * i.knobs.get("social_bias")
+        } else {
+            0.0
+        };
+        let v = a.value.max(floor) * REPEAT.powi(repeats as i32);
         if best.as_ref().is_none_or(|(b, _)| v > *b) {
             best = Some((v, a));
         }
@@ -137,23 +226,42 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
     let end = minutes_of(cap.unwrap_or(HOME_TIME).min(HOME_TIME));
     let until = time_of((minutes_of(w.clock.time) + (a.hours * 60.0) as i64).min(minutes_of(a.to)).min(end));
     *log.blocks.entry(a.label()).or_insert(0) += 1;
+    *log.kinds.entry(a.kind.name()).or_insert(0) += 1;
     let label = a.label();
-    Some((activity_task(&a, until, w), label))
+    log.last = label.clone();
+    let task = activity_task(&a, until, w);
+    Some((with_gifts(&a, w, i.storage, task), label))
 }
 
-/// The evening: ship, store what crowds the backpack, tend the machines, bed.
-pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
-    let w = i.world;
-    let keep = Keep::build(w, i.data, i.progress);
-    let mut out: Vec<Box<dyn Task>> = Vec::new();
-    let sell = keep.clone();
-    out.push(Box::new(Ship::new(Box::new(move |w| sell.sell(w)))));
-    if let Some(chest) = plot::from_json(&serde_json::json!([mem.recall("chest")])).first().copied() {
-        if w.free_slots() < 6 {
-            let store = keep.clone();
-            out.push(Box::new(Store::new(chest, Box::new(move |w| store.store_slots(w)))));
-        }
+/// The machines' round, once there is a machine to tend; ore waiting in the chest goes into the furnace with a lump
+/// of coal.
+fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>> {
+    if MACHINE_KEYS.iter().all(|k| mem.recall(k).is_null()) {
+        return None;
     }
+    let keep = keep.clone();
+    let machines = Box::new(Machines::new("Farm", Box::new(move |item| keep.keeps(item))));
+    let needs = smelting(i.world, i.storage);
+    if needs.is_empty() {
+        return Some(machines);
+    }
+    Some(Box::new(Sequence { label: "tend the machines".to_string(), tasks: vec![Box::new(Fetch::new(needs)), machines] }))
+}
+
+/// The evening: tend the machines again, ship (and store what crowds the backpack), bed.
+pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
+    let mut keep = Keep::build(i.world, i.data, i.progress, i.storage.is_some());
+    let mut out: Vec<Box<dyn Task>> = Vec::new();
+    // (a furnace emptied and refilled twice a day makes two bars)
+    out.extend(tend_machines(i, mem, &keep));
+    // a first one of each thing the chest holds goes out with the day's goods, for the shipping collection
+    let mut samples = i.storage.map(|s| keep.samples(i.world, s)).unwrap_or_default();
+    samples.truncate(i.world.free_slots().max(0) as usize);
+    if !samples.is_empty() {
+        out.push(Box::new(Fetch::new(samples)));
+    }
+    keep.discount(i.storage);
+    out.push(Box::new(Tidy::new(keep, true)));
     out.push(Box::new(Sleep::new()));
     out
 }
@@ -178,13 +286,13 @@ mod tests {
         let progress = Progress::parse(&json!({"fish": {"missing": []}, "monsters": [{"key": "Slimes", "count": 1000}]}));
         let knobs = Knobs::default();
         let w = inputs_world(1200, 270.0);
-        let i = Inputs { world: &w, data: &data, progress: &progress, knobs: &knobs };
+        let i = Inputs { world: &w, storage: None, data: &data, progress: &progress, knobs: &knobs };
         let mut log = DayLog::default();
         let (task, label) = next_block(&i, &mut log, None).unwrap();
         assert!(!task.name().is_empty());
         assert_eq!(log.blocks.get(&label), Some(&1));
         let late = inputs_world(2210, 270.0);
-        let i = Inputs { world: &late, data: &data, progress: &progress, knobs: &knobs };
+        let i = Inputs { world: &late, storage: None, data: &data, progress: &progress, knobs: &knobs };
         assert!(next_block(&i, &mut log, None).is_none());
     }
 
@@ -194,10 +302,23 @@ mod tests {
         let progress = Progress::default();
         let knobs = Knobs::default();
         let w = inputs_world(1200, 20.0);
-        let i = Inputs { world: &w, data: &data, progress: &progress, knobs: &knobs };
+        let i = Inputs { world: &w, storage: None, data: &data, progress: &progress, knobs: &knobs };
         let mut log = DayLog::default();
         let (_, label) = next_block(&i, &mut log, None).unwrap();
         assert!(label.starts_with("forage") || label.starts_with("visit"), "{label}");
+    }
+
+    #[test]
+    fn what_waits_in_the_chest_is_fetched() {
+        let w = World::parse(&json!({"player": {"backpack": 12}, "inventory": [{"slot": 0, "id": "(T)Hoe", "type": "tool", "tool": "Hoe"}]}));
+        let stored = |id: &str, n: i64| crate::world::Item::parse(&json!({"id": id, "type": "object", "stack": n})).unwrap();
+        let chest = Storage { at: (1, 1), items: vec![stored("(O)378", 12), stored("(O)382", 3), stored("(O)66", 2)] };
+        assert_eq!(smelting(&w, Some(&chest)), vec![("378".to_string(), 5), ("382".to_string(), 1)]);
+        assert!(smelting(&w, None).is_empty());
+        let visits = vec![crate::tasks::social::Visit { npc: "Abigail".to_string(), gift: Some("66".to_string()) }];
+        let a = Activity { kind: Kind::Social(visits), value: 1.0, hours: 2.0, from: 900, to: 2000 };
+        let task = with_gifts(&a, &w, Some(&chest), activity_task(&a, 1200, &w));
+        assert_eq!(task.name(), "visit Abigail");
     }
 
     #[test]
@@ -206,8 +327,8 @@ mod tests {
         let progress = Progress::default();
         let knobs = Knobs::default();
         let w = inputs_world(2300, 100.0);
-        let i = Inputs { world: &w, data: &data, progress: &progress, knobs: &knobs };
-        let tasks = evening(&i, &Memory::default());
+        let i = Inputs { world: &w, storage: None, data: &data, progress: &progress, knobs: &knobs };
+        let tasks = evening(&i, &Memory::load(None));
         assert_eq!(tasks.last().unwrap().name(), "go to bed");
     }
 }

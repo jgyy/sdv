@@ -19,8 +19,9 @@ How the bot plays, and what to work on next. The bot's own numbers (in the code'
 
 `plan::keep`: tools, seeds, fertilizer, bait and tackle, crafting materials (wood, stone, ores, bars, coal, clay, sap,
 hardwood, fiber, the obelisks' and the stardrop's ingredients), what an incomplete bundle or the museum wants,
-ingredients of recipes known but not yet made, three of each gift a villager not yet at their maximum loves, and ten
-pieces of food once the Mines are open. Everything else that sells is shipped; partly kept stacks are split.
+ingredients of recipes known but not yet made, three of each gift a villager not yet at their maximum loves, a few
+cheap things many villagers like (to give), and ten pieces of food once the Mines are open. Everything else that sells
+is shipped, with one of each kept material for the shipping collection; partly kept stacks are split.
 
 ## The fishing minigame
 
@@ -28,25 +29,66 @@ pieces of food once the Mines are open. Everything else that sells is shipped; p
 from its speed and target. Its tests replay the game's `BobberBar.update`: easy fish 100%, Catfish ~96%, Pufferfish
 ~93%, Octopus ~85%, legendary difficulty ~90%, with up to two frames of delay.
 
+## Learned from the first live sessions (2026-11-29)
+
+The fake game missed these; each is fixed, and worth remembering when adding anything:
+
+* The fishing minigame (`BobberBar`) is a menu: anything that closes unknown menus must leave it alone. Casting needs
+  the power set when the cast starts, and putting a catch away needs the tool button held, not clicked.
+* Shore edges are walls on the map: a fishing spot is judged by where the bobber lands, not by the next tile.
+* Shop counters are exact action strings (`Buy General`, `Buy Fish`); a substring also matches signposts.
+* Turning (`face`) or eating mid-animation leaves the farmer frozen; both wait for the animation.
+* Twelve backpack slots are mostly tools: hoard nothing until the pack or the chest has room, and never let a full pack
+  end a day's work.
+* A restart replays the day from the last save: what was placed that day is gone again.
+* A pond's open water lies behind its edge tiles: the watering can is filled at any tile the game says refills it
+  (`/map`'s `refill`). Until then the can ran dry on day 2 and only rain watered anything, silently.
+* The profession choice at levels 5 and 10 is read from the mouse, not from a click: the bridge applies it itself.
+* A weapon swings when the tool button is let go (`BeginUsingTool` then `EndUsingTool`); begun and not ended it never
+  finishes, and `pressUseToolButton` or `leftClick` from a mod do nothing at all: check that monsters lose health. A
+  swing a monster cuts into can hang too (seen about three times a floor): the bridge ends it after 45 updates.
+* A Rock Crab in its shell takes no sword damage: after a few blows the pickaxe breaks the shell; whatever never
+  loses health, or never comes closer, is left alone (the farmer would otherwise stand there until passing out).
+* The game may wake the farmer in the bed, whose tiles are furniture to the map: walking steps out first (otherwise
+  the whole day is lost to "stuck"). The night's screens can come up after the new date shows: the day is planned a
+  couple of looks later.
+* Ore is "kept", and machine inputs skipped kept items: the furnace stood empty. It takes ore directly now, and the
+  machines are tended morning and evening.
+* Debris (a green rain sprouts lots) must not make exits look unreachable: routes count it as crossable, and the
+  walker clears it on the way.
+* What the chest holds must be read afresh before each task: with a dawn-time view, something fetched for an errand
+  that then failed counted as still stored, and the tidying shipped it (a museum artifact went that way).
+* Collections are of objects: compare qualified ids, or a Charcoal Kiln `(BC)114` stands for artifact 114.
+* Some things have no category to say they are for use (crab pots, geodes): keep them by id, or the shipping takes
+  them.
+* A talk aimed at a villager in a bedroom doorway pokes the door: its notice survives clicks and only closing it
+  works. Any choice-less notice that stays up is closed after a few seconds, and an errand that keeps bringing the
+  same one back is dropped.
+* A meal never ends while the game runs at normal speed, and did whenever a monster was near: the speed-up stays on
+  while eating.
+* A meal takes a few seconds, can stall with a slime on top of the farmer, and one worthless bite heals nothing: hit
+  first, then eat the most healing cheap food.
+* Doors stay shut on closing days and for strangers: one that will not open is skipped until tomorrow.
+* The elevator remembers every fifth floor only: short, late mining visits never get deeper (hence the long morning
+  dives while the Mines are above floor 40).
+
 ## Open work, roughly in order of Perfection points per effort
 
-1. **A first live session.** Everything above is tested against a fake game; the first runs against the real one will
-   find mismatches (map characters, door positions, menus the bot has not met).
-2. **Animals**: a coop and a barn (Robin's building menu, through a `build` action in the bridge), animals from Marnie,
+1. **Animals**: a coop and a barn (Robin's building menu, through a `build` action in the bridge), animals from Marnie,
    daily care. Needed for the shipping collection, the Animal bundle and many recipes.
-3. **Sprinklers and machines**: place quality and iridium sprinklers in the plot (then the hand-watering cap goes),
+2. **Sprinklers and machines**: place quality and iridium sprinklers in the plot (then the hand-watering cap goes),
    kegs and preserves jars in rows near the chest (money for the clock and obelisks).
-4. **Fetching ingredients on purpose** for recipes not yet cooked or crafted, instead of only using what happens to be
-   carried.
-5. **Marriage** (the bouquet at 8 hearts, the Mermaid's Pendant at 10, a house upgrade): the spouse's stardrop and
+3. **Fetching ingredients on purpose** for recipes not yet cooked or crafted, instead of only using what happens to be
+   carried or stored.
+4. **Marriage** (the bouquet at 8 hearts, the Mermaid's Pendant at 10, a house upgrade): the spouse's stardrop and
    the dateable villagers' last hearts.
-6. **The Wizard's buildings**: the Magic Ink quest (the Dark Talisman from the sewers' bug lair), then the four
+5. **The Wizard's buildings**: the Magic Ink quest (the Dark Talisman from the sewers' bug lair), then the four
    obelisks and the Golden Clock.
-7. **The desert and Skull Cavern** (the bus, the Skull Key at floor 120): monster goals, desert fish and forage, the
+6. **The desert and Skull Cavern** (the bus, the Skull Key at floor 120): monster goals, desert fish and forage, the
    Desert obelisk's ingredients.
-8. **Ginger Island** (the boat: 200 hardwood, 5 iridium bars, 5 battery packs): the 130 golden walnuts, the Island
+7. **Ginger Island** (the boat: 200 hardwood, 5 iridium bars, 5 battery packs): the 130 golden walnuts, the Island
    obelisk, island fish and crops.
-9. **Crab pots, legendary fish, the Night Market submarine, the Fair's star tokens, the Old Master Cannoli.**
+8. **Legendary fish, the Night Market submarine, the Fair's star tokens, the Old Master Cannoli**.
 
 ## Settings the learner tunes
 

@@ -14,6 +14,7 @@ using StardewValley.Menus;
 using StardewValley.Monsters;
 using StardewValley.Objects;
 using StardewValley.TerrainFeatures;
+using StardewValley.Tools;
 using SObject = StardewValley.Object;
 
 namespace SdvBotBridge
@@ -44,6 +45,7 @@ namespace SdvBotBridge
                 o["saves"] = Saves();
                 return o;
             }
+            o["game_id"] = Game1.uniqueIDForThisGame.ToString();
             o["time"] = Time();
             o["player"] = Player();
             o["inventory"] = Inventory();
@@ -85,6 +87,64 @@ namespace SdvBotBridge
             if (Game1.isDebrisWeather)
                 return "wind";
             return "sun";
+        }
+
+        /// <summary>Every chest on the farm, in the farmhouse and in the farm's buildings, with what it holds.</summary>
+        public static JObject Chests()
+        {
+            var list = new JArray();
+            void Look(GameLocation loc)
+            {
+                if (loc == null)
+                    return;
+                foreach (var pair in loc.objects.Pairs)
+                {
+                    if (!(pair.Value is Chest chest) || !chest.playerChest.Value)
+                        continue;
+                    list.Add(new JObject
+                    {
+                        ["location"] = loc.NameOrUniqueName,
+                        ["x"] = (int)pair.Key.X,
+                        ["y"] = (int)pair.Key.Y,
+                        ["items"] = new JArray(chest.Items.Select((it, i) => (JToken)Util.ItemJson(it, i)).Where(j => j != null)),
+                    });
+                }
+            }
+            var farm = Game1.getFarm();
+            Look(farm);
+            foreach (var b in farm.buildings)
+                Look(b.GetIndoors());
+            Look(Game1.getLocationFromName("FarmHouse"));
+            return new JObject { ["chests"] = list };
+        }
+
+        /// <summary>A location's cutscenes (key: id and preconditions) not yet seen, and the mail received.</summary>
+        public static JObject Events(string location)
+        {
+            if (!Context.IsWorldReady)
+                return Util.Error("no save is loaded");
+            var p = Game1.player;
+            var keys = new JArray();
+            try
+            {
+                var data = Game1.content.Load<System.Collections.Generic.Dictionary<string, string>>("Data\\Events\\" + location);
+                foreach (var key in data.Keys)
+                {
+                    if (!p.eventsSeen.Contains(key.Split('/')[0]))
+                        keys.Add(key);
+                }
+            }
+            catch (Exception ex)
+            {
+                return Util.Error(ex.Message);
+            }
+            return new JObject
+            {
+                ["unseen"] = keys,
+                ["seen"] = new JArray(p.eventsSeen),
+                ["mail"] = new JArray(p.mailReceived),
+                ["mailbox"] = new JArray(Game1.mailbox),
+            };
         }
 
         private static JObject Time()
@@ -137,7 +197,8 @@ namespace SdvBotBridge
                 ["max_health"] = p.maxHealth,
                 ["money"] = p.Money,
                 ["slot"] = p.CurrentToolIndex,
-                ["can_move"] = p.CanMove,
+                ["can_move"] = p.CanMove && !p.isEating,
+                ["eating"] = p.isEating,
                 ["using_tool"] = p.UsingTool,
                 ["walking"] = p.controller != null,
                 ["skills"] = new JObject
@@ -163,6 +224,12 @@ namespace SdvBotBridge
         {
             var items = new JArray();
             var inv = Game1.player.Items;
+            // eating the last of a stack can leave an empty item holding its slot: gone, as the game's own clicks do
+            for (int i = 0; i < inv.Count; i++)
+            {
+                if (inv[i] != null && inv[i].Stack <= 0 && inv[i] is not Tool && !Game1.player.isEating)
+                    inv[i] = null;
+            }
             for (int i = 0; i < Game1.player.MaxItems; i++)
                 items.Add(i < inv.Count ? (JToken)Util.ItemJson(inv[i], i) ?? JValue.CreateNull() : JValue.CreateNull());
             return items;
@@ -182,6 +249,8 @@ namespace SdvBotBridge
         {
             if (obj is Chest)
                 return "chest";
+            if (obj is CrabPot)
+                return "crabpot";
             if (obj is BreakableContainer)
                 return "container";
             if (obj.IsBreakableStone())
@@ -277,6 +346,7 @@ namespace SdvBotBridge
                     ["ready"] = obj.readyForHarvest.Value,
                     ["minutes"] = obj.MinutesUntilReady,
                     ["held"] = obj.heldObject.Value?.QualifiedItemId,
+                    ["bait"] = obj is CrabPot pot && pot.bait.Value != null,
                 });
             }
             o["objects"] = objects;
@@ -307,6 +377,10 @@ namespace SdvBotBridge
             }
             o["dirt"] = dirt;
             o["trees"] = trees;
+            // bushes with berries to shake off
+            o["bushes"] = new JArray(loc.largeTerrainFeatures.OfType<Bush>()
+                .Where(b => b.size.Value == Bush.mediumBush && b.tileSheetOffset.Value == 1 && b.inBloom())
+                .Select(b => new JObject { ["x"] = (int)b.Tile.X, ["y"] = (int)b.Tile.Y }));
             o["clumps"] = new JArray(loc.resourceClumps.Select(c => new JObject
             {
                 ["x"] = (int)c.Tile.X,

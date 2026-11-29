@@ -151,11 +151,14 @@ pub struct Item {
     /// a watering can's water
     pub water: i64,
     pub water_max: i64,
+    /// the bait on a rod that takes it (`None` for anything else, the bamboo and training rods too)
+    pub bait: Option<i64>,
 }
 
 impl Item {
     pub fn parse(v: &Value) -> Option<Item> {
-        if v.is_null() {
+        // (an empty stack is not an item, whatever slot it sits in)
+        if v.is_null() || v["stack"].int_or(1) <= 0 && v["type"].s() == "object" {
             return None;
         }
         let id = v["id"].text();
@@ -187,6 +190,7 @@ impl Item {
             level: v["level"].int(),
             water: v["water"].int(),
             water_max: v["water_max"].int(),
+            bait: v["bait"].as_i64().filter(|n| *n >= 0),
         })
     }
 

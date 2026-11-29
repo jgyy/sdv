@@ -5,6 +5,7 @@
 // method makes it say "held" while the bot wants it held. (The only other patch is Speed's, on Game1.Update.)
 
 using System;
+using System.Linq;
 using HarmonyLib;
 using Microsoft.Xna.Framework.Input;
 using Newtonsoft.Json.Linq;
@@ -21,6 +22,8 @@ namespace SdvBotBridge
         /// <summary>Charging a cast: let go once the power reaches this.</summary>
         private static float castPower = -1f;
         private static int castTicks;
+        /// <summary>Frames left of the press that puts a caught fish away.</summary>
+        private static int pressTicks;
 
         public static void Patch(Harmony harmony)
         {
@@ -36,6 +39,7 @@ namespace SdvBotBridge
 
         public static FishingRod Rod() => Game1.player?.CurrentTool as FishingRod;
 
+        /// <summary>"" (not fishing) or what the rod is doing.</summary>
         public static string Phase()
         {
             if (Game1.activeClickableMenu is BobberBar)
@@ -63,6 +67,16 @@ namespace SdvBotBridge
         public static JObject State()
         {
             var o = new JObject { ["phase"] = Phase(), ["power"] = Rod()?.castingPower ?? 0f };
+            if (Rod() is FishingRod r && r.inUse())
+            {
+                // the rod's own flags, for the log when something does not move on
+                var flags = new (bool, string)[] {
+                    (r.isTimingCast, "timing"), (r.isCasting, "casting"), (r.castedButBobberStillInAir, "in_air"), (r.isFishing, "fishing"),
+                    (r.isNibbling, "nibbling"), (r.hit, "hit"), (r.isReeling, "reeling"), (r.pullingOutOfWater, "pulling"),
+                    (r.fishCaught, "caught"), (r.showingTreasure, "treasure"), (r.treasureCaught, "treasure_caught"),
+                };
+                o["flags"] = string.Join(" ", flags.Where(f => f.Item1).Select(f => f.Item2));
+            }
             if (Game1.activeClickableMenu is BobberBar bar)
             {
                 o["bar"] = new JObject
@@ -97,6 +111,14 @@ namespace SdvBotBridge
                     castPower = -1f;
                 }
             }
+            else if (pressTicks > 0)
+            {
+                if (--pressTicks == 0 || rod == null || !rod.fishCaught)
+                {
+                    pressTicks = 0;
+                    Hold = false;
+                }
+            }
             else if (Hold && !(Game1.activeClickableMenu is BobberBar))
             {
                 Hold = false;
@@ -123,6 +145,10 @@ namespace SdvBotBridge
             castPower = Math.Clamp(power, 0.05f, 1f);
             castTicks = 0;
             Hold = true;
+            // start the charge just short of the power wanted: the cast goes with it whether the game lets go on its
+            // first tick or keeps charging until the button is seen to be released
+            if (Rod() is FishingRod rod && rod.isTimingCast)
+                rod.castingPower = Math.Max(0f, castPower - 0.015f);
             return Util.Ok("casting");
         }
 
@@ -155,8 +181,9 @@ namespace SdvBotBridge
             var rod = Rod();
             if (rod == null || !rod.fishCaught)
                 return Util.Error("no fish to put away");
-            Game1.wasMouseVisibleThisFrame = false;
-            Game1.pressUseToolButton();
+            // the rod looks for the button held down while it shows the catch
+            Hold = true;
+            pressTicks = 3;
             return Util.Ok();
         }
 

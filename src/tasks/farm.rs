@@ -49,15 +49,26 @@ pub fn scythe(world: &World) -> Option<&Item> {
     world.items().filter(|i| i.name.contains("Scythe")).max_by_key(|i| i.price)
 }
 
+/// Where the empty plot tiles seen by today's chores are noted: [day, count].
+pub const FREE_TILES: &str = "free_tiles";
+
+/// Mixed Seeds: they grow into one of the season's crops.
+const MIXED_SEEDS: &str = "(O)770";
+
 /// A seed carried that can still be harvested this season if planted today.
 pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData) -> Option<&'a Item> {
     let season = world.clock.season;
     let day = world.clock.day;
+    let mixed = || {
+        let growing = season != crate::world::Season::Winter && day <= 14;
+        world.items().find(|i| growing && i.id == MIXED_SEEDS)
+    };
     world
         .items()
         .filter(|i| i.is_seed())
         .filter(|i| ctx_data.crops.by_seed(&i.id).is_some_and(|c| c.harvests(c.days_available(season, day), 0.0) > 0))
         .max_by_key(|i| ctx_data.crops.by_seed(&i.id).map_or(0, |c| c.sell))
+        .or_else(mixed)
 }
 
 /// Every job on the farm now, with the tile it is done on.
@@ -103,21 +114,11 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
     out
 }
 
-/// The nearest water tile to fill the watering can at.
+/// The nearest tile to fill the watering can at that can be stood beside. (A pond's open water is often out of reach
+/// behind its edge tiles, which fill the can just as well.)
 pub fn nearest_water(grid: &Grid, dist: &Distances) -> Option<Pos> {
-    let mut best: Option<(i64, Pos)> = None;
-    for y in 0..grid.h {
-        for x in 0..grid.w {
-            if grid.water(x, y) {
-                if let Some(d) = dist.next_to((x, y)) {
-                    if best.is_none_or(|(b, _)| d < b) {
-                        best = Some((d, (x, y)));
-                    }
-                }
-            }
-        }
-    }
-    best.map(|(_, p)| p)
+    let open = (0..grid.h).flat_map(|y| (0..grid.w).map(move |x| (x, y))).filter(|(x, y)| grid.water(*x, *y));
+    grid.refill.iter().copied().chain(open).filter_map(|p| dist.next_to(p).map(|d| (d, p))).min_by_key(|(d, p)| (*d, p.1, p.0)).map(|(_, p)| p)
 }
 
 pub struct Chores {
@@ -239,6 +240,7 @@ impl Task for Chores {
                     return Step::Wait(0.0);
                 }
                 None => {
+                    crate::log_warning!(crate::logging::Logger::new("sdvbot.farm"), "the watering can is empty and no water is in reach");
                     // no water in reach: water nothing today
                     for (j, p) in &all {
                         if *j == Job::Water {
@@ -249,6 +251,11 @@ impl Task for Chores {
             }
         }
         let Some(rank) = all.iter().filter(|(j, _)| !(*j == Job::Water && can_empty)).map(|(j, _)| j.rank()).min() else {
+            // how much of the plot stands empty can only be seen from the farm: note it for the seed shopping
+            if self.location == "Farm" {
+                let free = crate::plan::farming::free_tiles(world, &plot_tiles);
+                ctx.mem.note(FREE_TILES, serde_json::json!([ctx.mem.day, free]));
+            }
             return Step::Done;
         };
         let candidates: Vec<&(Job, Pos)> = all.iter().filter(|(j, _)| j.rank() == rank && !(*j == Job::Water && can_empty)).collect();

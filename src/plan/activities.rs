@@ -5,6 +5,7 @@
 //! order. Parts that can only be worked at a limited pace (two gifts a week per villager, fish that bite in one season)
 //! are weighted up so their windows are not wasted.
 
+use crate::data::bundles;
 use crate::data::calendar;
 use crate::data::perfection::{Breakdown, Progress};
 use crate::data::social::Taste;
@@ -13,7 +14,7 @@ use crate::learn::Knobs;
 use crate::plan::keep::Keep;
 use crate::tasks::social::{best_gift, Visit};
 use crate::world::item::category;
-use crate::world::{Tool, World};
+use crate::world::{minutes_of, time_of, Season, Tool, World};
 
 /// Gold that counts as one Perfection point at `gold_worth` 1 (early gold buys the upgrades everything else needs).
 pub const GOLD_PER_POINT: f64 = 20_000.0;
@@ -23,6 +24,26 @@ pub const FISHING_PLACES: [&str; 5] = ["Beach", "Town", "Mountain", "Forest", "W
 pub const FORAGE_ROUND: [&str; 5] = ["Farm", "Forest", "Town", "Mountain", "Beach"];
 /// Rate-limited parts count this many times their share.
 pub const SCARCE: f64 = 3.0;
+/// About how many hours the Mines take, all the way down.
+pub const MINE_HOURS: f64 = 30.0;
+/// The first bigger backpack at Pierre's.
+pub const BACKPACK_PRICE: i64 = 2000;
+/// Robin's first house upgrade.
+pub const HOUSE_PRICE: i64 = 10_000;
+pub const HOUSE_WOOD: i64 = 450;
+/// While the Mines are shallower than this, every other dry morning is worth a long dive: the elevator remembers only
+/// every fifth floor, so short late visits never get any deeper.
+pub const DIVE_FLOORS: i64 = 40;
+pub const DIVE_VALUE: f64 = 1.6;
+pub const DIVE_HOURS: f64 = 10.0;
+/// Mines floors with a pool, and the fish only found there.
+pub const POOLS: [(i64, &[&str]); 3] = [(20, &["156", "158"]), (60, &["161"]), (100, &["162"])];
+/// Villagers a round of visits is given to choose from.
+pub const ROUND: usize = 16;
+/// How long a fishing block lasts.
+pub const FISHING_MINUTES: i64 = 180;
+/// A forage round while a bundle waits for the season's wild things.
+pub const BUNDLE_FORAGE: f64 = 0.85;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -31,6 +52,18 @@ pub enum Kind {
     Social(Vec<Visit>),
     Forage(Vec<String>),
     Lumber,
+}
+
+impl Kind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Kind::Fish(_) => "fish",
+            Kind::Mine { .. } => "mine",
+            Kind::Social(_) => "social",
+            Kind::Forage(_) => "forage",
+            Kind::Lumber => "lumber",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,7 +115,9 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let level = world.player.skills;
     // fishing: new fish biting there today, plus the catch's gold
     if world.tool(Tool::FishingRod).is_some() {
-        let wanted = data.fish.today_by_location(&progress.fish.missing, &world.clock, level.fishing);
+        // fish that can bite while a block from now lasts (a night fish is no reason to go in the morning)
+        let until = time_of((minutes_of(world.clock.time) + FISHING_MINUTES).min(minutes_of(2600)));
+        let wanted = data.fish.today_by_location(&progress.fish.missing, &world.clock, level.fishing, until);
         for place in FISHING_PLACES {
             if place == "Woods" && !progress.has("beenToWoods") {
                 continue;
@@ -90,50 +125,109 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
             let new = wanted.get(place).map_or(0, |f| f.len()) as f64;
             let rain = if world.clock.weather.wet() { 1.2 } else { 1.0 };
             let skill = if level.fishing < 10 { per("farmer_level") * 0.5 } else { 0.0 };
-            let v = (new.min(3.0) * 0.5 * per("fish") * SCARCE + gold(300.0 + 80.0 * level.fishing as f64, knobs) + skill) * rain * knobs.get("fish_bias");
+            // fish pay at once: while the first backpack is still to be bought, that counts for a lot
+            let saving = if world.player.backpack <= 12 && world.player.money < BACKPACK_PRICE { 0.5 } else { 0.0 };
+            let v = (new.min(3.0) * 0.5 * per("fish") * SCARCE + gold(300.0 + 80.0 * level.fishing as f64, knobs) + skill + saving) * rain * knobs.get("fish_bias");
             out.push(Activity { kind: Kind::Fish(place.to_string()), value: v, hours: 3.0, from: 600, to: 2400 });
         }
     }
+    // the pools on some Mines floors hold fish found nowhere else
+    if world.tool(Tool::FishingRod).is_some() && world.clock.time <= 2000 {
+        for (floor, fish) in POOLS {
+            let new = fish.iter().filter(|id| progress.fish.is_missing(id)).count() as f64;
+            if world.player.deepest_mine >= floor && new > 0.0 {
+                let v = new * 0.5 * per("fish") * SCARCE * knobs.get("fish_bias");
+                out.push(Activity { kind: Kind::Fish(format!("UndergroundMine{floor}")), value: v, hours: 3.0, from: 600, to: 2400 });
+            }
+        }
+    }
     // mining: deeper floors (the stardrop on 100, the Skull Key on 120), ore, monsters, two skills
-    if mines_open(world, progress) && world.tool(Tool::Pickaxe).is_some() {
-        let deep = if world.player.deepest_mine < 120 { per("stardrops") * 2.0 + 0.05 } else { 0.0 };
-        let monsters = progress.monsters_left().count() as f64 * per("monsters") * 0.2;
+    let fit = world.player.health * 10 >= world.player.max_health * 6;
+    // (not from the evening on: the walk there would take what is left of the day)
+    if mines_open(world, progress) && world.tool(Tool::Pickaxe).is_some() && fit && world.clock.time <= 1800 {
+        // the way down is long: the stardrop and the Skull Key share their worth over its hours, and the ore on the way
+        // pays for the upgrades and sprinklers everything else needs
+        let deep = if world.player.deepest_mine < 120 { per("stardrops") / MINE_HOURS + 0.2 } else { 0.0 };
+        // the slayer goals take thousands of kills between them: an hour moves them only a little
+        let monsters = progress.monsters_left().count() as f64 * per("monsters") * 0.005;
         let skills = (if level.mining < 10 { 1.0 } else { 0.0 } + if level.combat < 10 { 1.0 } else { 0.0 }) * per("farmer_level") * 0.5;
         let museum = (progress.museum.missing.len() as f64).min(10.0) * 0.002;
         let v = (deep + monsters + skills + museum + gold(250.0 + 60.0 * level.mining as f64, knobs)) * knobs.get("mine_bias");
-        out.push(Activity { kind: Kind::Mine { target: mine_target(world), want_ore: world.player.deepest_mine >= 5 }, value: v, hours: 4.0, from: 600, to: 2200 });
+        let dive = world.player.deepest_mine < DIVE_FLOORS && world.clock.time <= 1300 && world.clock.day % 2 == 0 && !world.clock.weather.wet();
+        let (v, hours) = if dive { (v.max(DIVE_VALUE), DIVE_HOURS) } else { (v, 4.0) };
+        out.push(Activity { kind: Kind::Mine { target: mine_target(world), want_ore: world.player.deepest_mine >= 5 }, value: v, hours, from: 600, to: 2200 });
     }
     // visiting villagers: talks and gifts that land today
-    let visits = plan_visits(world, data, progress, keep, 8);
-    if !visits.is_empty() {
+    // more candidates than a round can see: the nearest are seen first, and many are behind shut doors
+    let visits = plan_visits(world, data, progress, keep, ROUND);
+    // (a round begun later than five is mostly walking: people go home and their doors shut)
+    if !visits.is_empty() && world.clock.time <= 1700 {
         let mut points = 0.0;
-        for (v, gain) in &visits {
+        for (v, gain) in visits.iter().take(8) {
             let max = progress.friend(&v.npc).map_or(2500, |f| f.max.max(1)) as f64;
             points += gain / max;
         }
         let villagers = progress.friends.iter().filter(|f| f.perfection).count().max(1) as f64;
         let v = points * 11.0 / villagers * SCARCE * knobs.get("social_bias") / 2.0;
-        out.push(Activity { kind: Kind::Social(visits.into_iter().map(|(v, _)| v).collect()), value: v, hours: 2.0, from: 900, to: 2000 });
+        out.push(Activity { kind: Kind::Social(visits.into_iter().map(|(v, _)| v).collect()), value: v, hours: 3.5, from: 900, to: 2000 });
     }
     // foraging: the season's wild items the collection or a bundle still wants
     let forage_wanted = progress.shipped.missing.iter().filter(|id| data.objects.category(id) == category::FORAGE).count() as f64;
     let v = forage_wanted.min(6.0) * 0.1 * per("shipped") * SCARCE + gold(150.0, knobs) + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 };
+    // an open bundle waiting for this season's wild things: worth a round while they are about
+    let v = if bundle_forage(world, data, progress) { v.max(BUNDLE_FORAGE) } else { v };
     let round: Vec<String> = FORAGE_ROUND.iter().filter(|l| !calendar::festival_at(&world.clock, l)).map(|s| s.to_string()).collect();
     out.push(Activity { kind: Kind::Forage(round), value: v, hours: 1.5, from: 600, to: 2000 });
     // clearing the farm: wood and stone for chests, the house, the boat
     let wood = world.count("388");
     let stone = world.count("390");
-    let need = if wood < 450 || stone < 200 { 0.06 } else { 0.01 };
+    // the first house upgrade (the kitchen, and so every cooked dish) takes 450 wood: worth going for once the gold
+    // is near
+    let house = if world.player.house == 0 && world.player.house_upgrade_days <= 0 && world.player.money >= HOUSE_PRICE / 2 && wood < HOUSE_WOOD {
+        per("cooking") * 2.0
+    } else {
+        0.0
+    };
+    let need = house + if wood < HOUSE_WOOD || stone < 200 { 0.06 } else { 0.01 };
     out.push(Activity { kind: Kind::Lumber, value: need + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 }, hours: 1.5, from: 600, to: 1900 });
     out.sort_by(|a, b| b.value.total_cmp(&a.value));
     out
+}
+
+/// Can the player walk up to this villager at all yet?
+pub fn reachable(name: &str, world: &World, progress: &Progress) -> bool {
+    match name {
+        "Krobus" => world.player.has("rusty_key"),
+        "Sandy" => progress.has("ccVault") || progress.has("jojaVault"),
+        "Dwarf" => world.player.has("dwarvish") && mines_open(world, progress),
+        "Kent" => world.clock.year >= 2,
+        "Wizard" => progress.center.can_read || progress.has("wizardJunimoNote"),
+        // on Ginger Island
+        "Leo" => false,
+        _ => true,
+    }
+}
+
+/// Does an unfinished bundle that can be filled want something growing wild this season (and not carried yet)?
+fn bundle_forage(world: &World, data: &GameData, progress: &Progress) -> bool {
+    if !progress.center.can_read || progress.center.joja || progress.center.complete {
+        return false;
+    }
+    let in_season: &[&str] = match world.clock.season {
+        Season::Spring => &["16", "18", "20", "22"],
+        Season::Summer => &["396", "398", "402"],
+        Season::Fall => &["404", "406", "408", "410"],
+        Season::Winter => &["412", "414", "416", "418"],
+    };
+    let wanted = bundles::wanted_items(&bundles::states(&data.bundles, &progress.center.bundles));
+    in_season.iter().any(|id| wanted.contains_key(*id) && world.count(id) == 0)
 }
 
 /// Villagers to visit today and the friendship points each visit would give, best first.
 pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &Keep, most: usize) -> Vec<(Visit, f64)> {
     let mut out: Vec<(Visit, f64)> = Vec::new();
     let mut promised: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    let mut friends: Vec<_> = progress.friends_to_max().filter(|f| f.met || f.points == 0).collect();
+    let mut friends: Vec<_> = progress.friends_to_max().filter(|f| (f.met || f.points == 0) && reachable(&f.name, world, progress)).collect();
     // birthdays first, then those furthest from their maximum
     let birthday = |name: &str| data.social.villager(name).and_then(|v| v.birthday) == Some((world.clock.season, world.clock.day));
     friends.sort_by_key(|f| (!birthday(&f.name), f.points));
@@ -146,7 +240,10 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
         let gift = if f.giftable(bday) {
             best_gift(world, data, &f.name, &|i| {
                 // keep what is kept, and what was already promised to someone else today
-                keep.keeps(i) && data.social.taste(&f.name, &i.id, &data.objects) != Taste::Love || promised.get(i.bare_id()).copied().unwrap_or(0) >= i.stack
+                keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(&f.name, &i.id, &data.objects) != Taste::Love
+                    // what the museum still wants is not a present, however much it is loved
+                    || progress.museum.is_missing(&i.id)
+                    || promised.get(i.bare_id()).copied().unwrap_or(0) >= i.stack
             })
         } else {
             None
@@ -172,7 +269,7 @@ mod tests {
     fn world() -> World {
         World::parse(&json!({
             "time": {"time": 900, "day": 5, "season": "spring", "days_played": 5},
-            "player": {"money": 1000, "deepest_mine": 12},
+            "player": {"money": 1000, "deepest_mine": 12, "health": 100},
             "inventory": [
                 {"slot": 0, "id": "(T)Pickaxe", "type": "tool", "tool": "Pickaxe"},
                 {"slot": 1, "id": "(T)FishingRod", "type": "tool", "tool": "FishingRod"},
