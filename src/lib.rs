@@ -28,4 +28,4 @@ pub mod tasks;
 pub mod world;
 
 pub use client::{Action, Game, GameUnavailable};
-pub use host::{awake, mods, service, supervisor};
+pub use host::{awake, mods, service, steam, supervisor};

@@ -65,7 +65,7 @@ Stardew Valley + SMAPI
 | `src/tasks/` | one task at a time: walking (routes across locations, doors, warps), farm chores, fishing (a model-predictive controller for the minigame), mining, gifts, shops, crafting and cooking, donations, sleeping, menus. |
 | `src/nav/` | A* paths inside a location, routes between locations. |
 | `src/learn.rs` | tunes the planner's judgement calls (how much gold is worth, how keen to fish, mine or socialise, how fast to grow the plot) by Thompson sampling, judged by the Perfection points and gold each season gained (`seasons.jsonl`; `--no-tuning` turns it off). |
-| `src/host/` | `supervisor.rs` launches the game through SMAPI (or Steam), waits for the bridge, restarts the game when it crashes, freezes or the bot is stuck, rebuilds the bridge after a game update, a change to its code or a failed load. `mods.rs` keeps the Mods folder clean (no other auto-player, no old bridge copies). `awake.rs` keeps the machine awake. `service.rs` is the systemd unit. |
+| `src/host/` | `supervisor.rs` launches the game through SMAPI (or Steam), waits for the bridge, restarts the game when it crashes, freezes or the bot is stuck, rebuilds the bridge after a game update, a change to its code or a failed load. `mods.rs` keeps the Mods folder clean (no other auto-player, no old bridge copies). `steam.rs` starts Steam before a Steam copy of the game. `awake.rs` keeps the machine awake. `service.rs` is the systemd unit. |
 
 ## The road to Perfection
 
@@ -99,7 +99,8 @@ target/release/sdvbot -v       # launches the game and plays
 curl -s http://127.0.0.1:15540/   # while the game runs: the bridge answers
 ```
 
-The bot starts SMAPI directly from the game folder when it finds it (`StardewModdingAPI`), else
+For a Steam copy of the game the bot first starts Steam (`steam -silent`) if it is not running, and waits up to two
+minutes for it to log in; let Steam remember your password. It starts SMAPI directly from the game folder when it finds it (`StardewModdingAPI`), else
 `steam -applaunch 413150` (`--launch-cmd` for anything else). It sets the game to keep running in the background and
 mutes it. The game only saves when the player sleeps, so a crash or a stop loses at most the current in-game day.
 
@@ -116,7 +117,8 @@ target/release/sdvbot service enable     # now and at every login
 target/release/sdvbot service status|start|stop|disable
 ```
 
-The unit restarts the bot if it exits and keeps the machine from idling to sleep (`systemd-inhibit`; the bot also
+The unit holds this folder's path: run `service install` again after moving or renaming the folder (otherwise the
+service fails with `status=200/CHDIR`). The unit restarts the bot if it exits and keeps the machine from idling to sleep (`systemd-inhibit`; the bot also
 holds its own locks, so a run from a terminal keeps it awake too). Under systemd
 the game is started in a scope of its own, so restarting the bot's service leaves the game running. Killing the bot's
 process is not enough to stop it: the unit restarts it.

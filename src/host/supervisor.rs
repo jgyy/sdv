@@ -1,5 +1,5 @@
-//! Keeps the game and the bot alive around the clock: launches Stardew Valley through SMAPI, waits for the bridge,
-//! plays, and restarts the game when it crashes, freezes or the bot is stuck. After a game update (its files change)
+//! Keeps the game and the bot alive around the clock: launches Stardew Valley through SMAPI (starting Steam first
+//! if needed, see [`crate::steam`]), waits for the bridge, plays, and restarts the game when it crashes, freezes or the bot is stuck. After a game update (its files change)
 //! the bridge is rebuilt before the next launch; when SMAPI says the bridge failed to load, it is rebuilt and retried
 //! with growing pauses. Before every launch, mods that would fight the bridge (another auto-player, an old copy of
 //! the bridge) are disabled, and a game found running with one of them, or with an older bridge than the one
@@ -17,6 +17,7 @@ use crate::base::{self, Interrupted, JsonExt};
 use crate::bot::{Bot, BotError};
 use crate::logging::Logger;
 use crate::mods;
+use crate::steam;
 use crate::{log_error, log_info, log_warning};
 
 static LOG: Logger = Logger::new("sdvbot.supervisor");
@@ -76,8 +77,13 @@ pub struct RealHost {
     pub log_dir: Option<PathBuf>,
 }
 
-/// Process ids whose command line mentions `name`.
+/// Process ids whose program's name starts with `name`.
 pub fn pids(name: &str) -> Vec<i32> {
+    pids_where(|exe| exe.starts_with(name))
+}
+
+/// Process ids whose program's name (its first word, without the folder) is `wanted`.
+pub fn pids_where(wanted: impl Fn(&str) -> bool) -> Vec<i32> {
     let mut out = Vec::new();
     let me = std::process::id() as i32;
     let Ok(entries) = std::fs::read_dir("/proc") else { return out };
@@ -89,7 +95,7 @@ pub fn pids(name: &str) -> Vec<i32> {
         let cmdline = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
         let first = cmdline.split(|b| *b == 0).next().unwrap_or(&[]);
         let exe = String::from_utf8_lossy(first);
-        if exe.rsplit('/').next().is_some_and(|base| base.starts_with(name)) {
+        if exe.rsplit('/').next().is_some_and(&wanted) {
             // a zombie is not running
             let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
             if !stat.split(") ").nth(1).is_some_and(|rest| rest.starts_with('Z')) {
@@ -136,6 +142,26 @@ pub fn split_words(s: &str) -> Vec<String> {
         out.push(word);
     }
     out
+}
+
+/// A command that outlives the bot: a session of its own (Ctrl+C in the bot's terminal does not reach it) and,
+/// under systemd, a scope of its own (restarting the bot's service leaves it running).
+pub fn own_session(mut argv: Vec<String>) -> Command {
+    if std::env::var_os("INVOCATION_ID").is_some() && Path::new("/usr/bin/systemd-run").exists() {
+        let mut wrapped: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"].iter().map(|s| s.to_string()).collect();
+        wrapped.append(&mut argv);
+        argv = wrapped;
+    }
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).stdin(Stdio::null());
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd
 }
 
 impl RealHost {
@@ -185,13 +211,11 @@ impl Host for RealHost {
     }
 
     fn launch(&self) -> std::io::Result<()> {
-        let mut argv = self.command();
-        // under systemd the game gets a scope of its own: restarting the bot's service leaves it running
-        if std::env::var_os("INVOCATION_ID").is_some() && Path::new("/usr/bin/systemd-run").exists() {
-            let mut wrapped: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"].iter().map(|s| s.to_string()).collect();
-            wrapped.append(&mut argv);
-            argv = wrapped;
+        // `--launch-cmd` is the player's own business; `steam -applaunch` starts Steam by itself
+        if self.launch_cmd.is_none() && steam::needed(&self.game_dir) {
+            steam::ensure_running().map_err(|_| std::io::Error::from(std::io::ErrorKind::Interrupted))?;
         }
+        let argv = self.command();
         log_info!(LOG, "launching the game: {}", argv.join(" "));
         let log = self.log_dir.as_ref().map(|d| d.join("game.log"));
         let out = match &log {
@@ -202,18 +226,10 @@ impl Host for RealHost {
             Some(p) => Stdio::from(std::fs::OpenOptions::new().create(true).append(true).open(p)?),
             None => Stdio::null(),
         };
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(out).stderr(err).env("SteamAppId", STEAM_APP_ID).env("SteamGameId", STEAM_APP_ID);
+        let mut cmd = own_session(argv);
+        cmd.stdout(out).stderr(err).env("SteamAppId", STEAM_APP_ID).env("SteamGameId", STEAM_APP_ID);
         if self.game_dir.is_dir() {
             cmd.current_dir(&self.game_dir);
-        }
-        use std::os::unix::process::CommandExt;
-        // a session of its own: Ctrl+C in the bot's terminal does not reach the game
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
         }
         cmd.spawn().map(|_| ())
     }
