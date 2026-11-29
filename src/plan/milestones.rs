@@ -151,6 +151,9 @@ fn fetching(needs: Vec<(String, i64)>, task: Box<dyn Task>) -> Box<dyn Task> {
 pub const POTS: usize = SITES.len();
 
 /// Walk the pots set already, set the ones in hand, and come by more (made, or bought from Willy).
+/// Days a fetch that found no room in the pack keeps its item (and the recipes and pots that need it) set aside.
+const FULL_PACK_DAYS: i64 = 10;
+
 fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &Memory, out: &mut Vec<Box<dyn Task>>) {
     let pots = crabpot::placed(mem.recall(crabpot::KEY));
     let all = world.with_stored(storage);
@@ -165,9 +168,16 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
         out.push(fetching(vec![("685".to_string(), pots.len() as i64)], Box::new(TendPots::new(pots.clone()))));
     }
     let spare = (POTS - pots.len().min(POTS)) as i64;
-    let have = all.count(crabpot::CRAB_POT).min(spare);
+    // a full pack takes no pot it does not already carry: none is planned, rather than fetched and refused every morning
+    let room = world.free_slots() > 0 || world.count(crabpot::CRAB_POT) > 0;
+    // the sites whose shore took no pot lately are left out of the rota
+    let dry = crabpot::dry(mem, world.clock.days_played);
+    let usable: Vec<&str> = SITES.iter().copied().filter(|s| !dry.iter().any(|d| d == s)).collect();
+    // and not while a fetch of one found no room in the pack lately
+    let no_room = mem.recall("no_room").get(crabpot::CRAB_POT.trim_start_matches("(O)")).and_then(|d| d.as_i64()).is_some_and(|d| world.clock.days_played - d < FULL_PACK_DAYS);
+    let have = if room && !no_room && !usable.is_empty() { all.count(crabpot::CRAB_POT).min(spare) } else { 0 };
     for n in 0..have {
-        let site = SITES[(pots.len() as i64 + n) as usize % SITES.len()];
+        let site = usable[(pots.len() as i64 + n) as usize % usable.len()];
         out.push(fetching(vec![("710".to_string(), 1)], Box::new(SetPot::new(site))));
     }
     if have > 0 || spare == 0 {
@@ -221,7 +231,9 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         let needs: Vec<(String, i64)> = storage.iter().flat_map(|s| &s.items).filter(|i| progress.museum.is_missing(&i.id)).map(|i| (i.bare_id().to_string(), 1)).collect();
         out.push(fetching(needs, Box::new(Museum::new())));
     }
-    let areas = bundle_areas(&all, data, progress);
+    // an area whose board could not be reached lately is passed over
+    let dry = crate::tasks::donate::dry_areas(mem, world.clock.days_played);
+    let areas: Vec<usize> = bundle_areas(&all, data, progress).into_iter().filter(|a| !dry.iter().any(|d| crate::tasks::donate::AREAS.get(*a).is_some_and(|n| n == d))).collect();
     if !areas.is_empty() {
         let states = bundles::states(&data.bundles, &progress.center.bundles);
         let needs: Vec<(String, i64)> = states.iter().flat_map(|s| s.wanted()).filter(|it| !it.is_gold()).map(|it| (it.id.clone(), it.count)).collect();
@@ -334,6 +346,11 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     // (and the furnace's stone: bars are what the tools and sprinklers are made of)
     let furnace_due = mem.recall("furnace").is_null() && progress.known_crafting.iter().any(|r| r == "Furnace");
     let mut made = 0;
+    // ingredients a fetch found no room for lately (the pack is full): recipes that need them wait a few days
+    let full: Vec<String> = mem.recall("no_room").as_object().map(|o| o.iter().filter(|(_, d)| world.clock.days_played - d.as_i64().unwrap_or(0) < FULL_PACK_DAYS).map(|(id, _)| id.clone()).collect()).unwrap_or_default();
+    let no_room = |r: &crate::data::recipes::Recipe| r.ingredients.iter().any(|(id, _)| full.iter().any(|f| f == crate::world::item::bare(id)));
+    // recipes that made no room in the pack lately (the craft itself found nothing free)
+    let full_recipes: Vec<String> = mem.recall("no_room_recipes").as_object().map(|o| o.iter().filter(|(_, d)| world.clock.days_played - d.as_i64().unwrap_or(0) < FULL_PACK_DAYS).map(|(n, _)| n.clone()).collect()).unwrap_or_default();
     // (what is being set up today gets crafted by that)
     let set_up: Vec<String> = out.iter().filter_map(|t| t.name().strip_prefix("set up a ").map(str::to_string)).collect();
     for name in progress.crafting.missing.iter().filter(|n| progress.known_crafting.contains(n) && n.as_str() != "Chest" && !set_up.contains(n)) {
@@ -341,7 +358,10 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             break;
         }
         let spends = |what: &str, r: &crate::data::recipes::Recipe| r.ingredients.iter().any(|(id, _)| id == what);
-        let Some(r) = data.recipes.get(name, false).filter(|r| !(chest_due && spends("388", r)) && !(furnace_due && name != "Furnace" && spends("390", r))) else { continue };
+        if full_recipes.iter().any(|n| n == name) {
+            continue;
+        }
+        let Some(r) = data.recipes.get(name, false).filter(|r| !(chest_due && spends("388", r)) && !(furnace_due && name != "Furnace" && spends("390", r)) && !no_room(r)) else { continue };
         if from_chest(world, storage, &r.ingredients).is_some() {
             out.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, false, 1)))));
             made += 1;
@@ -352,7 +372,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             if made >= RECIPES_A_DAY {
                 break;
             }
-            if let Some(r) = data.recipes.get(name, true).filter(|r| from_chest(world, storage, &r.ingredients).is_some()) {
+            if let Some(r) = data.recipes.get(name, true).filter(|r| !no_room(r) && from_chest(world, storage, &r.ingredients).is_some()) {
                 out.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, true, 1)))));
                 made += 1;
             }

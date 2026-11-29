@@ -152,6 +152,8 @@ pub struct Progress {
     pub money: i64,
     pub earned: i64,
     pub flags: Vec<String>,
+    /// villagers the farmer could not get to lately (shut in a room): not visited for a few days
+    pub unreachable: Vec<String>,
 }
 
 impl Progress {
@@ -200,6 +202,7 @@ impl Progress {
             money: v["money"].int(),
             earned: v["earned"].int(),
             flags: v["flags"].strings(),
+            unreachable: Vec::new(),
         }
     }
 

@@ -2,6 +2,8 @@
 //! to one. The bridge walks each path with the game's own path follower; this task picks the paths and notices when
 //! the player stops getting anywhere.
 
+use std::collections::HashSet;
+
 use serde_json::json;
 
 use crate::base;
@@ -63,6 +65,10 @@ pub struct GoTo {
     last: Option<(String, Pos)>,
     stuck: i64,
     avoid: Avoid,
+    /// the location `avoid` was worked out in (it starts afresh in another)
+    avoid_at: String,
+    /// the tile the walk is finally for, with its location: a route must come in where that tile can be reached
+    goal_tile: Option<(String, Pos)>,
     /// walks sent (for the log)
     pub walks: i64,
     swings: i64,
@@ -76,7 +82,7 @@ pub struct GoTo {
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None }
+        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None }
     }
 
     pub fn tile(location: &str, at: Pos) -> GoTo {
@@ -144,6 +150,11 @@ impl GoTo {
             ctx.maps.touch(&here.0);
             if let Some(first) = path.first() {
                 self.avoid.0.insert(*first);
+                // the same dead end is not walked into again by the next task that day (a stuck walk has repeated
+                // here: a new task would plan the very same path and get stuck the same way, for hours)
+                if *first != path.last().copied().unwrap_or(*first) {
+                    ctx.maps.avoid_tile(&here.0, *first);
+                }
             }
         }
         let goal = *path.last().unwrap_or(&here.1);
@@ -198,8 +209,15 @@ impl Task for GoTo {
             Ok(None) => return Step::Fail(format!("cannot find {}", self.target)),
             Err(e) => return Step::Fail(e),
         };
+        self.goal_tile = tile.map(|t| (location.clone(), t));
         let here = ctx.world.player.location.clone();
         let pos = ctx.world.player.pos();
+        // the tiles the day has taught the bot to keep out of (a private room's door) are kept out of by every walk here
+        if self.avoid_at != here {
+            self.avoid = Avoid::none();
+            self.avoid_at = here.clone();
+        }
+        self.avoid.0.extend(ctx.maps.avoided(&here));
         // in the bed the farmer woke in, or other furniture: out of it first
         if here == "FarmHouse" {
             if let Ok(grid) = ctx.grid(&here) {
@@ -316,8 +334,23 @@ impl GoTo {
         let reaches = |location: &str, from: Pos, exit: Pos| {
             areas.get(location).is_none_or(|a| a.connects(from, exit)) && !graph.leads_to_festival(location, exit, clock) && !shut.contains(&(location.to_string(), exit))
         };
-        let Some(route) = graph.route_within(here, pos, goal, clock.time, &reaches) else {
-            return Step::Fail(format!("no route from {here} to {goal}"));
+        // a way in that cannot reach the goal tile (a shop's upper rooms, cut off from its counter) is left out of this
+        // route, and the route is planned again: the walk comes in by another door
+        let goal_tile = self.goal_tile.clone().filter(|(l, _)| l == goal);
+        let mut blocked: HashSet<(String, Pos)> = HashSet::new();
+        let route = loop {
+            let reaches_now = |location: &str, from: Pos, exit: Pos| reaches(location, from, exit) && !blocked.contains(&(location.to_string(), exit));
+            let Some(route) = graph.route_within(here, pos, goal, clock.time, &reaches_now) else {
+                return Step::Fail(format!("no route from {here} to {goal}"));
+            };
+            let Some(last) = route.last().cloned() else { break route };
+            let Some((_, tile)) = goal_tile.clone() else { break route };
+            let Ok(dest) = ctx.grid(goal) else { break route };
+            if nav::Distances::new(&dest, last.arrival(), &Avoid::none()).next_to(tile).is_some() {
+                break route;
+            }
+            crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "the way in from {} {:?} cannot reach {goal} {tile:?}: another way in is taken", last.from, last.exit());
+            blocked.insert((last.from.clone(), last.exit()));
         };
         let Some(link) = route.first() else { return Step::Done };
         let exit = link.exit();

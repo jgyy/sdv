@@ -133,7 +133,11 @@ pub fn activity_task(a: &Activity, until: i64, w: &World) -> Box<dyn Task> {
         Kind::Mine { target, want_ore } => Box::new(Mining::new(until, *target, *want_ore)),
         Kind::Social(visits) => Box::new(Social::new(visits.clone(), until)),
         Kind::Forage(round) => Box::new(Forage::new(round.clone(), until)),
-        Kind::Lumber => Box::new(Lumber::new("Farm", until, if w.player.energy() > 0.5 { 0.3 } else { 0.15 })),
+        Kind::Lumber => {
+            // while the house needs wood, it comes from the wild woods: the farm's swings go to weeds and stones
+            let place = if w.player.house == 0 && w.count("388") < activities::HOUSE_WOOD { "Forest" } else { "Farm" };
+            Box::new(Lumber::new(place, until, if w.player.energy() > 0.5 { 0.3 } else { 0.15 }))
+        }
     }
 }
 

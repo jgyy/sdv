@@ -163,6 +163,13 @@ namespace SdvBotBridge
             }
             if (menu is DialogueBox db)
             {
+                // a walk that pushed through a private room's door is turned back at every step onto it: closing the
+                // notice ends the walk too, or the next step brings the notice straight back
+                if ((db.getCurrentString() ?? "").Contains("not good enough friends") && p.controller != null)
+                {
+                    p.controller = null;
+                    p.Halt();
+                }
                 db.closeDialogue();
                 return Util.Ok();
             }

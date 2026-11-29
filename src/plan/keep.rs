@@ -67,7 +67,13 @@ pub struct Keep {
 }
 
 /// Thrown away: crafted junk and the trash fished up.
+/// Items the game will not throw away (the trash can refuses them): never junk, so they are shipped or kept.
+pub const CANNOT_TRASH: [&str; 1] = ["(O)463"];
+
 pub fn junk(item: &Item) -> bool {
+    if CANNOT_TRASH.contains(&item.id.as_str()) {
+        return false;
+    }
     JUNK_IDS.contains(&item.id.as_str()) || (item.kind == ItemKind::Object && item.category == category::JUNK) || item.id == "(BC)TextSign" || item.name == "Text Sign" || item.name == "Wood Sign"
 }
 

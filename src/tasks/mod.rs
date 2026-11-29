@@ -93,6 +93,9 @@ pub struct Maps {
     shut: HashSet<(String, Pos)>,
     /// places a villager could not be got to today (a bedroom kept from strangers)
     barred: HashSet<String>,
+    /// tiles a walk keeps out of today: a door into a private room the farmer is turned away from (its notice comes
+    /// back at every step onto it)
+    avoid: HashSet<(String, Pos)>,
     /// where each villager is: (when it was asked, the answer)
     npcs: Option<(f64, Rc<Value>)>,
 }
@@ -131,10 +134,21 @@ impl Maps {
         self.npcs = None;
         self.shut.clear();
         self.barred.clear();
+        self.avoid.clear();
     }
 
     pub fn bar(&mut self, location: &str) {
         self.barred.insert(location.to_string());
+    }
+
+    /// A tile walks keep out of for the rest of the day.
+    pub fn avoid_tile(&mut self, location: &str, at: Pos) {
+        self.avoid.insert((location.to_string(), at));
+    }
+
+    /// The tiles of a location that walks keep out of today.
+    pub fn avoided(&self, location: &str) -> HashSet<Pos> {
+        self.avoid.iter().filter(|(l, _)| l == location).map(|(_, p)| *p).collect()
     }
 
     pub fn barred(&self, location: &str) -> bool {
@@ -370,6 +384,17 @@ impl Task for Sequence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiles_a_walk_learns_to_avoid_last_only_the_day() {
+        let mut m = Maps::default();
+        m.avoid_tile("Farm", (3, 4));
+        m.avoid_tile("Forest", (9, 9));
+        assert_eq!(m.avoided("Farm"), HashSet::from([(3, 4)]), "kept per location");
+        assert!(m.avoided("Town").is_empty());
+        m.forget();
+        assert!(m.avoided("Farm").is_empty(), "a new day starts with no tiles avoided");
+    }
 
     #[test]
     fn memory_forgets_failures_each_day() {

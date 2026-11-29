@@ -199,6 +199,9 @@ impl Task for Geodes {
                 self.waited += 1;
                 Step::Wait(0.2)
             }
+            // nothing carried to break (the count came from a chest read the evening before, and the geodes were
+            // broken that morning): nothing to do here
+            Step::Done if !ctx.world.items().any(|i| GEODES.contains(&i.bare_id())) => Step::Done,
             Step::Done => Step::Fail("Clint's geode screen never opened".to_string()),
             other => other,
         }
@@ -235,6 +238,14 @@ impl Bundles {
         self.deposited = false;
         self.tries = 0;
     }
+}
+
+/// Days an area whose board could not be reached is passed over.
+pub const DRY_AREA_DAYS: i64 = 200;
+
+/// The areas whose board could not be reached lately.
+pub fn dry_areas(mem: &crate::tasks::Memory, today: i64) -> Vec<String> {
+    mem.recall("bundle_dry").as_object().map(|o| o.iter().filter(|(_, d)| today - d.as_i64().unwrap_or(0) < DRY_AREA_DAYS).map(|(a, _)| a.clone()).collect()).unwrap_or_default()
 }
 
 /// The town's doors stay shut while a big festival is on.
@@ -294,7 +305,15 @@ impl Task for Bundles {
                 self.goto = None;
                 Step::Wait(0.0)
             }
-            Step::Fail(why) => Step::Fail(why),
+            Step::Fail(why) => {
+                // no way to the board: the area is passed over for a few days (the planner leaves it out meanwhile)
+                if let Some(name) = self.areas.first().and_then(|a| AREAS.get(*a)) {
+                    let mut dry = ctx.mem.recall("bundle_dry").as_object().cloned().unwrap_or_default();
+                    dry.insert(name.to_string(), serde_json::json!(ctx.world.clock.days_played));
+                    ctx.mem.note("bundle_dry", serde_json::Value::Object(dry));
+                }
+                Step::Fail(why)
+            }
             other => other,
         }
     }

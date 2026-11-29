@@ -129,9 +129,20 @@ impl Task for Sleep {
                 other => other.unwrap_or(Step::Wait(0.0)),
             };
         }
-        walk(&mut self.goto, ctx, || GoTo::location("FarmHouse")).unwrap_or(Step::Wait(0.0))
+        match walk(&mut self.goto, ctx, || GoTo::location("FarmHouse")) {
+            // no way home once it is past midnight: the game has the farmer pass out at two and wake in his bed, so
+            // the errand waits for that instead of giving up and walking the same dead end again
+            Some(Step::Fail(_)) if ctx.world.clock.time >= LATE_ENOUGH_TO_PASS_OUT => {
+                self.goto = None;
+                Step::Wait(1.0)
+            }
+            other => other.unwrap_or(Step::Wait(0.0)),
+        }
     }
 }
+
+/// From here on (game time, hhmm) there is no point walking home: the farmer passes out before two.
+pub const LATE_ENOUGH_TO_PASS_OUT: i64 = 2400;
 
 /// Read the letters in the mailbox (their items and recipes are taken when each letter closes).
 pub struct Mailbox {
@@ -500,6 +511,17 @@ impl Task for Fetch {
             let take = shortfall(ctx.world, &storage, &self.needs);
             if take.is_empty() {
                 return Step::Done;
+            }
+            // a full pack takes nothing that does not stack onto what it carries: the game refuses the withdrawal (and the
+            // errand would walk to the chest, then on to its work, without the item)
+            let stacks = take.iter().any(|(id, _)| ctx.world.items().any(|i| i.id == *id));
+            if ctx.world.free_slots() == 0 && !stacks {
+                // remembered by id: the planner sets such a thing aside for a few days rather than fetch it every morning
+                let id = crate::world::item::bare(&take[0].0).to_string();
+                let mut full = ctx.mem.recall("no_room").as_object().cloned().unwrap_or_default();
+                full.insert(id, serde_json::json!(ctx.world.clock.days_played));
+                ctx.mem.note("no_room", serde_json::Value::Object(full));
+                return Step::Fail(format!("no room in the backpack for {}", take[0].0));
             }
             self.inner = Some(Withdraw::new(storage.at, take));
         }

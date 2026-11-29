@@ -104,6 +104,8 @@ pub struct Lumber {
     pub until: i64,
     /// stamina share kept back
     pub reserve: f64,
+    /// the wild woods still to cut once `location` has nothing left, last to first
+    wild: Vec<String>,
     goto: Option<GoTo>,
     target: Option<(Pos, Tool)>,
     hits: i64,
@@ -111,9 +113,26 @@ pub struct Lumber {
     pub swings: i64,
 }
 
+/// Where wood is cut once the farm has no tree left to fell, in the order visited. A house upgrade needs 450 wood.
+pub const WILD_WOODS: [&str; 3] = ["Forest", "Backwoods", "Mountain"];
+
 impl Lumber {
     pub fn new(location: &str, until: i64, reserve: f64) -> Lumber {
-        Lumber { location: location.to_string(), until, reserve, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0 }
+        // the woods still to cut after this place: the wild ones other than it, last to first
+        let wild = WILD_WOODS.iter().rev().filter(|s| **s != location).map(|s| s.to_string()).collect();
+        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0 }
+    }
+
+    /// Nothing left to cut here: the next wild wood, if any.
+    fn next_wood(&mut self) -> Step {
+        match self.wild.pop() {
+            Some(place) => {
+                self.location = place;
+                self.skip.clear();
+                Step::Wait(0.0)
+            }
+            None => Step::Done,
+        }
     }
 }
 
@@ -190,7 +209,8 @@ impl Task for Lumber {
                     Tile::Tree if w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5) => Tool::Axe,
                     Tile::Twig => Tool::Axe,
                     Tile::Stone => Tool::Pickaxe,
-                    Tile::Weed => Tool::Weapon,
+                    // weeds are cut on the farm, and in the wild woods only for the scarecrow's fiber
+                    Tile::Weed if self.location == "Farm" || want_fiber => Tool::Weapon,
                     _ => continue,
                 };
                 if tool_slot(w, tool).is_none() {
@@ -206,7 +226,7 @@ impl Task for Lumber {
                 }
             }
         }
-        let Some((_, at, tool)) = best else { return Step::Done };
+        let Some((_, at, tool)) = best else { return self.next_wood() };
         self.target = Some((at, tool));
         self.hits = 0;
         if distance(w.player.pos(), at) != 1 {

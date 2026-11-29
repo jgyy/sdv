@@ -13,6 +13,13 @@ use crate::world::map::{distance, Grid};
 use crate::world::Pos;
 
 pub const CRAB_POT: &str = "(O)710";
+/// Days a location where no shore took a pot is left alone before it is tried again.
+pub const DRY_DAYS: i64 = 5;
+
+/// The locations where no pot could be set lately.
+pub fn dry(mem: &crate::tasks::Memory, today: i64) -> Vec<String> {
+    mem.recall("crabpot_dry").as_object().map(|o| o.iter().filter(|(_, d)| today - d.as_i64().unwrap_or(0) < DRY_DAYS).map(|(l, _)| l.clone()).collect()).unwrap_or_default()
+}
 pub const BAIT: &str = "(O)685";
 /// Where the bot remembers its pots.
 pub const KEY: &str = "crabpots";
@@ -103,7 +110,13 @@ impl Task for SetPot {
             taken.extend(&self.refused);
             self.site = pot_site(&grid, w.player.pos(), &taken);
         }
-        let Some(at) = self.site else { return Step::Fail(format!("no water to set a pot in {}", self.location)) };
+        let Some(at) = self.site else {
+            // no shore this side of the location takes a pot: the planner leaves this location alone for a few days
+            let mut dry = ctx.mem.recall("crabpot_dry").as_object().cloned().unwrap_or_default();
+            dry.insert(self.location.clone(), serde_json::json!(w.clock.days_played));
+            ctx.mem.note("crabpot_dry", serde_json::Value::Object(dry));
+            return Step::Fail(format!("no water to set a pot in {}", self.location));
+        };
         if distance(w.player.pos(), at) != 1 {
             self.goto = Some(GoTo::next_to(&self.location, at));
             return Step::Wait(0.0);

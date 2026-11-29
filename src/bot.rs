@@ -45,6 +45,8 @@ const ERRAND_ROOM: i64 = 300;
 const NOTICE_PATIENCE: f64 = 5.0;
 /// Times running one errand may bring the same box back before it is dropped.
 const SAME_BOX_LIMIT: u32 = 3;
+/// Days a villagers' room the farmer could not get into is left alone before it is tried again.
+const UNREACHABLE_DAYS: i64 = 5;
 /// Looks a dialogue box is given to finish opening before it is clicked regardless (about a second).
 const OPENING_LOOKS: i64 = 30;
 /// Looks, half a second apart, a new date waits for the night's screens before the day is planned.
@@ -482,6 +484,7 @@ impl Bot {
                 None
             }
         };
+        self.refresh_unreachable(world);
         let data = self.data.as_ref().expect("loaded above");
         let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
         let tasks = plan::morning(&inputs, &mut self.mem, farm.as_deref());
@@ -554,6 +557,8 @@ impl Bot {
             }
             // an errand that waits for a shop can run any time until the shop shuts: blocks need only end in time for it
             let cap = self.later.iter().filter_map(|t| t.deadline().map(|d| d - ERRAND_ROOM).max(t.not_before())).min();
+            // villagers that failed a visit a moment ago are left out of the next round too
+            self.refresh_unreachable(world);
             let Some(data) = self.data.as_ref() else { return };
             let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
             match plan::next_block(&inputs, &mut self.daylog, cap) {
@@ -599,7 +604,15 @@ impl Bot {
         // a notice with nothing to choose should go at a click or two: some stay for good (a bedroom door's) and only
         // closing them works. (Cutscenes' lines are left to be clicked through.)
         let notice = menu.kind == "DialogueBox" && menu.responses.is_empty() && world.event.is_none();
-        let patience = if notice { NOTICE_PATIENCE } else { MENU_PATIENCE };
+        // a bedroom notice is closed at once: its walk steps onto the door again at every turn
+        let bedroom = menu.kind == "DialogueBox" && menu.text.contains("not good enough friends");
+        let patience = if bedroom {
+            0.0
+        } else if notice {
+            NOTICE_PATIENCE
+        } else {
+            MENU_PATIENCE
+        };
         let key = format!("{} {}", menu.kind, menu.text);
         match &self.menu_since {
             Some((seen, since)) if *seen == key => {
@@ -615,6 +628,21 @@ impl Bot {
         self.menu_since = None;
         let choices: Vec<&str> = menu.responses.iter().map(|r| r.key.as_str()).collect();
         log_warning!(LOG, "the {} has not gone away: closing it (text {:?}, choices {:?}, {})", menu.kind, menu.text, choices, menu.raw);
+        // a bedroom the villager has not let the farmer into (the notice comes back at every try): the room is left
+        // for the day, and its villagers wait for another one
+        if bedroom {
+            let here = world.player.location.clone();
+            let at = world.player.pos();
+            // the private door beside the farmer is the one the walk went through: walks keep out of it for the day
+            if let Ok(grid) = self.maps.grid(&mut *self.game.borrow_mut(), &here) {
+                for (x, y, action) in grid.actions.iter() {
+                    if action.starts_with("Door ") && (x - at.0).abs() <= 1 && (y - at.1).abs() <= 1 {
+                        self.maps.avoid_tile(&here, (*x, *y));
+                    }
+                }
+            }
+            self.maps.bar(&here);
+        }
         // an errand that keeps bringing the same box back is going round in circles
         let under = format!("{} {} {}", menu.kind, menu.text, self.current.as_ref().map(|t| t.name()).unwrap_or_default());
         let times = match &self.closed {
@@ -629,6 +657,17 @@ impl Bot {
             }
         }
         Some(Step::act("menu_close", json!({})))
+    }
+
+    /// The villagers shut in a room that were not got to lately: left out of the visits for a few days.
+    fn refresh_unreachable(&mut self, world: &World) {
+        let today = world.clock.days_played;
+        self.progress.unreachable = self
+            .mem
+            .recall("unreachable")
+            .as_object()
+            .map(|known| known.iter().filter(|(_, day)| today - day.as_i64().unwrap_or(0) < UNREACHABLE_DAYS).map(|(name, _)| name.clone()).collect())
+            .unwrap_or_default();
     }
 
     /// What the farm's chest holds now.

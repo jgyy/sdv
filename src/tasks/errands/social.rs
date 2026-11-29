@@ -149,6 +149,12 @@ impl Task for Social {
                 if why.starts_with("no ") {
                     ctx.maps.bar(&location);
                 }
+                // shut in a room the farmer cannot get into: left for a few days (not one closed door today)
+                if why.starts_with("no way to") {
+                    let mut known = ctx.mem.recall("unreachable").as_object().cloned().unwrap_or_default();
+                    known.insert(visit.npc.clone(), serde_json::json!(ctx.world.clock.days_played));
+                    ctx.mem.note("unreachable", serde_json::Value::Object(known));
+                }
                 self.next_visit(&why, ctx.world);
                 Step::Wait(0.0)
             }

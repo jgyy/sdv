@@ -182,9 +182,9 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let wood = world.count("388");
     let stone = world.count("390");
     // the first house upgrade (the kitchen, and so every cooked dish) takes 450 wood: worth going for once the gold
-    // is near
+    // is near. The wood is also what the coop and barn take, so it is worth more than the kitchen alone.
     let house = if world.player.house == 0 && world.player.house_upgrade_days <= 0 && world.player.money >= HOUSE_PRICE / 2 && wood < HOUSE_WOOD {
-        per("cooking") * 2.0
+        per("cooking") * 6.0
     } else {
         0.0
     };
@@ -196,6 +196,9 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
 
 /// Can the player walk up to this villager at all yet?
 pub fn reachable(name: &str, world: &World, progress: &Progress) -> bool {
+    if progress.unreachable.iter().any(|n| n == name) {
+        return false;
+    }
     match name {
         "Krobus" => world.player.has("rusty_key"),
         "Sandy" => progress.has("ccVault") || progress.has("jojaVault"),

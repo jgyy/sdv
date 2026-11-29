@@ -68,6 +68,10 @@ impl Task for Craft {
             r.ingredients.iter().any(|(id, n)| ctx.world.items().any(|i| crate::data::recipes::Recipe::matches(id, &i.id, i.category) && i.stack <= *n))
         });
         if ctx.world.free_slots() == 0 && !empties {
+            // remembered by recipe: the planner leaves it alone for a while rather than plan it again every morning
+            let mut full = ctx.mem.recall("no_room_recipes").as_object().cloned().unwrap_or_default();
+            full.insert(self.recipe.clone(), json!(ctx.world.clock.days_played));
+            ctx.mem.note("no_room_recipes", serde_json::Value::Object(full));
             return Step::Fail("no room in the backpack for what it makes".to_string());
         }
         self.sent = true;
