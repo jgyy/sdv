@@ -13,9 +13,10 @@ use crate::tasks::crabpot::{self, SetPot, TendPots, SITES};
 use crate::tasks::craft::{Craft, Place};
 use crate::tasks::donate::{area_number, Bundles, FirstNote, Geodes, Museum, GEODES, GEODE_PRICE};
 use crate::tasks::shop::{Service, Shopping, Want};
+use crate::tasks::tapper::{SetTapper, TAPPER};
 use crate::tasks::upkeep::{shortfall, Fetch, Tidy, Visit};
 use crate::plan::keep::Keep;
-use crate::tasks::{plot, GoTo, Memory, Sequence, Task};
+use crate::tasks::{plot, GoTo, Memory, Sequence, Task, Waits};
 use crate::world::item::category;
 use crate::world::map::{distance, Tile};
 use crate::world::{Grid, Pos, Storage, Tool, World};
@@ -196,6 +197,11 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
     }
 }
 
+/// Preserves jars kept on the farm, by the names their places are remembered under.
+pub const JARS: [&str; 3] = ["preserves_jar", "preserves_jar2", "preserves_jar3"];
+/// What the bot sets down on the farm and remembers.
+const BUILT: [&str; 6] = ["chest", "furnace", "scarecrow", JARS[0], JARS[1], JARS[2]];
+
 /// What a crab pot costs at Willy's.
 const POT_PRICE: i64 = 1500;
 
@@ -290,7 +296,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     // the farm's chest, furnace and scarecrow first (they want materials the other recipes would use up)
     if let Some(farm) = farm {
         // a day lost to a crash or restart takes what was set down in it: forget what is not standing
-        for key in ["chest", "furnace", "scarecrow"] {
+        for key in BUILT {
             if let Some(p) = plot::from_json(&serde_json::json!([mem.recall(key)])).first() {
                 if farm.at(p.0, p.1) != Tile::Object {
                     mem.forget(key);
@@ -300,7 +306,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         let plot_tiles: HashSet<Pos> = plot::from_json(mem.recall("plot")).into_iter().collect();
         let home = farm.spot("bin").unwrap_or((farm.w / 2, farm.h / 2));
         let mut taken = plot_tiles.clone();
-        for key in ["chest", "furnace", "scarecrow"] {
+        for key in BUILT {
             if let Some(p) = plot::from_json(&serde_json::json!([mem.recall(key)])).first() {
                 taken.insert(*p);
             }
@@ -329,10 +335,29 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         };
         build("chest", "Chest", "(BC)130", home, &mut out);
         build("furnace", "Furnace", "(BC)13", home, &mut out);
+        // jelly and pickles for the shipping collection, from whatever fruit and vegetables are to spare
+        // (one a day: the next one is planned once this one stands)
+        if let Some(key) = JARS.iter().find(|key| mem.recall(key).is_null()).copied() {
+            build(key, "Preserves Jar", "(BC)15", home, &mut out);
+        }
         if plot_tiles.len() >= 15 {
             let centre = plot_tiles.iter().fold((0, 0), |a, p| (a.0 + p.0, a.1 + p.1));
             let centre = (centre.0 / plot_tiles.len() as i64, centre.1 / plot_tiles.len() as i64);
             build("scarecrow", "Scarecrow", "(BC)8", centre, &mut out);
+        }
+    }
+    // a tapper on one tree of each kind
+    if crate::tasks::tapper::tapped(mem).len() < crate::tasks::tapper::SPECIES.len() && progress.known_crafting.iter().any(|r| r == "Tapper") {
+        let set = Box::new(SetTapper::new());
+        if world.count(TAPPER) > 0 {
+            out.push(set);
+        } else if let Some(r) = data.recipes.get("Tapper", false) {
+            if all.count(TAPPER) > 0 {
+                out.push(fetching(vec![(TAPPER.to_string(), 1)], set));
+            } else if from_chest(world, storage, &r.ingredients).is_some() {
+                let craft = Box::new(Craft::new("Tapper", false, 1));
+                out.push(fetching(r.ingredients.clone(), Box::new(Sequence { label: "set a tapper on a tree".to_string(), tasks: vec![craft, set] })));
+            }
         }
     }
     crab_pots(world, data, progress, storage, mem, &mut out);
@@ -346,6 +371,8 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     // (and the furnace's stone: bars are what the tools and sprinklers are made of)
     let furnace_due = mem.recall("furnace").is_null() && progress.known_crafting.iter().any(|r| r == "Furnace");
     let mut made = 0;
+    // what the recipes planned so far will use up: two of them cannot count on the same bar
+    let mut spoken: Vec<(String, i64)> = Vec::new();
     // ingredients a fetch found no room for lately (the pack is full): recipes that need them wait a few days
     let full: Vec<String> = mem.recall("no_room").as_object().map(|o| o.iter().filter(|(_, d)| world.clock.days_played - d.as_i64().unwrap_or(0) < FULL_PACK_DAYS).map(|(id, _)| id.clone()).collect()).unwrap_or_default();
     let no_room = |r: &crate::data::recipes::Recipe| r.ingredients.iter().any(|(id, _)| full.iter().any(|f| f == crate::world::item::bare(id)));
@@ -362,23 +389,98 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             continue;
         }
         let Some(r) = data.recipes.get(name, false).filter(|r| !(chest_due && spends("388", r)) && !(furnace_due && name != "Furnace" && spends("390", r)) && !no_room(r)) else { continue };
-        if from_chest(world, storage, &r.ingredients).is_some() {
+        if from_chest(world, storage, &with_spoken(&r.ingredients, &spoken)).is_some() {
             out.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, false, 1)))));
+            spoken = with_spoken(&r.ingredients, &spoken);
             made += 1;
         }
     }
     if world.player.house >= 1 {
+        let mut cooked = 0;
+        // gold left for pantry goods
+        let mut purse = money - CUSHION;
+        let mut pantry: Vec<Want> = Vec::new();
+        let pierre_shut = calendar::shop("SeedShop").is_none_or(|s| !s.opens_today(clock));
+        let mut dishes: Vec<Box<dyn Task>> = Vec::new();
         for name in progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)) {
-            if made >= RECIPES_A_DAY {
+            if cooked >= RECIPES_A_DAY {
                 break;
             }
-            if let Some(r) = data.recipes.get(name, true).filter(|r| !no_room(r) && from_chest(world, storage, &r.ingredients).is_some()) {
-                out.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, true, 1)))));
-                made += 1;
+            let Some(r) = data.recipes.get(name, true).filter(|r| !no_room(r)) else { continue };
+            let wanted = with_spoken(&r.ingredients, &spoken);
+            let Some((wants, _)) = pantry_run(world, storage, &wanted) else { continue };
+            // what an earlier dish buys already is not bought twice
+            let wants: Vec<Want> = wants
+                .into_iter()
+                .filter_map(|w| {
+                    let bought: i64 = pantry.iter().filter(|p| p.id == w.id).map(|p| p.count).sum();
+                    let count = w.count - bought;
+                    (count > 0).then(|| Want { count, budget: w.budget / w.count * count, ..w })
+                })
+                .collect();
+            let cost: i64 = wants.iter().map(|w| w.budget).sum();
+            // a dish that needs the shop waits for a day it opens
+            if cost > purse || (!wants.is_empty() && pierre_shut) {
+                continue;
             }
+            for w in wants {
+                match pantry.iter_mut().find(|p| p.id == w.id) {
+                    Some(p) => {
+                        p.count += w.count;
+                        p.budget += w.budget;
+                    }
+                    None => pantry.push(w),
+                }
+            }
+            dishes.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, true, 1)))));
+            spoken = wanted;
+            purse -= cost;
+            cooked += 1;
+        }
+        // one trip to Pierre's, early in the day, with the dishes held until it is done
+        match Shopping::new("SeedShop", pantry).filter(|s| !s.wants.is_empty()) {
+            Some(shop) => {
+                let at = shop.not_before().unwrap_or(0);
+                let mut front: Vec<Box<dyn Task>> = vec![Box::new(shop)];
+                front.extend(dishes.into_iter().map(|task| Box::new(Waits { at, task }) as Box<dyn Task>));
+                out.splice(0..0, front);
+            }
+            None => out.extend(dishes),
         }
     }
     out
+}
+
+/// `needs` on top of what is already spoken for.
+fn with_spoken(needs: &[(String, i64)], spoken: &[(String, i64)]) -> Vec<(String, i64)> {
+    let mut out = spoken.to_vec();
+    for (id, n) in needs {
+        match out.iter_mut().find(|(o, _)| o == id) {
+            Some((_, m)) => *m += n,
+            None => out.push((id.clone(), *n)),
+        }
+    }
+    out
+}
+
+/// What Pierre sells all year that dishes are made with: (bare id, price).
+const PANTRY: [(&str, i64); 5] = [("245", 100), ("246", 100), ("247", 200), ("419", 200), ("423", 200)];
+
+/// What to buy at Pierre's for a dish and what it costs, when everything else it takes is carried or stored.
+pub fn pantry_run(world: &World, storage: Option<&Storage>, ingredients: &[(String, i64)]) -> Option<(Vec<Want>, i64)> {
+    let all = world.with_stored(storage);
+    let mut wants = Vec::new();
+    let mut cost = 0;
+    for (id, n) in ingredients {
+        let short = n - Recipe::have(&all, id);
+        if short <= 0 {
+            continue;
+        }
+        let (_, price) = PANTRY.iter().find(|(p, _)| p == id)?;
+        wants.push(Want::id(&format!("(O){id}"), short, short * price));
+        cost += short * price;
+    }
+    Some((wants, cost))
 }
 
 #[cfg(test)]
@@ -421,6 +523,21 @@ mod tests {
         assert_eq!(from_chest(&w, Some(&chest), &need(50)), Some(vec![("(O)388".to_string(), 30)]));
         assert_eq!(from_chest(&w, Some(&chest), &need(150)), None);
         assert_eq!(from_chest(&w, None, &need(50)), None);
+    }
+
+    #[test]
+    fn pantry_goods_are_bought_for_a_dish() {
+        let w = World::parse(&json!({"inventory": [{"slot": 0, "id": "(O)192", "type": "object", "stack": 2}]}));
+        let hashbrowns = vec![("192".to_string(), 1), ("247".to_string(), 1)];
+        assert_eq!(pantry_run(&w, None, &hashbrowns), Some((vec![Want::id("(O)247", 1, 200)], 200)));
+        let radish_salad = vec![("264".to_string(), 1), ("247".to_string(), 1)];
+        assert_eq!(pantry_run(&w, None, &radish_salad), None, "no radish to be had");
+    }
+
+    #[test]
+    fn two_recipes_cannot_count_on_one_bar() {
+        let spoken = with_spoken(&[("335".to_string(), 1)], &[]);
+        assert_eq!(with_spoken(&[("335".to_string(), 2)], &spoken), vec![("335".to_string(), 3)]);
     }
 
     #[test]

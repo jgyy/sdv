@@ -206,7 +206,7 @@ impl Task for Lumber {
                     continue;
                 }
                 let tool = match grid.at(x, y) {
-                    Tile::Tree if w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5) => Tool::Axe,
+                    Tile::Tree if w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5 && !t.tapped) => Tool::Axe,
                     Tile::Twig => Tool::Axe,
                     Tile::Stone => Tool::Pickaxe,
                     // weeds are cut on the farm, and in the wild woods only for the scarecrow's fiber

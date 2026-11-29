@@ -48,6 +48,7 @@ namespace SdvBotBridge
                 case "store": return Store(body);
                 case "withdraw": return Withdraw(body);
                 case "trash": return Trash(body);
+                case "chest_trash": return ChestTrash(body);
                 case "tv": return WatchTv();
                 case "attach": return Attach(Util.Int(body, "rod", -1), Util.Int(body, "slot", -1));
                 case "eat": return Eat(Util.Int(body, "slot", -1));
@@ -402,6 +403,27 @@ namespace SdvBotBridge
                 P.Items[slot] = null;
                 trashed++;
             }
+            return trashed > 0 ? new JObject { ["status"] = "ok", ["trashed"] = trashed } : Util.Error("nothing could be thrown away");
+        }
+
+        /// <summary>Throw away what is in these slots of a chest, as dragging it to the trash can would.</summary>
+        private static JObject ChestTrash(JObject body)
+        {
+            var at = new Vector2(Util.Int(body, "x"), Util.Int(body, "y"));
+            if (!(Game1.currentLocation.objects.TryGetValue(at, out var obj) && obj is Chest chest))
+                return Util.Error("no chest there");
+            if (Util.Distance(P.TilePoint, new Point((int)at.X, (int)at.Y)) > 1)
+                return Util.Error("the chest is out of reach");
+            int trashed = 0;
+            foreach (var slot in (body["slots"] as JArray ?? new JArray()).Select(t => (int)t))
+            {
+                if (slot < 0 || slot >= chest.Items.Count || chest.Items[slot] == null || !chest.Items[slot].canBeTrashed())
+                    continue;
+                Utility.trashItem(chest.Items[slot]);
+                chest.Items[slot] = null;
+                trashed++;
+            }
+            chest.clearNulls();
             return trashed > 0 ? new JObject { ["status"] = "ok", ["trashed"] = trashed } : Util.Error("nothing could be thrown away");
         }
 

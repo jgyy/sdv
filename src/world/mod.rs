@@ -348,6 +348,8 @@ pub struct TreeAt {
     pub stage: i64,
     pub fruit: i64,
     pub tapped: bool,
+    /// the game's tree type: 1 oak, 2 maple, 3 pine
+    pub species: String,
 }
 
 /// A large resource: stump, log, boulder, meteorite (2x2).
@@ -611,7 +613,7 @@ impl World {
                 trees: h["trees"]
                     .list()
                     .iter()
-                    .map(|t| TreeAt { x: t["x"].int(), y: t["y"].int(), kind: t["kind"].text(), stage: t["stage"].int(), fruit: t["fruit"].int(), tapped: t["tapped"].flag() })
+                    .map(|t| TreeAt { x: t["x"].int(), y: t["y"].int(), kind: t["kind"].text(), stage: t["stage"].int(), fruit: t["fruit"].int(), tapped: t["tapped"].flag(), species: t["species"].text() })
                     .collect(),
                 clumps: h["clumps"]
                     .list()

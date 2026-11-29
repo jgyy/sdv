@@ -12,7 +12,7 @@ pub mod menus;
 pub mod mine;
 pub mod plot;
 
-pub use errands::{crabpot, craft, donate, shop, social, upkeep};
+pub use errands::{crabpot, craft, donate, shop, social, tapper, upkeep};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -378,6 +378,38 @@ impl Task for Sequence {
     /// The earliest closing of any step still to do.
     fn deadline(&self) -> Option<i64> {
         self.tasks.iter().filter_map(|t| t.deadline()).min()
+    }
+}
+
+/// A task held back until `at` (hhmm): it stays behind the errand it depends on, which waits for a shop to open.
+pub struct Waits {
+    pub at: i64,
+    pub task: Box<dyn Task>,
+}
+
+impl Task for Waits {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        self.task.shut_today(clock)
+    }
+
+    fn name(&self) -> String {
+        self.task.name()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        self.task.step(ctx)
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        self.task.on_menu(ctx)
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        Some(self.task.not_before().map_or(self.at, |t| t.max(self.at)))
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        self.task.deadline()
     }
 }
 

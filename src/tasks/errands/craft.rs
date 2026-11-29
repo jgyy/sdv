@@ -18,11 +18,14 @@ pub struct Craft {
     pub count: i64,
     goto: Option<GoTo>,
     sent: bool,
+    /// what was carried of the product when the craft was sent, and the looks since
+    before: Option<(String, i64)>,
+    looks: i64,
 }
 
 impl Craft {
     pub fn new(recipe: &str, cooking: bool, count: i64) -> Craft {
-        Craft { recipe: recipe.to_string(), cooking, count, goto: None, sent: false }
+        Craft { recipe: recipe.to_string(), cooking, count, goto: None, sent: false, before: None, looks: 0 }
     }
 }
 
@@ -33,7 +36,13 @@ impl Task for Craft {
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if self.sent {
-            return Step::Done;
+            // the game refuses quietly: see that something was made
+            let made = self.before.as_ref().is_none_or(|(product, had)| ctx.world.count(product) > *had);
+            if made {
+                return Step::Done;
+            }
+            self.looks += 1;
+            return if self.looks > 3 { Step::Fail("nothing was made".to_string()) } else { Step::Wait(0.3) };
         }
         if let Some(wait) = busy(ctx.world) {
             return wait;
@@ -75,6 +84,7 @@ impl Task for Craft {
             return Step::Fail("no room in the backpack for what it makes".to_string());
         }
         self.sent = true;
+        self.before = ctx.data.recipes.get(&self.recipe, self.cooking).map(|r| (r.product(), ctx.world.count(&r.product())));
         Step::act("craft", json!({"name": self.recipe, "cooking": self.cooking, "count": self.count}))
     }
 }

@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::base::JsonExt;
 
 use crate::nav::{Avoid, Distances};
-use crate::plan::keep::{Keep, ROOM};
+use crate::plan::keep::{Keep, CHEST_CROWDED, CHEST_SLOTS, ROOM};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::data::recipes::Recipe;
@@ -329,7 +329,34 @@ pub fn farm_chest(ctx: &mut Ctx) -> Option<Pos> {
     remembered.filter(|p| on_farm.contains(p)).or_else(|| on_farm.first().copied())
 }
 
+/// Throw away what a crowded chest need not hold.
+struct ClearChest {
+    at: Pos,
+    goto: Option<GoTo>,
+    sent: bool,
+}
+
+impl ClearChest {
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if self.sent {
+            return Step::Done;
+        }
+        let w = ctx.world;
+        if w.player.location == "Farm" && distance(w.player.pos(), self.at) <= 1 {
+            let slots = ctx.game.chests().ok().and_then(|v| Storage::parse(&v)).map(|s| Keep::chest_junk(ctx.world, &s)).unwrap_or_default();
+            self.sent = true;
+            if slots.is_empty() {
+                return Step::Done;
+            }
+            return Step::act("chest_trash", json!({"x": self.at.0, "y": self.at.1, "slots": slots}));
+        }
+        let at = self.at;
+        walk(&mut self.goto, ctx, || GoTo::next_to("Farm", at)).unwrap_or(Step::Wait(0.0))
+    }
+}
+
 enum Stage {
+    Clear(ClearChest),
     Ship(Ship),
     Store(Store),
 }
@@ -346,11 +373,12 @@ pub struct Tidy {
     start_free: Option<i64>,
     free: i64,
     stored: bool,
+    cleared: bool,
 }
 
 impl Tidy {
     pub fn new(keep: Keep, evening: bool) -> Tidy {
-        Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false }
+        Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false, cleared: false }
     }
 }
 
@@ -391,8 +419,18 @@ impl Task for Tidy {
             if !self.evening && ctx.world.free_slots() >= room {
                 return Step::Done;
             }
+            let held = chest.and_then(|_| ctx.game.chests().ok()).and_then(|v| Storage::parse(&v));
+            // a crowded chest is cleared out first, once
+            if let (Some(at), Some(storage), false) = (chest, held.as_ref(), self.cleared) {
+                self.cleared = true;
+                if storage.items.len() >= CHEST_CROWDED && !Keep::chest_junk(ctx.world, storage).is_empty() {
+                    self.stage = Some(Stage::Clear(ClearChest { at, goto: None, sent: false }));
+                    return Step::Wait(0.0);
+                }
+            }
             let keep = self.keep.clone();
-            let spare = chest.is_none();
+            // with no chest, or a full one, what can best be spared is sold
+            let spare = chest.is_none() || held.is_some_and(|s| s.items.len() >= CHEST_SLOTS);
             self.stage = Some(Stage::Ship(Ship::new(Box::new(move |w| {
                 let mut out = keep.sell(w);
                 if spare {
@@ -403,6 +441,13 @@ impl Task for Tidy {
             }))));
         }
         match self.stage.as_mut() {
+            Some(Stage::Clear(clear)) => match clear.step(ctx) {
+                Step::Done => {
+                    self.stage = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            },
             Some(Stage::Ship(ship)) => match ship.step(ctx) {
                 Step::Done => {
                     self.stage = None;

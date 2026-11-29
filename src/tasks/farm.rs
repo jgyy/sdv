@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use crate::data::perfection::Progress;
 use crate::nav::{Avoid, Distances};
 use crate::tasks::plot;
 use crate::tasks::{busy, interact, place, use_tool, Ctx, GoTo, Step, Task};
@@ -56,7 +57,7 @@ pub const FREE_TILES: &str = "free_tiles";
 const MIXED_SEEDS: &str = "(O)770";
 
 /// A seed carried that can still be harvested this season if planted today.
-pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData) -> Option<&'a Item> {
+pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData, progress: &Progress) -> Option<&'a Item> {
     let season = world.clock.season;
     let day = world.clock.day;
     let mixed = || {
@@ -67,7 +68,8 @@ pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData) ->
         .items()
         .filter(|i| i.is_seed())
         .filter(|i| ctx_data.crops.by_seed(&i.id).is_some_and(|c| c.harvests(c.days_available(season, day), 0.0) > 0))
-        .max_by_key(|i| ctx_data.crops.by_seed(&i.id).map_or(0, |c| c.sell))
+        // what the shipping collection still wants goes in first, then what sells best
+        .max_by_key(|i| ctx_data.crops.by_seed(&i.id).map_or((false, 0), |c| (progress.shipped.is_missing(&c.harvest), c.sell)))
         .or_else(mixed)
 }
 
@@ -104,6 +106,8 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
                 None => match grid.at(at.0, at.1) {
                     Tile::Soil if world.tool(Tool::Hoe).is_some() => out.push((Job::Till, at)),
                     Tile::Weed => out.push((Job::Clear(Tool::Weapon), at)),
+                    // grass over tillable ground reads as floor: it is cut before the hoe can break the soil
+                    Tile::Floor if grid.diggable(at.0, at.1) => out.push((Job::Clear(Tool::Weapon), at)),
                     Tile::Stone if world.tool(Tool::Pickaxe).is_some() => out.push((Job::Clear(Tool::Pickaxe), at)),
                     Tile::Twig if world.tool(Tool::Axe).is_some() => out.push((Job::Clear(Tool::Axe), at)),
                     _ => {}
@@ -206,7 +210,7 @@ impl Task for Chores {
             }
         }
         let plot_tiles = plot::from_json(ctx.mem.recall("plot"));
-        let seed = plantable_seed(world, ctx.data);
+        let seed = plantable_seed(world, ctx.data, ctx.progress);
         // the job in hand: done once the tile no longer needs it
         let all = jobs(world, &grid, &plot_tiles, seed, &self.skip);
         if let Some((job, at)) = self.job {
@@ -333,6 +337,15 @@ mod tests {
         let spent = world(10.0, "sun");
         let j = jobs(&spent, &grid(), &[], None, &HashSet::new());
         assert_eq!(j, vec![(Job::Harvest, (7, 5))], "only harvesting when spent");
+    }
+
+    #[test]
+    fn grass_on_the_plot_is_cut() {
+        let mut g = grid();
+        g.diggable[(4 * g.w + 4) as usize] = true;
+        let w = world(270.0, "rain");
+        let j = jobs(&w, &g, &[(4, 4)], w.items().find(|i| i.is_seed()), &HashSet::new());
+        assert!(j.contains(&(Job::Clear(Tool::Weapon), (4, 4))));
     }
 
     #[test]

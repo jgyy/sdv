@@ -28,7 +28,8 @@ impl Recipe {
     pub fn matches(ingredient: &str, item_id: &str, category: i64) -> bool {
         match ingredient.parse::<i64>() {
             Ok(n) if n < 0 => category == n || (n == -777 && item_id_is_wild_seed(item_id)),
-            _ => bare(item_id) == ingredient,
+            // (an ingredient is an object: the Recycling Machine `(BC)20` is no Leek `20`)
+            _ => bare(item_id) == ingredient && (item_id.starts_with("(O)") || !item_id.starts_with('(')),
         }
     }
 
@@ -128,6 +129,7 @@ mod tests {
             {"slot": 2, "id": "(O)20", "name": "Leek", "type": "object", "stack": 1}
         ]}));
         assert!(r.get("Fried Egg", true).unwrap().makeable(&world));
+        assert!(!Recipe::matches("20", "(BC)20", -9), "a machine is not an object of the same number");
         let chest = r.get("Chest", false).unwrap();
         assert_eq!(chest.missing(&world), vec![("388".to_string(), 20)]);
         assert_eq!(chest.product(), "(BC)130");

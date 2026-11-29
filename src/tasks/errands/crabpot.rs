@@ -41,9 +41,11 @@ fn remember(pots: &[(String, Pos)]) -> Value {
 /// The nearest water tile a player can stand beside, that holds no pot yet.
 pub fn pot_site(grid: &Grid, from: Pos, taken: &HashSet<Pos>) -> Option<Pos> {
     let dist = Distances::new(grid, from, &Avoid::none());
+    // the game's own list of tiles that take a pot, when the map has it (open water stands behind a shore of walls)
+    let takes_pot = |w: Pos| if grid.pots.is_empty() { grid.water(w.0, w.1) } else { grid.pots.contains(&w) };
     dist.reachable()
         .flat_map(|(stand, d)| grid.neighbours(*stand).map(move |w| (*d, w)))
-        .filter(|(_, w)| grid.water(w.0, w.1) && !taken.iter().any(|t| distance(*t, *w) <= 1))
+        .filter(|(_, w)| takes_pot(*w) && !taken.iter().any(|t| distance(*t, *w) <= 1))
         .min_by_key(|(d, w)| (*d, w.0, w.1))
         .map(|(_, w)| w)
 }

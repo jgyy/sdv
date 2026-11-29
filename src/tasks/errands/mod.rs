@@ -6,4 +6,5 @@ pub mod craft;
 pub mod donate;
 pub mod shop;
 pub mod social;
+pub mod tapper;
 pub mod upkeep;

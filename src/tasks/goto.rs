@@ -78,11 +78,15 @@ pub struct GoTo {
     standing: Option<(Pos, f64)>,
     /// the door being tried: (location and tile, when last, how many times)
     knock: Option<((String, Pos), f64, i64)>,
+    /// leaving a location to come back in by another entrance: the location left for
+    around: Option<(String, String)>,
+    /// times that was done
+    rounds: i64,
 }
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None }
+        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0 }
     }
 
     pub fn tile(location: &str, at: Pos) -> GoTo {
@@ -212,6 +216,13 @@ impl Task for GoTo {
         self.goal_tile = tile.map(|t| (location.clone(), t));
         let here = ctx.world.player.location.clone();
         let pos = ctx.world.player.pos();
+        // on the way out to come in by another entrance
+        if let Some((inside, outside)) = self.around.clone() {
+            if here == inside {
+                return self.leave_towards(ctx, &here, pos, &outside);
+            }
+            self.around = None;
+        }
         // the tiles the day has taught the bot to keep out of (a private room's door) are kept out of by every walk here
         if self.avoid_at != here {
             self.avoid = Avoid::none();
@@ -246,7 +257,7 @@ impl Task for GoTo {
                 Some((path, _, _)) if path.is_empty() => Step::Done,
                 Some((path, _, _)) => self.walk(path, ctx),
                 None => {
-                    if let Some(step) = self.clear_a_way(&grid, ctx, tile, true) {
+                    if let Some(step) = self.clear_a_way(&grid, ctx, tile, true).or_else(|| self.go_round(&grid, ctx, pos, tile)) {
                         return step;
                     }
                     self.stuck += 1;
@@ -265,7 +276,7 @@ impl Task for GoTo {
             match nav::path_to(&grid, pos, tile, &self.avoid) {
                 Some(path) => self.walk(path, ctx),
                 None => {
-                    if let Some(step) = self.clear_a_way(&grid, ctx, tile, false) {
+                    if let Some(step) = self.clear_a_way(&grid, ctx, tile, false).or_else(|| self.go_round(&grid, ctx, pos, tile)) {
                         return step;
                     }
                     self.stuck += 1;
@@ -282,6 +293,29 @@ impl Task for GoTo {
 }
 
 impl GoTo {
+    /// The tile is in a part of this location cut off from here, but another entrance leads into that part (Robin's
+    /// counter from the side door of her house): go out, and the route back takes the other way in.
+    fn go_round(&mut self, grid: &Grid, ctx: &mut Ctx, pos: Pos, tile: Pos) -> Option<Step> {
+        if self.rounds >= 1 {
+            return None;
+        }
+        let here = ctx.world.player.location.clone();
+        let graph = ctx.graph().ok()?;
+        let outside = graph
+            .links
+            .values()
+            .flatten()
+            .filter(|l| l.to == here && l.from != here)
+            .find(|l| nav::Distances::new(grid, l.arrival(), &Avoid::none()).next_to(tile).is_some())?
+            .from
+            .clone();
+        crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "{tile:?} is cut off from {here} {pos:?}: out to {outside} and in by another way");
+        self.rounds += 1;
+        self.stuck = 0;
+        self.around = Some((here.clone(), outside.clone()));
+        Some(self.leave_towards(ctx, &here, pos, &outside))
+    }
+
     /// To a Mines floor the elevator knows: to the entrance, to the elevator, down.
     fn take_lift(&mut self, ctx: &mut Ctx, here: &str, pos: Pos, floor: i64) -> Step {
         if here != "Mine" {

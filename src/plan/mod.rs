@@ -82,7 +82,7 @@ pub const FURNACE_STONE: i64 = 25;
 /// What the day's first round of visits is worth at least.
 pub const SOCIAL_DAILY: f64 = 1.0;
 /// What the bot remembers placing that wants tending.
-pub const MACHINE_KEYS: [&str; 1] = ["furnace"];
+pub const MACHINE_KEYS: [&str; 5] = ["furnace", crate::tasks::tapper::KEY, milestones::JARS[0], milestones::JARS[1], milestones::JARS[2]];
 
 /// The morning: mail, TV, chores, machines, seeds, errands.
 pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn Task>> {
@@ -260,6 +260,15 @@ pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
     out.extend(tend_machines(i, mem, &keep));
     // a first one of each thing the chest holds goes out with the day's goods, for the shipping collection
     let mut samples = i.storage.map(|s| keep.samples(i.world, s)).unwrap_or_default();
+    // and what the chest holds beyond any use goes with them
+    if let Some(s) = i.storage {
+        for (id, n) in keep.surplus(i.data, i.progress, i.world.clock.season, s) {
+            match samples.iter_mut().find(|(o, _)| *o == id) {
+                Some((_, m)) => *m = n,
+                None => samples.push((id, n)),
+            }
+        }
+    }
     samples.truncate(i.world.free_slots().max(0) as usize);
     if !samples.is_empty() {
         out.push(Box::new(Fetch::new(samples)));

@@ -30,11 +30,13 @@ pub fn plot_target(world: &World, knobs: &Knobs, sprinklers: bool) -> usize {
     by_money.min(by_skill * 2.0).min(cap).max(MIN_PLOT as f64) as usize
 }
 
-/// Grow the remembered plot to `target` tiles (a new rectangle next to it); returns the plot.
+/// Grow the remembered plot to `target` tiles (a new rectangle next to it), or shrink it to that; returns the plot.
 pub fn ensure_plot(mem: &mut Memory, farm: &Grid, target: usize) -> Vec<Pos> {
     let mut tiles = plot::from_json(mem.recall("plot"));
     // tiles the farm has since covered (a building, a tree that grew) leave the plot
     tiles.retain(|&(x, y)| farm.diggable(x, y) && !matches!(farm.at(x, y), crate::world::Tile::Object | crate::world::Tile::Tree | crate::world::Tile::Clump | crate::world::Tile::Wall));
+    // the hand-watering takes the morning: tiles over the target are given up (crops on them are still watered)
+    tiles.truncate(target);
     if tiles.len() < target {
         let anchor = farm.spot("bin").or_else(|| farm.doors.iter().find(|d| d.to == "FarmHouse").map(|d| (d.x, d.y))).unwrap_or((farm.w / 2, farm.h / 2));
         let anchor = (anchor.0, anchor.1 + 4);
@@ -103,10 +105,9 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
     // (last season's seeds in the backpack take no room in the plot)
     let in_season = |seed: &str| data.crops.by_seed(seed).is_none_or(|c| c.grows_in(world.clock.season));
     let carried: i64 = world.items().filter(|i| i.is_seed() && in_season(i.bare_id())).map(|i| i.stack).sum();
-    let mut free = free as i64 - carried;
-    if free <= 0 {
-        return Vec::new();
-    }
+    // (carried seeds fill tiles, but a crop the collection still wants is bought even so: it goes in first)
+    let mut free = free as i64;
+    let mut room = free - carried;
     // (not out of what a bigger backpack is about to cost)
     let spare = world.player.money - crate::plan::milestones::backpack_due(world).unwrap_or(0);
     let budget = (spare as f64 * knobs.get("seed_budget")) as i64;
@@ -120,19 +121,21 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
     let mut out = Vec::new();
     let mut left = budget;
     // a few of each crop something still needs
-    for (crop, _) in options.iter().filter(|(c, _)| needed(&c.harvest) && !c.trellis) {
+    let holds = |seed: &str| world.items().any(|i| i.bare_id() == seed);
+    for (crop, _) in options.iter().filter(|(c, _)| needed(&c.harvest) && !c.trellis && !holds(&c.seed)) {
         let price = crop.shops.get(shop).copied().unwrap_or(0).max(1);
         let n = SAMPLE.min(free).min(left / price);
         if n > 0 {
             out.push(Want::id(&format!("(O){}", crop.seed), n, n * price));
             free -= n;
+            room -= n;
             left -= n * price;
         }
     }
     // the most profitable crop (not on a trellis: the plot is walked through) for the rest
     if let Some((best, _)) = options.iter().find(|(c, p)| !c.trellis && *p > 0.0) {
         let price = best.shops.get(shop).copied().unwrap_or(0).max(1);
-        let n = free.min(left / price);
+        let n = free.min(room).min(left / price);
         if n > 0 {
             match out.iter_mut().find(|w| w.id.as_deref() == Some(&format!("(O){}", best.seed))) {
                 Some(w) => {

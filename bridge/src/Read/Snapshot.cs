@@ -368,7 +368,7 @@ namespace SdvBotBridge
                         });
                         break;
                     case Tree t when !t.stump.Value:
-                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = "tree", ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0 });
+                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = "tree", ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0, ["species"] = t.treeType.Value });
                         break;
                     case FruitTree ft:
                         trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = "fruit", ["stage"] = ft.growthStage.Value, ["tapped"] = false, ["fruit"] = ft.fruit.Count });
