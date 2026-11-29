@@ -48,6 +48,11 @@ pub fn answer(menu: &Menu) -> Option<String> {
 pub fn handle(world: &World) -> Step {
     if let Some(event) = &world.event {
         if world.menu.is_none() {
+            // a skipped cutscene fades out for a second or so before it goes: skipping it again (or clicking) every
+            // look would start the fade over and hold it on screen for good
+            if event.ending {
+                return Step::Wait(0.5);
+            }
             return if event.skippable { Step::act("skip_event", json!({})) } else { Step::act("menu_click", json!({})) };
         }
     }
@@ -108,5 +113,16 @@ mod tests {
         assert_eq!(handle(&menu(json!({"type": "GameMenu"}))), Step::act("menu_close", json!({})));
         let skippable = World::parse(&json!({"ready": true, "event": {"id": "1", "skippable": true}}));
         assert_eq!(handle(&skippable), Step::act("skip_event", json!({})));
+        let unskippable = World::parse(&json!({"ready": true, "event": {"id": "1", "skippable": false}}));
+        assert_eq!(handle(&unskippable), Step::act("menu_click", json!({})));
+    }
+
+    #[test]
+    fn a_cutscene_fading_out_is_left_alone() {
+        // skipped (or finished) and fading to black: skipping again would start the fade over, for good
+        for skippable in [true, false] {
+            let ending = World::parse(&json!({"ready": true, "event": {"id": "739330", "skippable": skippable, "ending": true}}));
+            assert!(matches!(handle(&ending), Step::Wait(_)), "skippable: {skippable}");
+        }
     }
 }

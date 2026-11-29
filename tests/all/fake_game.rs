@@ -47,6 +47,20 @@ impl Place {
     }
 }
 
+/// A cutscene. Skipped, it fades out for a few frames before it goes, as the game's do; a second skip clears the
+/// fade and starts it over, as the game's own `Event.skipEvent` does (the bridge now ignores a second skip, but the
+/// bot must not lean on that).
+#[derive(Clone, Debug)]
+pub struct Cutscene {
+    pub id: String,
+    pub skippable: bool,
+    /// frames left of the fade-out, once skipped
+    pub fade: Option<i64>,
+}
+
+/// Frames a skipped cutscene takes to fade out.
+pub const CUTSCENE_FADE_FRAMES: i64 = 6;
+
 #[derive(Clone, Debug)]
 pub struct Crop {
     pub days: i64,
@@ -80,6 +94,8 @@ pub struct FakeGame {
     pub refused: Vec<String>,
     /// the player is frozen mid-swing (another mod fought over it) until the bridge's `unstick`
     pub stuck: bool,
+    /// a cutscene is playing: the clock stands still and the player cannot act
+    pub event: Option<Cutscene>,
 }
 
 pub const PARSNIP_SEEDS: &str = "(O)472";
@@ -171,6 +187,28 @@ impl FakeGame {
             actions: Vec::new(),
             refused: Vec::new(),
             stuck: false,
+            event: None,
+        }
+    }
+
+    /// Start a cutscene where the player is.
+    pub fn cutscene(&mut self, id: &str, skippable: bool) {
+        self.event = Some(Cutscene { id: id.to_string(), skippable, fade: None });
+    }
+
+    /// One frame of the game: a skipped cutscene fades out a little further, and goes once the screen is black.
+    fn frame(&mut self) {
+        if self.frozen {
+            return;
+        }
+        self.tick += 1;
+        if let Some(event) = self.event.as_mut() {
+            if let Some(fade) = event.fade {
+                event.fade = Some(fade - 1);
+                if fade <= 1 {
+                    self.event = None;
+                }
+            }
         }
     }
 
@@ -319,6 +357,7 @@ impl FakeGame {
                        "money": self.money, "can_move": !self.stuck, "using_tool": self.stuck, "walking": false, "backpack": 12, "skills": {}, "flags": []},
             "inventory": inventory,
             "menu": self.menu,
+            "event": self.event.as_ref().map(|e| json!({"id": e.id, "skippable": e.skippable, "festival": false, "ending": e.fade.is_some()})),
             "fishing": {"phase": ""},
             "here": {"name": self.loc, "outdoors": self.loc != "FarmHouse" && self.loc != "SeedShop", "farm": self.loc == "Farm",
                      "objects": objects, "dirt": dirt, "bin": if self.loc == "Farm" { json!([14, 5]) } else { Value::Null }}
@@ -396,6 +435,15 @@ impl FakeGame {
             }
             "unstick" => self.refuse("the player is not stuck"),
             _ if self.stuck => self.refuse("the player is using a tool"),
+            "skip_event" => match self.event.as_ref().map(|e| e.skippable) {
+                None => self.refuse("no cutscene"),
+                Some(false) => self.refuse("this cutscene cannot be skipped"),
+                Some(true) => {
+                    self.event.as_mut().unwrap().fade = Some(CUTSCENE_FADE_FRAMES);
+                    json!({"status": "ok"})
+                }
+            },
+            _ if self.event.is_some() && a.name != "menu_click" => self.refuse("a cutscene is playing"),
             "walk" => {
                 let path: Vec<Pos> = p["path"].list().iter().map(|t| (t[0].int(), t[1].int())).collect();
                 self.walk_to(path)
@@ -510,7 +558,7 @@ impl FakeGame {
                 self.add_item(object(PARSNIP_SEEDS, "Parsnip Seeds", n, -74, 10, -300));
                 json!({"status": "ok", "bought": n})
             }
-            "menu_close" | "menu_ok" | "menu_click" | "answer" | "grab_all" | "skip_event" => {
+            "menu_close" | "menu_ok" | "menu_click" | "answer" | "grab_all" => {
                 self.menu = None;
                 json!({"status": "ok"})
             }
@@ -530,16 +578,14 @@ impl FakeGame {
 
 impl Game for FakeGame {
     fn get(&mut self, path: &str) -> Result<Value, GameUnavailable> {
-        if !self.frozen {
-            self.tick += 1;
-        }
+        self.frame();
         let (route, query) = path.split_once('?').unwrap_or((path, ""));
         let arg = query.split_once('=').map(|(_, v)| v.replace("%20", " ")).unwrap_or_default();
         Ok(match route {
             "/" => json!({"ok": true, "tick": self.tick}),
             "/state" => {
-                // the game's clock runs whether or not the player does anything
-                if self.ready {
+                // the game's clock runs whether or not the player does anything (but not in a cutscene)
+                if self.ready && self.event.is_none() {
                     self.pass_minutes(1);
                 }
                 self.snapshot()
@@ -557,9 +603,7 @@ impl Game for FakeGame {
     }
 
     fn act(&mut self, action: &Action) -> Result<Value, GameUnavailable> {
-        if !self.frozen {
-            self.tick += 1;
-        }
+        self.frame();
         self.actions.push(action.to_string());
         let mut answer = self.act_inner(action);
         answer["tick"] = json!(self.tick);

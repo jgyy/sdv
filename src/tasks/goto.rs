@@ -188,17 +188,21 @@ impl GoTo {
             Ok(g) => g,
             Err(e) => return Step::Fail(e.0),
         };
-        let Some(route) = graph.route(here, pos, goal, ctx.world.clock.time) else {
+        // this location's tiles first: leave only by an exit that can be walked to from here (a location can be split
+        // into areas with no way between them), and the same in every location already seen
+        let grid = match ctx.grid(here) {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let areas = ctx.maps.known_areas();
+        let reaches = |location: &str, from: Pos, exit: Pos| areas.get(location).is_none_or(|a| a.connects(from, exit));
+        let Some(route) = graph.route_within(here, pos, goal, ctx.world.clock.time, &reaches) else {
             return Step::Fail(format!("no route from {here} to {goal}"));
         };
         let Some(link) = route.first() else { return Step::Done };
         if calendar::festival_at(&ctx.world.clock, &link.to) && link.to != goal {
             return Step::Fail(format!("{} is taken over by a festival", link.to));
         }
-        let grid = match ctx.grid(here) {
-            Ok(g) => g,
-            Err(e) => return Step::Fail(e.0),
-        };
         let exit = link.exit();
         if link.door {
             if distance(pos, exit) == 1 {

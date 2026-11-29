@@ -83,6 +83,12 @@ impl WorldGraph {
     /// The cheapest chain of exits from `start` (at tile `pos`) to `goal`, using only doors open at `time`.
     /// Empty when already there; `None` when there is no way.
     pub fn route(&self, start: &str, pos: Pos, goal: &str, time: i64) -> Option<Vec<Link>> {
+        self.route_within(start, pos, goal, time, &|_, _, _| true)
+    }
+
+    /// [`route`](Self::route), leaving each location only by exits `reaches(location, from, exit)` says can be walked
+    /// to from where the player is in it (a location may be split into areas with no way between them).
+    pub fn route_within(&self, start: &str, pos: Pos, goal: &str, time: i64, reaches: &dyn Fn(&str, Pos, Pos) -> bool) -> Option<Vec<Link>> {
         if start == goal {
             return Some(Vec::new());
         }
@@ -111,6 +117,9 @@ impl WorldGraph {
                     continue;
                 }
                 if link.to != goal && SPECIAL.contains(&link.to.as_str()) {
+                    continue;
+                }
+                if !reaches(&here, at, link.exit()) {
                     continue;
                 }
                 let next_cost = cost + distance(at, link.exit()) + 2;
@@ -164,6 +173,22 @@ mod tests {
         assert_eq!(hops, vec!["Farm", "BusStop", "Town", "SeedShop"]);
         assert!(r[3].door);
         assert_eq!(g.route("Farm", (1, 1), "Farm", 1000), Some(vec![]));
+    }
+
+    #[test]
+    fn exits_out_of_reach_are_left_out() {
+        // the Backwoods: arriving from the Mountain, the Bus Stop exit is nearest but in a walled-off strip
+        let g = WorldGraph::parse(&json!({"locations": {
+            "Mountain": [{"x": -1, "y": 13, "to": "Backwoods", "tx": 49, "ty": 14}],
+            "Backwoods": [{"x": 50, "y": 28, "to": "BusStop", "tx": 14, "ty": 8},
+                          {"x": 14, "y": 40, "to": "Farm", "tx": 40, "ty": 0}],
+            "BusStop": [{"x": 0, "y": 23, "to": "Farm", "tx": 78, "ty": 17}],
+        }}));
+        let hops = |r: Option<Vec<Link>>| r.unwrap().iter().map(|l| l.to.clone()).collect::<Vec<_>>();
+        assert_eq!(hops(g.route("Backwoods", (48, 14), "Farm", 1000)), vec!["BusStop", "Farm"], "straight-line distance alone");
+        let woods_only = |loc: &str, _: Pos, exit: Pos| loc != "Backwoods" || exit != (50, 28);
+        assert_eq!(hops(g.route_within("Backwoods", (48, 14), "Farm", 1000, &woods_only)), vec!["Farm"]);
+        assert_eq!(hops(g.route_within("Mountain", (2, 13), "Farm", 1000, &woods_only)), vec!["Backwoods", "Farm"], "and further along the route");
     }
 
     #[test]

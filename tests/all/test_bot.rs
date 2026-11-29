@@ -78,6 +78,21 @@ fn a_frozen_player_is_freed_and_the_day_goes_on() {
 }
 
 #[test]
+fn a_skipped_cutscene_is_left_to_fade_out() {
+    // Willy's fishing-rod cutscene on the second morning: the bot skipped it again every look while it faded out,
+    // which started the fade over each time and held the game in the cutscene for good
+    let game = Rc::new(RefCell::new(FakeGame::new()));
+    let mut b = bot(&game, None);
+    b.run(Some(0)).unwrap();
+    game.borrow_mut().cutscene("739330", true);
+    b.run(Some(1)).unwrap();
+    let g = game.borrow();
+    assert!(g.event.is_none(), "the cutscene ended");
+    assert_eq!(g.actions.iter().filter(|a| a.starts_with("skip_event")).count(), 1, "skipped once, then left to fade out");
+    assert!(g.slept >= 1, "and the day was played to bed");
+}
+
+#[test]
 fn the_seeds_carried_are_planted_first() {
     let game = Rc::new(RefCell::new(FakeGame::new()));
     let mut b = bot(&game, None);

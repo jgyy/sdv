@@ -173,7 +173,8 @@ namespace SdvBotBridge
             var ev = Game1.CurrentEvent;
             if (!Game1.eventUp || ev == null)
                 return JValue.CreateNull();
-            return new JObject { ["id"] = ev.id, ["skippable"] = ev.skippable, ["festival"] = ev.isFestival };
+            // ending: skipped or finished, and fading out; it goes away by itself once the screen is black
+            return new JObject { ["id"] = ev.id, ["skippable"] = ev.skippable, ["festival"] = ev.isFestival, ["ending"] = ev.skipped || Game1.eventOver };
         }
 
         /// <summary>A placed object's kind, as the bot sorts them.</summary>

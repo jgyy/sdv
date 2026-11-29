@@ -25,7 +25,7 @@ use crate::client::{Action, Game, GameUnavailable};
 use crate::data::perfection::Progress;
 use crate::data::GameData;
 use crate::learn::Knobs;
-use crate::nav::WorldGraph;
+use crate::nav::{Areas, WorldGraph};
 use crate::world::{Grid, Pos, World};
 
 pub use goto::{GoTo, Target};
@@ -78,6 +78,8 @@ pub trait Task {
 pub struct Maps {
     grids: HashMap<String, Rc<Grid>>,
     stale: HashSet<String>,
+    /// each grid's connected areas, worked out when first needed
+    areas: HashMap<String, Rc<Areas>>,
     graph: Option<Rc<WorldGraph>>,
     /// where each villager is: (when it was asked, the answer)
     npcs: Option<(f64, Rc<Value>)>,
@@ -91,8 +93,19 @@ impl Maps {
                 return Err(GameUnavailable(format!("no map of {name}: {}", v["error"].text())));
             }
             self.grids.insert(name.to_string(), Rc::new(Grid::parse(&v)));
+            self.areas.remove(name);
         }
         Ok(self.grids[name].clone())
+    }
+
+    /// The connected areas of every location whose grid has been read (the rest are not known yet).
+    pub fn known_areas(&mut self) -> HashMap<String, Rc<Areas>> {
+        for (name, grid) in &self.grids {
+            if !self.areas.contains_key(name) {
+                self.areas.insert(name.clone(), Rc::new(Areas::new(grid)));
+            }
+        }
+        self.areas.clone()
     }
 
     /// The location changed (a tool was used, something was placed): read its tiles again when next asked.

@@ -1,6 +1,8 @@
 //! Finding the way: A* inside one location's grid ([`path_to`], [`path_next_to`]), breadth-first distances for picking
-//! the nearest of many targets ([`Distances`]), and routes between locations through warps and doors ([`route`]).
+//! the nearest of many targets ([`Distances`]), routes between locations through warps and doors ([`route`]), and which
+//! parts of a location reach which ([`areas`]).
 
+pub mod areas;
 pub mod route;
 
 use std::cmp::Reverse;
@@ -9,6 +11,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use crate::world::map::{distance, facing, Grid};
 use crate::world::Pos;
 
+pub use areas::Areas;
 pub use route::{Link, WorldGraph};
 
 /// Tiles to keep off besides the grid's own blocked ones (villagers standing in the way, a tile the bot failed to cross).

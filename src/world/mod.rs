@@ -258,6 +258,8 @@ pub struct Menu {
 pub struct EventInfo {
     pub id: String,
     pub skippable: bool,
+    /// skipped or finished, and fading out: it goes away by itself (skipping again would start the fade over)
+    pub ending: bool,
 }
 
 /// The fishing rod and the fishing minigame.
@@ -510,7 +512,10 @@ impl World {
             },
             inventory: v["inventory"].list().iter().map(Item::parse).collect(),
             menu,
-            event: (!v["event"].is_null()).then(|| EventInfo { id: v["event"]["id"].text(), skippable: v["event"]["skippable"].flag() }),
+            event: (!v["event"].is_null()).then(|| {
+                let e = &v["event"];
+                EventInfo { id: e["id"].text(), skippable: e["skippable"].flag(), ending: e["ending"].flag() }
+            }),
             fishing: Fishing {
                 phase: f["phase"].text(),
                 power: f["power"].float(),

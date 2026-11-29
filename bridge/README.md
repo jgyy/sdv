@@ -60,9 +60,9 @@ bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it doe
 | `cast`, `hook`, `fish_hold`, `fish_ok`, `fish_stop` | `slot, dir, power` / - / `hold` / - / - | the use-tool button, held through one Harmony postfix on `Game1.isOneOfTheseKeysDown` |
 | `answer`, `menu_click`, `menu_close`, `menu_ok`, `level_up`, `grab_all` | `key` / - / - / - / `profession` / - | the menus' own clicks |
 | `buy` | `id` or `name`, `count` | `ShopMenu.tryToPurchaseItem` |
-| `skip_event` | | `Event.skipEvent` (skippable cutscenes only) |
+| `skip_event` | | `Event.skipEvent` (skippable cutscenes only), once: a cutscene already ending (state `event.ending`) is left to fade out, since skipping again starts the fade over |
 | `unstick` | | a player frozen with no menu, cutscene, fade or fishing to explain it: `Farmer.completelyStopAnimatingOrDoingAction`, `forceCanMove` |
-| `sleep` | | the bed's "Sleep_Yes" answer |
+| `sleep` | | into bed (`FarmHouse.GetPlayerBedSpot`, as each morning), then the bed's "Sleep_Yes" answer: `Game1.NewDay` ends the day only for a player in bed; ignored once the night has begun |
 | `elevator`, `leave_mine` | `level` / - | `Game1.enterMine` (floors the elevator has reached; floor 1 from the entrance is its ladder), "ExitMine_Leave" |
 | `museum_donate`, `museum_rewards` | | the museum's donation spots, its reward chest |
 | `bundle_deposit` | | an open bundle note: `Bundle.tryToDepositThisItem`, the Vault's purchase button |

@@ -356,17 +356,34 @@ namespace SdvBotBridge
             var ev = Game1.CurrentEvent;
             if (ev == null || !Game1.eventUp)
                 return Util.Error("no cutscene");
+            // A skipped cutscene (or one that reached its end) only starts fading to black; it is torn down once the
+            // fade completes, over a second later. Skipping again clears the fade and starts it over, so asking every
+            // frame would hold the cutscene open for good. The game's own skip button guards with `skipped` too.
+            if (ev.skipped || Game1.eventOver)
+                return Util.Ok("the cutscene is already ending");
             if (!ev.skippable)
                 return Util.Error("this cutscene cannot be skipped");
+            ev.skipped = true;
             ev.skipEvent();
             return Util.Ok();
         }
 
         private static JObject Sleep()
         {
-            if (!(Game1.currentLocation is FarmHouse))
+            if (!(Game1.currentLocation is FarmHouse house))
                 return Util.Error("not at home");
-            Game1.currentLocation.answerDialogueAction("Sleep_Yes", Array.Empty<string>());
+            // the night has begun (fading out, then the day's end): answering again would start the fade over
+            if (Game1.newDay && P.isInBed.Value)
+                return Util.Ok("already asleep");
+            // Game1.NewDay moves on to the next day only for a player in bed (or passed out); for anyone else it stops
+            // the clock and freezes the player for good. So into bed first, the way the game puts the player there
+            // each morning. isInBed is set at once: the game works it out from the tile only on the next update.
+            P.Halt();
+            P.controller = null;
+            P.Position = Utility.PointToVector2(house.GetPlayerBedSpot()) * 64f;
+            BedFurniture.ShiftPositionForBed(P);
+            P.isInBed.Value = true;
+            house.answerDialogueAction("Sleep_Yes", Array.Empty<string>());
             return Util.Ok("going to sleep");
         }
 
