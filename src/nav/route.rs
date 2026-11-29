@@ -1,0 +1,176 @@
+//! Routes between locations. `/graph` gives every location's exits (warps walked onto, doors used); a route is the
+//! cheapest chain of exits, costed by the steps between where the player arrives and the next exit.
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+
+use serde_json::Value;
+
+use crate::base::JsonExt;
+use crate::world::map::distance;
+use crate::world::Pos;
+
+/// One way out of a location.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub from: String,
+    /// the exit tile in `from`
+    pub x: i64,
+    pub y: i64,
+    pub to: String,
+    /// where the player arrives in `to`
+    pub tx: i64,
+    pub ty: i64,
+    /// a door is used with the action button; a warp is walked onto
+    pub door: bool,
+    pub open: i64,
+    pub close: i64,
+}
+
+impl Link {
+    pub fn exit(&self) -> Pos {
+        (self.x, self.y)
+    }
+
+    pub fn arrival(&self) -> Pos {
+        (self.tx, self.ty)
+    }
+
+    pub fn open_at(&self, time: i64) -> bool {
+        time >= self.open && time < self.close
+    }
+}
+
+/// Every location's exits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorldGraph {
+    pub links: HashMap<String, Vec<Link>>,
+}
+
+/// Locations the bot never routes through on its own (they need a ticket, a boat or a key it plans for separately).
+pub const SPECIAL: [&str; 6] = ["Desert", "IslandSouth", "Club", "SkullCave", "WitchSwamp", "Sewer"];
+
+impl WorldGraph {
+    pub fn parse(v: &Value) -> WorldGraph {
+        let mut links: HashMap<String, Vec<Link>> = HashMap::new();
+        for (from, exits) in v["locations"].entries() {
+            let list = links.entry(from.clone()).or_default();
+            for e in exits.list() {
+                list.push(Link {
+                    from: from.clone(),
+                    x: e["x"].int(),
+                    y: e["y"].int(),
+                    to: e["to"].text(),
+                    tx: e["tx"].int(),
+                    ty: e["ty"].int(),
+                    door: e["door"].flag(),
+                    open: e["open"].int_or(0),
+                    close: e["close"].int_or(2600),
+                });
+            }
+        }
+        WorldGraph { links }
+    }
+
+    pub fn add(&mut self, link: Link) {
+        self.links.entry(link.from.clone()).or_default().push(link);
+    }
+
+    pub fn knows(&self, location: &str) -> bool {
+        self.links.contains_key(location) || self.links.values().flatten().any(|l| l.to == location)
+    }
+
+    /// The cheapest chain of exits from `start` (at tile `pos`) to `goal`, using only doors open at `time`.
+    /// Empty when already there; `None` when there is no way.
+    pub fn route(&self, start: &str, pos: Pos, goal: &str, time: i64) -> Option<Vec<Link>> {
+        if start == goal {
+            return Some(Vec::new());
+        }
+        // Dijkstra over (location, arrival tile); each state remembers the link that led to it
+        let mut best: HashMap<(String, Pos), i64> = HashMap::new();
+        let mut back: HashMap<(String, Pos), (String, Pos, Link)> = HashMap::new();
+        let mut heap = BinaryHeap::new();
+        best.insert((start.to_string(), pos), 0);
+        heap.push(Reverse((0i64, start.to_string(), pos)));
+        while let Some(Reverse((cost, here, at))) = heap.pop() {
+            if here == goal {
+                let mut out = Vec::new();
+                let mut key = (here, at);
+                while let Some((prev, prev_at, link)) = back.get(&key) {
+                    out.push(link.clone());
+                    key = (prev.clone(), *prev_at);
+                }
+                out.reverse();
+                return Some(out);
+            }
+            if cost > *best.get(&(here.clone(), at)).unwrap_or(&i64::MAX) {
+                continue;
+            }
+            for link in self.links.get(&here).into_iter().flatten() {
+                if link.door && !link.open_at(time) {
+                    continue;
+                }
+                if link.to != goal && SPECIAL.contains(&link.to.as_str()) {
+                    continue;
+                }
+                let next_cost = cost + distance(at, link.exit()) + 2;
+                let key = (link.to.clone(), link.arrival());
+                if next_cost < *best.get(&key).unwrap_or(&i64::MAX) {
+                    best.insert(key.clone(), next_cost);
+                    back.insert(key.clone(), (here.clone(), at, link.clone()));
+                    heap.push(Reverse((next_cost, link.to.clone(), link.arrival())));
+                }
+            }
+        }
+        None
+    }
+
+    /// Steps a route takes, roughly (between exits, by straight-line distance).
+    pub fn route_cost(&self, start: &str, pos: Pos, goal: &str, goal_pos: Pos, time: i64) -> Option<i64> {
+        let route = self.route(start, pos, goal, time)?;
+        let mut at = pos;
+        let mut cost = 0;
+        for link in &route {
+            cost += distance(at, link.exit()) + 2;
+            at = link.arrival();
+        }
+        Some(cost + distance(at, goal_pos))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn graph() -> WorldGraph {
+        WorldGraph::parse(&json!({"locations": {
+            "FarmHouse": [{"x": 3, "y": 12, "to": "Farm", "tx": 64, "ty": 15}],
+            "Farm": [{"x": 64, "y": 14, "to": "FarmHouse", "tx": 3, "ty": 11, "door": true},
+                     {"x": 79, "y": 17, "to": "BusStop", "tx": 0, "ty": 23}],
+            "BusStop": [{"x": 0, "y": 23, "to": "Farm", "tx": 78, "ty": 17},
+                        {"x": 34, "y": 23, "to": "Town", "tx": 1, "ty": 54}],
+            "Town": [{"x": 0, "y": 54, "to": "BusStop", "tx": 33, "ty": 23},
+                     {"x": 44, "y": 56, "to": "SeedShop", "tx": 6, "ty": 29, "door": true, "open": 900, "close": 2100}],
+            "SeedShop": [{"x": 6, "y": 30, "to": "Town", "tx": 44, "ty": 57}]
+        }}))
+    }
+
+    #[test]
+    fn routes_through_the_town() {
+        let g = graph();
+        let r = g.route("FarmHouse", (9, 9), "SeedShop", 1000).unwrap();
+        let hops: Vec<&str> = r.iter().map(|l| l.to.as_str()).collect();
+        assert_eq!(hops, vec!["Farm", "BusStop", "Town", "SeedShop"]);
+        assert!(r[3].door);
+        assert_eq!(g.route("Farm", (1, 1), "Farm", 1000), Some(vec![]));
+    }
+
+    #[test]
+    fn closed_doors_stop_a_route() {
+        let g = graph();
+        assert!(g.route("Farm", (64, 15), "SeedShop", 2200).is_none());
+        assert!(g.route("Farm", (64, 15), "Nowhere", 1000).is_none());
+        assert!(g.route_cost("FarmHouse", (9, 9), "Town", (10, 54), 1000).unwrap() > 20);
+    }
+}

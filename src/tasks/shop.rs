@@ -1,0 +1,290 @@
+//! Buying from a shop: walk to its counter, use it (answering the shopkeeper's question when there is one), buy what is
+//! wanted and affordable from the stock the shop shows, and close the shop.
+
+use serde_json::json;
+
+use crate::base::JsonExt;
+use crate::data::calendar::{self, Shop};
+use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
+use crate::world::map::distance;
+use crate::world::{Menu, Pos};
+
+/// One thing to buy: by id or by name, how many, and the most to spend on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Want {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub count: i64,
+    pub budget: i64,
+}
+
+impl Want {
+    pub fn id(id: &str, count: i64, budget: i64) -> Want {
+        Want { id: Some(id.to_string()), name: None, count, budget }
+    }
+
+    pub fn named(name: &str, count: i64, budget: i64) -> Want {
+        Want { id: None, name: Some(name.to_string()), count, budget }
+    }
+
+    /// Every recipe in stock the player does not know yet, within `budget`.
+    pub fn recipes(budget: i64) -> Want {
+        Want { id: None, name: Some(RECIPES.to_string()), count: 99, budget }
+    }
+
+    fn matches(&self, entry: &serde_json::Value) -> bool {
+        match (&self.id, &self.name) {
+            (Some(id), _) => crate::world::item::same(entry["id"].s(), id),
+            (None, Some(name)) => entry["name"].s().eq_ignore_ascii_case(name) || entry["display"].s().eq_ignore_ascii_case(name),
+            _ => false,
+        }
+    }
+}
+
+/// The name a [`Want`] uses for "every unknown recipe".
+pub const RECIPES: &str = "*recipes*";
+
+/// How many of a stock entry to buy: no more than wanted, in stock, within the budget and the money.
+pub fn affordable(want: &Want, entry: &serde_json::Value, money: i64) -> i64 {
+    let price = entry["price"].int().max(1);
+    let stock = entry["stock"].int_or(i64::MAX);
+    want.count.min(stock).min(want.budget / price).min(money / price).max(0)
+}
+
+pub struct Shopping {
+    pub shop: &'static Shop,
+    pub wants: Vec<Want>,
+    goto: Option<GoTo>,
+    tries: i64,
+    finished: bool,
+    pub bought: Vec<(String, i64)>,
+}
+
+impl Shopping {
+    pub fn new(shop_id: &str, wants: Vec<Want>) -> Option<Shopping> {
+        Some(Shopping { shop: calendar::shop(shop_id)?, wants, goto: None, tries: 0, finished: false, bought: Vec::new() })
+    }
+
+    fn counter(&self, ctx: &mut Ctx) -> Option<Pos> {
+        let grid = ctx.grid(self.shop.location).ok()?;
+        let pos = ctx.world.player.pos();
+        grid.actions
+            .iter()
+            .filter(|(_, _, a)| self.shop.counter.iter().any(|c| a.contains(c)))
+            .map(|(x, y, _)| (*x, *y))
+            .min_by_key(|p| distance(pos, *p))
+    }
+
+    fn shop_menu(&mut self, menu: &Menu, money: i64) -> Step {
+        // unknown recipes first, one at a time (each buy changes the stock)
+        if let Some(i) = self.wants.iter().position(|w| w.name.as_deref() == Some(RECIPES)) {
+            let budget = self.wants[i].budget;
+            let spent: i64 = self.bought.iter().filter_map(|(id, _)| menu.raw["stock"].list().iter().find(|e| e["id"].s() == id).map(|e| e["price"].int())).sum();
+            let next = menu.raw["stock"].list().iter().filter(|e| e["recipe"].flag() && !e["known"].flag() && !self.bought.iter().any(|(id, _)| id == e["id"].s())).find(|e| e["price"].int() <= money.min(budget - spent));
+            match next {
+                Some(e) => {
+                    self.bought.push((e["id"].text(), 1));
+                    return Step::act("buy", json!({"id": e["id"], "count": 1}));
+                }
+                None => {
+                    self.wants.remove(i);
+                }
+            }
+        }
+        while let Some(want) = self.wants.first().cloned() {
+            let entry = menu.raw["stock"].list().iter().find(|e| want.matches(e)).cloned();
+            self.wants.remove(0);
+            let Some(entry) = entry else { continue };
+            let n = affordable(&want, &entry, money);
+            if n > 0 {
+                self.bought.push((entry["id"].text(), n));
+                return Step::act("buy", json!({"id": entry["id"], "count": n}));
+            }
+        }
+        self.finished = true;
+        Step::act("menu_close", json!({}))
+    }
+}
+
+impl Task for Shopping {
+    fn name(&self) -> String {
+        let what: Vec<String> = self.wants.iter().map(|w| format!("{} x{}", w.name.clone().or(w.id.clone()).unwrap_or_default(), w.count)).collect();
+        format!("shop at {} ({})", self.shop.id, what.join(", "))
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        Some(self.shop.close)
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        Some(self.shop.open)
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let menu = ctx.world.menu.as_ref()?;
+        match menu.kind.as_str() {
+            "ShopMenu" if !self.finished => Some(self.shop_menu(menu, ctx.world.player.money)),
+            "DialogueBox" if !menu.responses.is_empty() && !self.shop.answer.is_empty() && !self.finished => {
+                let key = menu.responses.iter().find(|r| r.key.starts_with(self.shop.answer)).map(|r| r.key.clone())?;
+                Some(Step::act("answer", json!({ "key": key })))
+            }
+            _ => None,
+        }
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if self.finished || self.wants.is_empty() {
+            return Step::Done;
+        }
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if !self.shop.open_at(&ctx.world.clock) {
+            // not open yet today: wait for it (the bot only starts this early when nothing else is left to do)
+            let opens_later = ctx.world.clock.time < self.shop.open && self.shop.open_at(&crate::world::Clock { time: self.shop.open, ..ctx.world.clock.clone() });
+            return if opens_later { Step::Wait(1.0) } else { Step::Fail(format!("{} is closed", self.shop.id)) };
+        }
+        if ctx.mem.given_up(&format!("shop:{}", self.shop.id)) {
+            return Step::Fail(format!("{} did not open today", self.shop.id));
+        }
+        let w = ctx.world;
+        if w.player.location == self.shop.location {
+            let Some(counter) = self.counter(ctx) else { return Step::Fail(format!("no counter found in {}", self.shop.location)) };
+            if distance(w.player.pos(), counter) <= 1 {
+                self.tries += 1;
+                if self.tries > 3 {
+                    ctx.mem.failed(&format!("shop:{}", self.shop.id), 1);
+                    return Step::Fail(format!("{} did not open (shopkeeper away?)", self.shop.id));
+                }
+                self.goto = None;
+                return interact(counter, None);
+            }
+            let goto = self.goto.get_or_insert_with(|| GoTo::next_to(self.shop.location, counter));
+            return match goto.step(ctx) {
+                Step::Done => {
+                    self.goto = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            };
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::location(self.shop.location));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
+/// A counter service that is not a shop: answer its questions in order (Robin: "Upgrade" then "Yes" for the house).
+pub struct Service {
+    pub shop: &'static Shop,
+    pub answers: Vec<String>,
+    label: String,
+    goto: Option<GoTo>,
+    used: bool,
+    next_answer: usize,
+}
+
+impl Service {
+    pub fn new(shop_id: &str, label: &str, answers: &[&str]) -> Option<Service> {
+        Some(Service { shop: calendar::shop(shop_id)?, answers: answers.iter().map(|a| a.to_string()).collect(), label: label.to_string(), goto: None, used: false, next_answer: 0 })
+    }
+}
+
+impl Task for Service {
+    fn name(&self) -> String {
+        self.label.clone()
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        Some(self.shop.open)
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let menu = ctx.world.menu.as_ref()?;
+        if menu.responses.is_empty() {
+            return None;
+        }
+        let want = self.answers.get(self.next_answer)?;
+        let key = menu.responses.iter().find(|r| r.key.starts_with(want.as_str()) || r.text.contains(want.as_str())).map(|r| r.key.clone())?;
+        self.next_answer += 1;
+        Some(Step::act("answer", json!({ "key": key })))
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.used {
+            return Step::Done;
+        }
+        if !self.shop.open_at(&ctx.world.clock) {
+            let opens_later = ctx.world.clock.time < self.shop.open && self.shop.open_at(&crate::world::Clock { time: self.shop.open, ..ctx.world.clock.clone() });
+            return if opens_later { Step::Wait(1.0) } else { Step::Fail(format!("{} is closed", self.shop.id)) };
+        }
+        let w = ctx.world;
+        let counter = ctx.grid(self.shop.location).ok().and_then(|g| {
+            g.actions.iter().filter(|(_, _, a)| self.shop.counter.iter().any(|c| a.contains(c))).map(|(x, y, _)| (*x, *y)).min_by_key(|p| distance(w.player.pos(), *p))
+        });
+        let Some(counter) = counter else { return Step::Fail(format!("no counter in {}", self.shop.location)) };
+        if w.player.location == self.shop.location && distance(w.player.pos(), counter) <= 1 {
+            self.used = true;
+            return interact(counter, None);
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::next_to(self.shop.location, counter));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::World;
+
+    #[test]
+    fn buys_unknown_recipes() {
+        let mut s = Shopping::new("Saloon", vec![Want::recipes(1000)]).unwrap();
+        let w = World::parse(&json!({"menu": {"type": "ShopMenu", "stock": [
+            {"id": "(O)195", "name": "Omelet Recipe", "price": 100, "recipe": true, "known": true},
+            {"id": "(O)196", "name": "Salad Recipe", "price": 220, "recipe": true, "known": false},
+            {"id": "(O)201", "name": "Pizza Recipe", "price": 900, "recipe": true, "known": false},
+            {"id": "(O)346", "name": "Beer", "price": 400}
+        ]}}));
+        let menu = w.menu.as_ref().unwrap();
+        assert_eq!(s.shop_menu(menu, 5000), Step::act("buy", json!({"id": "(O)196", "count": 1})));
+        // 220 spent: the pizza recipe no longer fits the budget
+        assert_eq!(s.shop_menu(menu, 5000), Step::act("menu_close", json!({})));
+    }
+
+    #[test]
+    fn buys_what_it_can_afford() {
+        let entry = json!({"id": "(O)472", "name": "Parsnip Seeds", "price": 20, "stock": 2147483647});
+        assert_eq!(affordable(&Want::id("472", 15, 1000), &entry, 500), 15);
+        assert_eq!(affordable(&Want::id("472", 15, 100), &entry, 500), 5);
+        assert_eq!(affordable(&Want::id("472", 15, 1000), &entry, 50), 2);
+        let scarce = json!({"id": "(O)499", "price": 1000, "stock": 1});
+        assert_eq!(affordable(&Want::id("499", 3, 99999), &scarce, 99999), 1);
+        assert!(Want::named("copper pickaxe", 1, 1).matches(&json!({"name": "Copper Pickaxe"})));
+    }
+
+    #[test]
+    fn works_the_shop_menu() {
+        let mut s = Shopping::new("SeedShop", vec![Want::id("472", 10, 1000), Want::id("999", 1, 10)]).unwrap();
+        let w = World::parse(&json!({"menu": {"type": "ShopMenu", "stock": [{"id": "(O)472", "price": 20, "stock": 99}]}}));
+        let menu = w.menu.as_ref().unwrap();
+        assert_eq!(s.shop_menu(menu, 100), Step::act("buy", json!({"id": "(O)472", "count": 5})));
+        assert_eq!(s.shop_menu(menu, 100), Step::act("menu_close", json!({})));
+        assert!(s.finished);
+        assert_eq!(s.bought, vec![("(O)472".to_string(), 5)]);
+    }
+}

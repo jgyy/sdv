@@ -1,38 +1,33 @@
-//! The game's state is JSON read as `serde_json::Value`; these are the ways the original code read its dicts.
-//! `v["key"]` on a `Value` already gives `Value::Null` for a missing key or a non-object, like `(d or {}).get("key")`.
+//! The game's state arrives as JSON and is read as `serde_json::Value`. `v["key"]` already gives `Value::Null` for a
+//! missing key; these helpers read the rest without a pile of `as_*().unwrap_or(..)`.
 
 use serde_json::{Map, Value};
 
 static EMPTY: Vec<Value> = Vec::new();
 
 pub trait JsonExt {
-    /// the original truthiness: None, False, 0, 0.0, "", [] and {} are false.
+    /// False for null, false, 0, "", [] and {}.
     fn truthy(&self) -> bool;
-    /// `int(x or 0)`: a number (a float towards zero), a bool, or a string of digits; anything else 0.
+    /// A number (a float towards zero), a bool, or a string of digits; 0 for anything else.
     fn int(&self) -> i64;
-    /// `x if x is not None else default`, as an int.
+    /// As [`JsonExt::int`], with `default` for null and anything that is not a number.
     fn int_or(&self, default: i64) -> i64;
-    /// `float(x or 0)`.
     fn float(&self) -> f64;
     fn float_or(&self, default: f64) -> f64;
-    /// The string, or "" for anything that is not one (`x or ""` where x is a str or None).
+    /// True only for `true` (and non-zero numbers).
+    fn flag(&self) -> bool;
+    /// The string, or "" for anything that is not one.
     fn s(&self) -> &str;
-    /// `str(x or "")`: a string as it is, a number or bool as the original prints it, "" for None and other falsy values.
+    /// A string as it is, a number or bool as text, "" for null.
     fn text(&self) -> String;
-    /// `x or []`: the items of a list, none for anything else.
+    /// The items of a list, none for anything else.
     fn list(&self) -> &[Value];
-    /// The dict, if it is one.
     fn dict(&self) -> Option<&Map<String, Value>>;
-    /// `key in d` for a dict (false for anything else).
     fn has(&self, key: &str) -> bool;
-    /// `d.items()` (nothing for a non-dict).
+    /// The entries of an object, none for anything else.
     fn entries(&self) -> Box<dyn Iterator<Item = (&String, &Value)> + '_>;
-    /// `isinstance(x, int)` and not a bool.
-    fn is_int(&self) -> bool;
-    /// `x is None` (also a missing key read through `v["key"]`).
-    fn is_none(&self) -> bool;
-    /// `self or other`.
-    fn or<'a>(&'a self, other: &'a Value) -> &'a Value;
+    /// The strings of a list (other items skipped).
+    fn strings(&self) -> Vec<String>;
 }
 
 impl JsonExt for Value {
@@ -53,7 +48,6 @@ impl JsonExt for Value {
 
     fn int_or(&self, default: i64) -> i64 {
         match self {
-            Value::Null => default,
             Value::Bool(b) => *b as i64,
             Value::Number(n) => n.as_i64().unwrap_or_else(|| n.as_f64().map(|x| x.trunc() as i64).unwrap_or(default)),
             Value::String(s) => s.trim().parse().unwrap_or(default),
@@ -67,11 +61,18 @@ impl JsonExt for Value {
 
     fn float_or(&self, default: f64) -> f64 {
         match self {
-            Value::Null => default,
             Value::Bool(b) => *b as i64 as f64,
             Value::Number(n) => n.as_f64().unwrap_or(default),
             Value::String(s) => s.trim().parse().unwrap_or(default),
             _ => default,
+        }
+    }
+
+    fn flag(&self) -> bool {
+        match self {
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+            _ => false,
         }
     }
 
@@ -80,10 +81,10 @@ impl JsonExt for Value {
     }
 
     fn text(&self) -> String {
-        if self.truthy() {
-            super::text::str_of(self)
-        } else {
-            String::new()
+        match self {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
         }
     }
 
@@ -96,7 +97,7 @@ impl JsonExt for Value {
     }
 
     fn has(&self, key: &str) -> bool {
-        self.as_object().map(|m| m.contains_key(key)).unwrap_or(false)
+        self.as_object().is_some_and(|m| m.contains_key(key))
     }
 
     fn entries(&self) -> Box<dyn Iterator<Item = (&String, &Value)> + '_> {
@@ -106,19 +107,26 @@ impl JsonExt for Value {
         }
     }
 
-    fn is_int(&self) -> bool {
-        matches!(self, Value::Number(n) if n.is_i64() || n.is_u64())
+    fn strings(&self) -> Vec<String> {
+        self.list().iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
     }
+}
 
-    fn is_none(&self) -> bool {
-        self.is_null()
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
 
-    fn or<'a>(&'a self, other: &'a Value) -> &'a Value {
-        if self.truthy() {
-            self
-        } else {
-            other
-        }
+    #[test]
+    fn reads_what_the_bridge_sends() {
+        let v = json!({"n": 3, "f": 2.7, "s": "12", "b": true, "l": ["a", 1, "b"], "z": 0});
+        assert_eq!(v["n"].int(), 3);
+        assert_eq!(v["f"].int(), 2);
+        assert_eq!(v["s"].int(), 12);
+        assert_eq!(v["missing"].int_or(-1), -1);
+        assert!(v["b"].flag() && !v["z"].truthy());
+        assert_eq!(v["l"].strings(), vec!["a", "b"]);
+        assert_eq!(v["n"].text(), "3");
+        assert!(v.has("n") && !v["n"].has("x"));
     }
 }

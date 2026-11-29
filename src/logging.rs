@@ -1,8 +1,8 @@
-//! Logging as the original version did it: named loggers with levels, a line per record to the terminal and to a file
+//! Named loggers with levels, a line per record to the terminal and to a file
 //! that is rotated by size, and a way for tests to read what was logged.
 //!
 //! ```ignore
-//! static LOG: Logger = Logger::new("sts2bot.learn");
+//! static LOG: Logger = Logger::new("sdvbot.learn");
 //! log_warning!(LOG, "could not read {} ({}); starting afresh", path.display(), e);
 //! let (out, records) = logging::capture(|| risky());          // tests: what this thread logged meanwhile
 //! ```
@@ -45,7 +45,7 @@ pub struct Record {
 }
 
 impl Record {
-    /// As `assertLogs` showed a record: "WARNING:sts2bot.learn:message".
+    /// A record as tests compare it: "WARNING:sdvbot.learn:message".
     pub fn output(&self) -> String {
         format!("{}:{}:{}", self.level.name(), self.logger, self.message)
     }
@@ -112,7 +112,7 @@ pub enum Sink {
 }
 
 /// Where records go and how a line looks. `format` knows `%(asctime)s`, `%(levelname)s`, `%(name)s` and `%(message)s`,
-/// and `%(datetime)s`: the time without its milliseconds (the original's `%(asctime)s` under `datefmt="%Y-%m-%d %H:%M:%S"`).
+/// and `%(datetime)s`: the time without its milliseconds (the time to the second).
 pub struct Handler {
     pub sink: Sink,
     pub level: Level,
@@ -129,13 +129,13 @@ thread_local! {
 
 pub const DEFAULT_FORMAT: &str = "%(asctime)s %(levelname)s %(name)s: %(message)s";
 
-/// `logging.basicConfig`: the level below which nothing is logged, and the handlers (replacing any there were).
+/// The level below which nothing is logged, and the handlers (replacing any there were).
 pub fn configure(level: Level, handlers: Vec<Handler>) {
     ROOT_LEVEL.store(level as u8, Ordering::Relaxed);
     *HANDLERS.lock().unwrap_or_else(|e| e.into_inner()) = handlers;
 }
 
-/// `logging.disable(level)` for this thread: records at `level` and below are dropped (None: nothing is).
+/// For this thread: records at `level` and below are dropped (None: nothing is).
 pub fn disable(level: Option<Level>) {
     DISABLED.with(|d| d.set(level.map(|l| l as u8).unwrap_or(0)));
 }
@@ -150,7 +150,7 @@ pub fn enabled(level: Level) -> bool {
     l >= ROOT_LEVEL.load(Ordering::Relaxed) || CAPTURE.with(|c| !c.borrow().is_empty())
 }
 
-/// Seconds since the epoch as local "YYYY-MM-DD HH:MM:SS,mmm" (the original's `%(asctime)s`).
+/// Seconds since the epoch as local "YYYY-MM-DD HH:MM:SS,mmm" .
 pub fn asctime() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = now.as_secs() as libc::time_t;
@@ -179,7 +179,7 @@ pub fn emit(logger: &'static str, level: Level, message: String) {
     let mut handlers = HANDLERS.lock().unwrap_or_else(|e| e.into_inner());
     if handlers.is_empty() {
         if level >= Level::Warning {
-            eprintln!("{message}"); // (the original's handler of last resort)
+            eprintln!("{message}"); // (no handler configured: warnings still reach the terminal)
         }
         return;
     }

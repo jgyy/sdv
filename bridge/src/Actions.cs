@@ -1,0 +1,493 @@
+// POST /act: carry out one action through the game's own code paths (the tool button, the action button, the shop's
+// purchase, the bundle note's deposit). Every action checks what a player could do at that moment (in reach, not
+// busy, a shop open) and refuses otherwise; the bot reads the refusal and decides again.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Newtonsoft.Json.Linq;
+using StardewModdingAPI;
+using StardewValley;
+using StardewValley.Buildings;
+using StardewValley.Inventories;
+using StardewValley.Locations;
+using StardewValley.Menus;
+using StardewValley.Objects;
+using StardewValley.Pathfinding;
+using StardewValley.Tools;
+
+namespace SdvBotBridge
+{
+    internal static class Actions
+    {
+        public static JObject Run(JObject body)
+        {
+            string action = Util.Str(body, "action");
+            bool ready = Context.IsWorldReady;
+            switch (action)
+            {
+                case "configure": return Configure(body);
+                case "load_save": return LoadSave(Util.Str(body, "name"));
+                case "new_game": return NewGame(body);
+            }
+            if (!ready)
+                return Util.Error("no save is loaded");
+            switch (action)
+            {
+                case "walk": return Walk(body);
+                case "walk_to": return WalkTo(Util.Int(body, "x"), Util.Int(body, "y"));
+                case "step": return StepTo(Util.Int(body, "dir"));
+                case "warp": return WarpHere();
+                case "face": return Face(body);
+                case "select": return Select(Util.Int(body, "slot", -1)) ? Util.Ok() : Util.Error("no such slot");
+                case "use_tool": return UseTool(Util.Int(body, "slot", -1), Util.Int(body, "x"), Util.Int(body, "y"));
+                case "interact": return Interact(body);
+                case "place": return Place(Util.Int(body, "slot", -1), Util.Int(body, "x"), Util.Int(body, "y"));
+                case "ship": return Ship(body);
+                case "store": return Store(body);
+                case "eat": return Eat(Util.Int(body, "slot", -1));
+                case "craft": return Craft(Util.Str(body, "name"), Util.Bool(body, "cooking"), Math.Max(1, Util.Int(body, "count", 1)));
+                case "cast": return Fishing.Cast(Util.Int(body, "slot", -1), Util.Int(body, "dir", -1), (float)(body["power"]?.ToObject<double>() ?? 1.0));
+                case "hook": return Fishing.Hook();
+                case "fish_hold": return Fishing.SetHold(Util.Bool(body, "hold"));
+                case "fish_ok": return Fishing.Dismiss();
+                case "fish_stop": return Fishing.Stop();
+                case "answer": return Menus.Answer(Util.Str(body, "key"));
+                case "menu_click": return Menus.Click();
+                case "menu_close": return Menus.Close();
+                case "menu_ok": return Menus.Ok();
+                case "level_up": return Menus.LevelUp(Util.Int(body, "profession", -1));
+                case "grab_all": return Menus.GrabAll();
+                case "buy": return Menus.Buy(body);
+                case "skip_event": return SkipEvent();
+                case "sleep": return Sleep();
+                case "elevator": return Elevator(Util.Int(body, "level"));
+                case "leave_mine": return LeaveMine();
+                case "museum_donate": return MuseumDonate();
+                case "museum_rewards": return MuseumRewards();
+                case "bundle_deposit": return BundleDeposit();
+                default: return Util.Error($"unknown action {action}");
+            }
+        }
+
+        /// <summary>The answer, written after the frame the action was applied in.</summary>
+        public static JObject Finish(JObject result, JObject body)
+        {
+            var answer = result ?? Util.Error("not applied");
+            answer["tick"] = Game1.ticks;
+            string action = Util.Str(body, "action");
+            if (Context.IsWorldReady && (action.StartsWith("fish") || action == "hook" || action == "cast"))
+                answer["fishing"] = Fishing.State();
+            return answer;
+        }
+
+        private static Farmer P => Game1.player;
+
+        private static bool Select(int slot)
+        {
+            if (slot < 0 || slot >= P.Items.Count || slot >= P.MaxItems)
+                return false;
+            P.CurrentToolIndex = slot;
+            return true;
+        }
+
+        private static JObject Busy()
+        {
+            if (!P.CanMove)
+                return Util.Error("the player cannot move now");
+            if (P.UsingTool)
+                return Util.Error("the player is using a tool");
+            return null;
+        }
+
+        // ---------------------------------------------------------------- moving
+
+        private static JObject Walk(JObject body)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            var points = (body["path"] as JArray)?.Select(t => new Point((int)t[0], (int)t[1])).ToList();
+            if (points == null || points.Count == 0)
+                return Util.Error("an empty path");
+            var stack = new Stack<Point>();
+            for (int i = points.Count - 1; i >= 0; i--)
+                stack.Push(points[i]);
+            P.controller = new PathFindController(stack, Game1.currentLocation, P, points[points.Count - 1]);
+            return Util.Ok($"walking {points.Count} tiles");
+        }
+
+        private static JObject WalkTo(int x, int y)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            var ctrl = new PathFindController(P, Game1.currentLocation, new Point(x, y), -1);
+            if (ctrl.pathToEndPoint == null || ctrl.pathToEndPoint.Count == 0)
+                return Util.Error("the game finds no path there");
+            P.controller = ctrl;
+            return Util.Ok();
+        }
+
+        private static JObject StepTo(int dir)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            var target = Util.Step(P.TilePoint, dir);
+            var stack = new Stack<Point>();
+            stack.Push(target);
+            P.controller = new PathFindController(stack, Game1.currentLocation, P, target);
+            return Util.Ok();
+        }
+
+        /// <summary>The warp the player stands on, as walking onto it would.</summary>
+        private static JObject WarpHere()
+        {
+            var box = P.GetBoundingBox();
+            var w = Game1.currentLocation.isCollidingWithWarpOrDoor(box, P) ?? Game1.currentLocation.isCollidingWithWarp(box, P);
+            if (w == null)
+            {
+                box.Offset(Util.Step(Point.Zero, P.FacingDirection).X * 32, Util.Step(Point.Zero, P.FacingDirection).Y * 32);
+                w = Game1.currentLocation.isCollidingWithWarp(box, P);
+            }
+            if (w == null)
+                return Util.Error("no warp here");
+            P.warpFarmer(w);
+            return Util.Ok($"to {w.TargetName}");
+        }
+
+        private static JObject Face(JObject body)
+        {
+            int dir = body["dir"] != null ? Util.Int(body, "dir") : Util.Facing(P.TilePoint, new Point(Util.Int(body, "x"), Util.Int(body, "y")));
+            P.faceDirection(dir);
+            return Util.Ok();
+        }
+
+        // ---------------------------------------------------------------- tools and things
+
+        private static JObject UseTool(int slot, int x, int y)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            if (!Select(slot) || !(P.CurrentItem is Tool))
+                return Util.Error("no tool in that slot");
+            var target = new Point(x, y);
+            int reach = P.CurrentItem is MeleeWeapon ? 2 : 1;
+            if (Util.Distance(P.TilePoint, target) > reach)
+                return Util.Error($"({x}, {y}) is out of reach");
+            if (target != P.TilePoint)
+                P.faceDirection(Util.Facing(P.TilePoint, target));
+            P.lastClick = new Vector2(x * 64 + 32, y * 64 + 32);
+            Game1.wasMouseVisibleThisFrame = false;
+            P.BeginUsingTool();
+            return Util.Ok();
+        }
+
+        private static JObject Interact(JObject body)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            if (body["slot"] != null && !Select(Util.Int(body, "slot")))
+                return Util.Error("no such slot");
+            var tile = new Point(Util.Int(body, "x"), Util.Int(body, "y"));
+            if (Util.Distance(P.TilePoint, tile) > 1 && !(Math.Abs(P.TilePoint.X - tile.X) == 1 && Math.Abs(P.TilePoint.Y - tile.Y) == 1))
+                return Util.Error($"({tile.X}, {tile.Y}) is out of reach");
+            if (tile != P.TilePoint)
+                P.faceDirection(Util.Facing(P.TilePoint, tile));
+            bool did = Game1.tryToCheckAt(new Vector2(tile.X, tile.Y), P);
+            if (!did)
+                did = Game1.currentLocation.checkAction(new xTile.Dimensions.Location(tile.X, tile.Y), Game1.viewport, P);
+            return new JObject { ["status"] = "ok", ["did"] = did };
+        }
+
+        private static JObject Place(int slot, int x, int y)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            if (!Select(slot) || P.ActiveObject == null)
+                return Util.Error("nothing placeable in that slot");
+            if (Util.Distance(P.TilePoint, new Point(x, y)) > 1)
+                return Util.Error($"({x}, {y}) is out of reach");
+            P.faceDirection(Util.Facing(P.TilePoint, new Point(x, y)));
+            bool placed = Utility.tryToPlaceItem(Game1.currentLocation, P.ActiveObject, x * 64 + 32, y * 64 + 32);
+            return placed ? Util.Ok() : Util.Error($"cannot place that at ({x}, {y})");
+        }
+
+        private static JObject Ship(JObject body)
+        {
+            var farm = Game1.currentLocation as Farm;
+            var bin = farm?.buildings.OfType<ShippingBin>().FirstOrDefault();
+            if (bin == null)
+                return Util.Error("no shipping bin here");
+            if (Util.Distance(P.TilePoint, new Point(bin.tileX.Value, bin.tileY.Value)) > 2 && Util.Distance(P.TilePoint, new Point(bin.tileX.Value + 1, bin.tileY.Value)) > 2)
+                return Util.Error("too far from the shipping bin");
+            // (slot, count) pairs; a bare slot ships the whole stack
+            var items = (body["items"] as JArray ?? new JArray()).Select(t => (slot: (int)t[0], count: (int)t[1])).ToList();
+            items.AddRange((body["slots"] as JArray ?? new JArray()).Select(t => (slot: (int)t, count: int.MaxValue)));
+            int shipped = 0;
+            foreach (var (slot, count) in items)
+            {
+                if (!Select(slot) || P.ActiveItem == null || !P.ActiveItem.canBeShipped() || count <= 0)
+                    continue;
+                var item = P.ActiveItem;
+                if (count >= item.Stack)
+                {
+                    if (bin.leftClicked())
+                        shipped++;
+                    continue;
+                }
+                // part of the stack: what the bin's own click does, with a split-off stack
+                var part = item.getOne();
+                part.Stack = count;
+                item.Stack -= count;
+                farm.getShippingBin(P).Add(part);
+                farm.lastItemShipped = part;
+                shipped++;
+            }
+            return shipped > 0 ? new JObject { ["status"] = "ok", ["shipped"] = shipped } : Util.Error("nothing shipped (too far from the bin?)");
+        }
+
+        private static JObject Store(JObject body)
+        {
+            var at = new Vector2(Util.Int(body, "x"), Util.Int(body, "y"));
+            if (!(Game1.currentLocation.objects.TryGetValue(at, out var obj) && obj is Chest chest))
+                return Util.Error("no chest there");
+            if (Util.Distance(P.TilePoint, new Point((int)at.X, (int)at.Y)) > 1)
+                return Util.Error("the chest is out of reach");
+            int moved = 0;
+            foreach (var slot in (body["slots"] as JArray ?? new JArray()).Select(t => (int)t))
+            {
+                if (slot < 0 || slot >= P.Items.Count || P.Items[slot] == null)
+                    continue;
+                var left = chest.addItem(P.Items[slot]);
+                if (left == null)
+                    moved++;
+                P.Items[slot] = left;
+            }
+            return new JObject { ["status"] = "ok", ["stored"] = moved };
+        }
+
+        private static JObject Eat(int slot)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            if (!Select(slot) || P.ActiveObject == null || P.ActiveObject.Edibility <= 0)
+                return Util.Error("nothing edible in that slot");
+            P.eatHeldObject();
+            return Util.Ok();
+        }
+
+        private static JObject Craft(string name, bool cooking, int count)
+        {
+            var p = P;
+            bool known = cooking ? p.cookingRecipes.ContainsKey(name) : p.craftingRecipes.ContainsKey(name);
+            if (!known)
+                return Util.Error($"the recipe {name} is not known");
+            List<IInventory> extra = null;
+            IList<Item> extraItems = null;
+            if (cooking)
+            {
+                if (!(Game1.currentLocation is FarmHouse house) || p.HouseUpgradeLevel < 1)
+                    return Util.Error("cooking needs the farmhouse kitchen");
+                var fridge = house.fridge.Value;
+                if (fridge != null)
+                {
+                    extra = new List<IInventory> { fridge.Items };
+                    extraItems = fridge.Items;
+                }
+            }
+            var recipe = new CraftingRecipe(name, cooking);
+            int made = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (!recipe.doesFarmerHaveIngredientsInInventory(extraItems))
+                    break;
+                var item = recipe.createItem();
+                recipe.consumeIngredients(extra);
+                if (!p.addItemToInventoryBool(item))
+                    Game1.createItemDebris(item, p.getStandingPosition(), p.FacingDirection);
+                if (cooking)
+                {
+                    p.cookedRecipe(item.ItemId);
+                    Game1.stats.checkForCookingAchievements();
+                }
+                else
+                {
+                    p.craftingRecipes[name] += recipe.numberProducedPerCraft;
+                    Game1.stats.checkForCraftingAchievements();
+                }
+                made++;
+            }
+            return made > 0 ? new JObject { ["status"] = "ok", ["made"] = made } : Util.Error($"not enough ingredients for {name}");
+        }
+
+        // ---------------------------------------------------------------- the day, the mines, cutscenes
+
+        private static JObject SkipEvent()
+        {
+            var ev = Game1.CurrentEvent;
+            if (ev == null || !Game1.eventUp)
+                return Util.Error("no cutscene");
+            if (!ev.skippable)
+                return Util.Error("this cutscene cannot be skipped");
+            ev.skipEvent();
+            return Util.Ok();
+        }
+
+        private static JObject Sleep()
+        {
+            if (!(Game1.currentLocation is FarmHouse))
+                return Util.Error("not at home");
+            Game1.currentLocation.answerDialogueAction("Sleep_Yes", Array.Empty<string>());
+            return Util.Ok("going to sleep");
+        }
+
+        private static JObject Elevator(int level)
+        {
+            var loc = Game1.currentLocation;
+            if (loc.Name != "Mine" && !(loc is MineShaft))
+                return Util.Error("not at the mine's elevator");
+            // floor 1 from the entrance is its ladder down; the elevator itself stops every fifth floor it has reached
+            bool ladder = level == 1 && loc.Name == "Mine";
+            if (!ladder && (level % 5 != 0 || level > P.deepestMineLevel || level > 120))
+                return Util.Error($"the elevator does not go to floor {level}");
+            Game1.enterMine(level, null);
+            return Util.Ok($"to floor {level}");
+        }
+
+        private static JObject LeaveMine()
+        {
+            if (!(Game1.currentLocation is MineShaft))
+                return Util.Error("not in the mines");
+            Game1.currentLocation.answerDialogueAction("ExitMine_Leave", Array.Empty<string>());
+            return Util.Ok();
+        }
+
+        // ---------------------------------------------------------------- donations
+
+        private static JObject MuseumDonate()
+        {
+            if (!(Game1.currentLocation is LibraryMuseum museum))
+                return Util.Error("not in the museum");
+            int donated = 0;
+            var items = P.Items;
+            for (int i = 0; i < items.Count; i++)
+            {
+                while (items[i] != null && museum.isItemSuitableForDonation(items[i]))
+                {
+                    var spot = museum.getFreeDonationSpot();
+                    if (museum.museumPieces.ContainsKey(spot))
+                        break;
+                    museum.museumPieces.Add(spot, items[i].ItemId);
+                    items[i].Stack--;
+                    if (items[i].Stack <= 0)
+                        items[i] = null;
+                    donated++;
+                }
+            }
+            if (donated == 0)
+                return Util.Error("nothing the museum wants");
+            Game1.stats.checkForArchaeologyAchievements();
+            Game1.playSound("newArtifact");
+            return new JObject { ["status"] = "ok", ["donated"] = donated };
+        }
+
+        private static JObject MuseumRewards()
+        {
+            if (!(Game1.currentLocation is LibraryMuseum museum))
+                return Util.Error("not in the museum");
+            if (museum.getRewardsForPlayer(P).Count == 0)
+                return Util.Error("no rewards to collect");
+            museum.OpenRewardMenu();
+            return Util.Ok();
+        }
+
+        private static JObject BundleDeposit()
+        {
+            if (!(Game1.activeClickableMenu is JunimoNoteMenu jm))
+                return Util.Error("no bundle note open");
+            var reflection = ModEntry.Instance.Helper.Reflection;
+            int deposited = 0;
+            foreach (var bundle in jm.bundles.ToList())
+            {
+                if (bundle.complete)
+                    continue;
+                reflection.GetMethod(jm, "setUpBundleSpecificPage").Invoke(bundle);
+                if (jm.purchaseButton != null)
+                {
+                    // a gold bundle: pay for it when the money is there
+                    int price = bundle.ingredients.Count > 0 ? bundle.ingredients.Last().stack : int.MaxValue;
+                    if (P.Money >= price)
+                    {
+                        jm.receiveLeftClick(jm.purchaseButton.bounds.Center.X, jm.purchaseButton.bounds.Center.Y, true);
+                        deposited++;
+                    }
+                }
+                else
+                {
+                    var items = P.Items;
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        foreach (var slot in jm.ingredientSlots)
+                        {
+                            if (items[i] == null)
+                                break;
+                            if (slot.item == null && bundle.canAcceptThisItem(items[i], slot))
+                            {
+                                items[i] = bundle.tryToDepositThisItem(items[i], slot, "LooseSprites\\JunimoNote", jm);
+                                deposited++;
+                            }
+                        }
+                    }
+                    reflection.GetMethod(jm, "checkIfBundleIsComplete").Invoke();
+                }
+                if (jm.specificBundlePage)
+                    jm.takeDownBundleSpecificPage();
+            }
+            return deposited > 0 ? new JObject { ["status"] = "ok", ["deposited"] = deposited } : Util.Error("nothing to put in these bundles");
+        }
+
+        // ---------------------------------------------------------------- the title screen, settings
+
+        private static JObject LoadSave(string name)
+        {
+            if (Context.IsWorldReady)
+                return Util.Error("a save is already loaded");
+            if (!(Game1.activeClickableMenu is TitleMenu))
+                return Util.Error("not on the title screen");
+            if (!Snapshot.Saves().Any(s => (string)s == name))
+                return Util.Error($"no save called {name}");
+            SaveGame.Load(name);
+            Game1.exitActiveMenu();
+            return Util.Ok($"loading {name}");
+        }
+
+        private static JObject NewGame(JObject body)
+        {
+            if (Context.IsWorldReady)
+                return Util.Error("a save is already loaded");
+            if (!(Game1.activeClickableMenu is TitleMenu title))
+                return Util.Error("not on the title screen");
+            Game1.resetPlayer();
+            string name = Util.Str(body, "name");
+            Game1.player.Name = string.IsNullOrWhiteSpace(name) ? "Rusty" : name;
+            Game1.player.displayName = Game1.player.Name;
+            Game1.player.farmName.Value = Util.Str(body, "farm");
+            Game1.player.favoriteThing.Value = Util.Str(body, "favorite");
+            Game1.whichFarm = Util.Int(body, "farm_type", 0);
+            Game1.startingCabins = 0;
+            title.createdNewCharacter(Util.Bool(body, "skip_intro", true));
+            return Util.Ok("a new farm");
+        }
+
+        private static JObject Configure(JObject body)
+        {
+            var config = ModEntry.Instance.Config;
+            if (body["pause_when_unfocused"] != null)
+                config.KeepRunningUnfocused = !Util.Bool(body, "pause_when_unfocused");
+            if (body["mute"] != null)
+                Settings.Muted = Util.Bool(body, "mute");
+            Settings.Apply(config);
+            return Util.Ok();
+        }
+    }
+}

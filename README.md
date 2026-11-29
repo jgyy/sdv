@@ -1,212 +1,154 @@
-# sts2
+# sdvbot
 
-A bot that plays **Slay the Spire 2** around the clock: it starts a run, plays it to the end, starts the next one,
-and restarts the game when it crashes or freezes. The same bot plays the first **Slay the Spire** (`--game sts1`,
-through CommunicationMod) or both games at once (`--game both`).
+A bot that plays **Stardew Valley** around the clock and works towards **100% Perfection**: it loads the farm (or
+starts one), plans every in-game day from what Perfection still needs, plays it, goes to bed, and starts the next one.
+It restarts the game when it crashes or freezes, and rebuilds its mod after a game update.
 
-It is heuristic, not an LLM, so it costs nothing to run nonstop. Status (2026-11-21, live): plays v0.111 with all
-five characters; 30 wins in about 770 runs, every character has won on Ascension 5; most runs end at the act 2 boss
-or the last one.
+It is written in Rust and heuristic, not an LLM, so it costs nothing to run nonstop. The game runs a small SMAPI mod
+(`bridge/`) that only reports what the player can see and carries out simple actions; every decision is made in Rust.
 
-## Quick start: the commands you actually need
+**Status (2026-11-29): new.** The Rust bot passes its tests, including whole in-game seasons against a fake game, and
+the bridge compiles against Stardew Valley 1.6.15 and SMAPI 4.5.2. It has **not yet been run against the real game**:
+expect the first live sessions to need fixes. See [what it does today](#the-road-to-perfection) for what is automated
+and what is not yet.
 
-Run everything from this folder (`cd ~/Documents/repo/sts2`).
+## Quick start
+
+Run everything from this folder.
 
 | I want to... | Type this |
 |---|---|
-| **build the bot** (once, and again after any code change) | `cargo build --release` |
-| **play BOTH games at once** | `target/release/sts2bot --game both -v` |
-| play only Slay the Spire 2 | `target/release/sts2bot -v` |
-| play only the first Slay the Spire | `target/release/sts2bot --game sts1 -v` |
-| stop the bot | press `Ctrl+C` in its terminal |
-| run both games in the background instead (keeps going after you close the terminal) | `target/release/sts2bot service start` |
-| stop the background bot | `target/release/sts2bot service stop` |
-| see what the background bot is doing | `journalctl --user -u sts2bot -f` |
+| **build the bot** (once, and after any code change) | `cargo build --release` |
+| **install the bridge mod** into the game (once, and after game updates; the bot also does it by itself) | `scripts/install_mod.sh` |
+| **play** (launches the game through SMAPI) | `target/release/sdvbot -v` |
+| play a few in-game days, then stop | `target/release/sdvbot --days 3 -v` |
+| stop the bot | `Ctrl+C` in its terminal |
+| see Perfection, part by part, from the running game | `target/release/sdvbot status` |
+| run it in the background, 24/7 | `target/release/sdvbot service install` then `target/release/sdvbot service enable` |
+| stop the background bot | `target/release/sdvbot service stop` (until next login) or `... service disable` |
+| watch the background bot | `journalctl --user -u sdvbot -f` |
 | run the tests | `cargo test --release` |
 
 Things that trip people up:
 
-- **"Both games" does nothing for the first game?** Run `target/release/sts2bot sts1-setup` once. It tells
-  CommunicationMod to start this bot. Run it again if the bot's folder moves.
-- **`-v`** only makes the log more detailed (every action). Leave it on: the analysis scripts need it.
-- **Do not start it twice.** If the background service is running, do not also start the bot in a terminal
-  (check with `target/release/sts2bot service status`).
-- The bot starts Steam and the games by itself. You do not need to open them first.
-- Logs are in `~/.local/state/sts2bot/bot.log` (Slay the Spire 2) and `~/.local/state/sts2bot/sts1/bot.log`.
-
-First time on a new machine? Follow [Setup](#setup-slay-the-spire-2) and [Slay the Spire 1](#slay-the-spire-1) below first.
+- **Another auto-play mod fights the bot.** The installer warns about known ones (an older `Mods/StardewBot` is one).
+  `scripts/install_mod.sh --disable-conflicts` disables them by renaming their folder to `.NAME.disabled` (SMAPI skips
+  folders starting with a dot); rename it back to undo.
+- **No save yet?** The bot starts a new farm (farmer "Rusty", farm "Ferris"; `--farmer`, `--farm` to change). With
+  saves, it loads the most recently played one (`--save FOLDER` for another).
+- **Do not start it twice.** If the service is running, do not also start it in a terminal.
+- **`-v`** logs every action to `bot.log`; leave it on while the bot is new.
+- Logs: `~/.local/state/sdvbot/bot.log`; the game's output: `game.log` beside it; SMAPI's own log:
+  `~/.config/StardewValley/ErrorLogs/SMAPI-latest.txt`.
 
 ## How it works
 
 ```
-Slay the Spire 2  <-- STS2_MCP mod (HTTP, localhost:15526) -->  sts2bot
-Slay the Spire    <-- CommunicationMod (stdin/stdout) --> sts2bot relay <-- HTTP, localhost:15527 -->  sts2bot --game sts1
+Stardew Valley + SMAPI
+  └─ bridge/ (SdvBotBridge mod)   <-- HTTP, 127.0.0.1:15540 -->   sdvbot (Rust)
+       reports state, does actions                                 plans, decides, learns
 ```
 
 | Part | What it does |
 |---|---|
-| [STS2_MCP](https://github.com/Gennadiyev/STS2MCP) (MIT) | runs inside the game and serves its state and actions; `scripts/install_mod.sh` builds it at a pinned commit with the bot's patch |
-| `src/fight/` | the combat planner: `battle.rs` reads the fight (enemies, intents, powers), `combat.rs` scores every affordable line of cards with a small simulation (damage, kills, Block against intents, lethal checks), plays its first card and plans again |
-| `src/run/` | everything between fights: whole-route map planning against the HP the bot would reach the boss with, rewards, shops, rest sites, events, potions; `decks.rs` rates a card for the deck that would take it |
-| `src/cards.rs` | reads what a card does from its text (so new and rebalanced cards work), plus hand-made ratings |
-| `src/run/crowd.rs` | other players' win and pick rates per card (tierspire.com), mixed into the ratings |
-| `src/learn.rs` | learns from its own runs: shifts card ratings by how far runs that took them got, and tunes a dozen settings by Thompson sampling (`tuning.json`; `--no-tuning` turns it off); one of them weighs in what the model runs say of each card (`run/model_cards.json`) |
-| `src/supervisor.rs` | starts Steam and the game, restarts it when it hangs, rebuilds the mod after a game update, and after a crash does something different in the room it crashed in |
-| `src/games/sts1/` | the first game: translates CommunicationMod's state into the bot's and the bot's actions back, holds every card's text (CommunicationMod sends none), the Watcher's stances and the act 4 keys |
-| `src/sim/` | model runs of both games played by the bot's own code (see [Model runs](#model-runs)) |
+| `bridge/` (C#, SMAPI) | `/state`, `/map`, `/graph`, `/npcs`, `/progress`, `/data` and `/act`. Actions go through the game's own code: the tool button, the action button, the shop's purchase, the bundle note's deposit, the bed's "sleep" answer. Requests are applied at the start of a frame and answered after it, so the fishing minigame gets an answer every frame. See [bridge/README.md](bridge/README.md). |
+| `src/world/` | `/state` and `/map` read into types: clock, player, inventory, the location's crops, objects, monsters, and the tile grid. |
+| `src/data/` | the game's own data (crops, fish, recipes, bundles, gift tastes, villagers, monster goals) exported by the bridge, plus what is not in data files (festivals, shop hours), and the Perfection tracker with the game's own weights. |
+| `src/plan/` | the day planner: a fixed morning (mail, the Queen of Sauce, farm chores, machines, seeds, errands), then one activity block at a time (fishing, mining, villagers, foraging, clearing the farm) valued in Perfection points per hour, then shipping and bed. `keep.rs` decides what to keep (bundles, museum, recipes, gifts) and what to sell. |
+| `src/tasks/` | one task at a time: walking (routes across locations, doors, warps), farm chores, fishing (a model-predictive controller for the minigame), mining, gifts, shops, crafting and cooking, donations, sleeping, menus. |
+| `src/nav/` | A* paths inside a location, routes between locations. |
+| `src/learn.rs` | tunes the planner's judgement calls (how much gold is worth, how keen to fish, mine or socialise, how fast to grow the plot) by Thompson sampling, judged by the Perfection points and gold each season gained (`seasons.jsonl`; `--no-tuning` turns it off). |
+| `src/supervisor.rs` | launches the game through SMAPI (or Steam), waits for the bridge, restarts the game when it crashes, freezes or the bot is stuck, rebuilds the bridge after a game update or a failed load. |
 
-## Setup (Slay the Spire 2)
+## The road to Perfection
 
-Needs Linux, Rust (cargo, 1.80 or newer), git, the .NET SDK and the game from Steam.
+Perfection (`Utility.percentGameComplete`) is eleven parts. What the bot does for each today:
 
-```sh
-cargo build --release               # builds target/release/sts2bot (the bot), sim (model runs) and scripts (analysis)
-scripts/install_mod.sh              # build and install the bridge mod (STS2_GAME_DIR if the game is elsewhere)
-# start the game once, accept the mod dialog (or Settings -> Mods), restart it, then check:
-curl -s http://localhost:15526/
-target/release/sts2bot              # plays forever, launching the game if needed
-target/release/sts2bot --runs 1 -v  # one run, logging every action
-```
+| Part (weight) | Automated now | Not yet |
+|---|---|---|
+| Produce & forage shipped (15) | crops from Pierre's chosen by profit with a bonus for crops the collection or a bundle needs, forage rounds, fish and mining finds; everything not needed elsewhere is shipped | animal products (no coop or barn yet), most artisan goods, desert and island items |
+| Fish (10) | fishing blocks where today's missing fish bite; the minigame controller catches about 90% of legendary-difficulty fish in its tests; rods bought and upgraded | crab pots, legendary fish spots, the Night Market submarine, desert and island fish, bait and tackle |
+| Cooking (10) | Queen of Sauce on Sundays and Wednesdays, recipes bought at the Saloon, each known recipe cooked once when the ingredients are at hand (after the kitchen upgrade, which it buys) | fetching missing ingredients on purpose |
+| Crafting (10) | each known recipe crafted once when the materials are at hand; chest, furnace and scarecrow placed | fetching materials on purpose, placing sprinklers and most machines |
+| Great friends (11) | daily visits: a talk and the best loved or liked gift carried, birthdays first, two gifts a week | dating and marriage, villagers that need a key or a quest first |
+| Farmer level (5) | comes from all of the above | |
+| Stardrops (10) | Mines floor 100 (mining), Krobus's (bought once the Rusty Key is found), the museum's (everything donatable is donated) | the Fair's star tokens, the spouse's, the Old Master Cannoli's, Master Angler's |
+| Monster Slayer Hero (10) | monsters fought while mining | Skull Cavern, the Volcano, hunting for one goal |
+| Golden Walnuts (5) | | Ginger Island |
+| Obelisks (4), Golden Clock (10) | gold is earned and kept | the Wizard's building menu (and the Magic Ink quest before it) |
 
-The commands below are written `sts2bot`, `sim` and `scripts`: the binaries in `target/release/` (put that directory
-on your `PATH`, or run them as `cargo run --release --bin sim -- ...`).
+The Community Center is filled from what is carried (and the Vault's gold); its door and the Wizard's lesson in Junimo
+are visited when their letters arrive. Day-to-day plumbing (tools upgraded at Clint's, backpacks, the house upgrade,
+mail, level-up professions, end-of-day screens, cutscenes) is handled.
 
-With mods enabled the game uses a separate save profile (a fresh one has only the first character). Stop with
-Ctrl+C; the game saves the run and the bot resumes it next time.
+## Setup
 
-**Game updates** often break the mod ("Loaded 0 mods WITH ERRORS"). The bot rebuilds it before launching when the
-game files changed, and when the game's log says the mod failed; if the build fails it logs the compiler errors and
-retries later (5 minutes, then up to hourly). Fixing such a break means updating `scripts/mod_patches/sts2bot.patch`.
-
-**Unlocks.** Epochs only take effect once revealed on the Timeline, so the bot reveals them from the main menu. With
-`--character auto` (the default) it plays characters that still have epochs of their own to earn, then the one with
-the lowest ascension (rotating among equals), always at its highest unlocked ascension. It clicks through the
-end-of-run summary because that is where score epochs are earned.
-
-**Blitz and Dread** (`src/run/modes.rs`, v0.113+). While every character has Ascension 10 and Blitz is not yet at its
-Ascension 5, it plays Blitz only; after that Blitz and the standard game take turns until every character has won at
-the top of both, then Dread. In each mode the character that has won least goes first. Only standard runs teach the
-card record, the settings and the relics; `runs.jsonl` marks the others with `mode`.
-
-## Slay the Spire 1
+Needs Linux, Rust (cargo 1.80+), the .NET SDK (6+), Stardew Valley 1.6 and [SMAPI](https://smapi.io) 4.
 
 ```sh
-sts2bot sts1-setup                 # once: point CommunicationMod at the bot's relay
-sts2bot --game sts1                # launches ModTheSpire with BaseMod and CommunicationMod
-sts2bot --game sts1 --character WATCHER --runs 1 -v
+cargo build --release          # target/release/sdvbot
+scripts/install_mod.sh         # builds bridge/ and installs it as Mods/SdvBotBridge (SDV_GAME_DIR if the game is elsewhere)
+target/release/sdvbot -v       # launches the game and plays
+curl -s http://127.0.0.1:15540/   # while the game runs: the bridge answers
 ```
 
-Subscribe to ModTheSpire, BaseMod and CommunicationMod on the Workshop first (or set `STS1_GAME_DIR`, `STS1_MTS_JAR`
-or `--launch-cmd`). Characters are `IRONCLAD`, `THE_SILENT`, `DEFECT`, `WATCHER`; each plays at its highest unlocked
-ascension (read from the save's `preferences/`, `STS1_PREFS_DIR` for another).
+The bot starts SMAPI directly from the game folder when it finds it (`StardewModdingAPI`), else
+`steam -applaunch 413150` (`--launch-cmd` for anything else). It sets the game to keep running in the background and
+mutes it. The game only saves when the player sleeps, so a crash or a stop loses at most the current in-game day.
 
-- The bot's own ModTheSpire mod turns Fast Mode on, runs the clock `--sts1-time-scale` times faster (default 8) and
-  adds what CommunicationMod leaves out: live card numbers, the Watcher's stance, the act 4 keys.
-- The card ratings and crowd tables are Slay the Spire 2's, so here cards are judged from their text and corrected
-  by `learn.rs`. Logs and learning live in `~/.local/state/sts2bot/sts1/`.
-- The planner knows stances and Mantra; it does not plan Scry. Once the first three characters have each won, it goes
-  for the three keys and act 4 (`games/sts1/keys.rs`).
-- CommunicationMod cannot continue a saved run: after a crash the bot starts a new one.
-
-## Both games at once
-
-```sh
-sts2bot --game both [-v] [--runs N]
-```
-
-One bot process per game; every other option is passed to both (`--port`, `--log-dir` and `--launch-cmd` are refused
-because each game needs its own). Each has its own port, logs and supervisor, and a bot that exits with an error is
-restarted after 15 seconds. Terminal lines name their game. The first game is only launched while CommunicationMod
-is set up for the relay (`sts1-setup` fixes it).
+**Game updates.** When the game's files change, the bridge is rebuilt before the next launch; when SMAPI reports it
+failed to load, it is rebuilt and retried with growing pauses (5 minutes, up to hourly).
 
 ## Running 24/7
 
-`systemd/sts2bot.service` is a user service that restarts the bot and blocks idle sleep (install steps are at the top
-of the file; Steam must log in without a password). Add `--game both` to `ExecStart` to run both games.
-
 ```sh
-sts2bot service status|start|stop|enable|disable
+target/release/sdvbot service install    # writes ~/.config/systemd/user/sdvbot.service for this checkout
+target/release/sdvbot service enable     # now and at every login
+target/release/sdvbot service status|start|stop|disable
 ```
 
-`stop` lasts until the next login, `disable` until you `enable` it again. Killing the process is not enough: the
-service restarts it.
-
-On a laptop, `--game both` stops both bots and games when the battery falls under 50% and starts them again once it
-is charged to 90% (`both::BATTERY_LOW`, `BATTERY_HIGH`).
+The unit restarts the bot if it exits and keeps the machine from idling to sleep (`systemd-inhibit`). Under systemd
+the game is started in a scope of its own, so restarting the bot's service leaves the game running. Killing the bot's
+process is not enough to stop it: the unit restarts it.
 
 ## Options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--game` | `sts2` | `sts2`, `sts1` or `both` |
-| `--character` | `auto` | `auto`/`random` (lowest ascension first), a character id, or `cycle` |
-| `--first CHARACTER` | - | with `auto`: this character until its own epochs are earned |
-| `--runs N` | forever | stop after N runs (per game with `both`) |
-| `--no-tuning` | off | always play the default settings (each game's best in the model runs, `learn.GAME_DEFAULTS`) |
-| `--no-launch` | off | never start or kill the game |
-| `--launch-cmd` | the game binary, else `steam -applaunch 2868840` | how to start the game |
-| `--fast-mode` | `instant` | animation speed (`instant`, `fast`, `normal`, `keep`) |
-| `--time-scale` / `--sts1-time-scale` | `3` / `8` | how much faster the game clock runs (`1`: leave it) |
-| `--full-graphics` | off | keep the normal window and graphics (default: maximised, no AA, uncapped fps) |
-| `--small-window` / `--windowed` | off | a 960x540 window / a maximised window instead of full screen |
-| `--stuck-timeout` | `300` | seconds without change before the game is restarted |
-| `--host`, `--port` | `127.0.0.1`, `15526` (`15527` for sts1) | where the mod or relay listens |
-| `--log-dir` | `~/.local/state/sts2bot` (`sts1/` below it) | logs and what is learned |
-| `-v` | off | log every action (the analysis scripts need it) |
+| `--days N` | forever | stop after N more in-game days |
+| `--save FOLDER` | the most recently played | which save to load |
+| `--farmer NAME`, `--farm NAME` | `Rusty`, `Ferris` | names for a new farm |
+| `--no-launch` | off | never start or stop the game (start it yourself through SMAPI) |
+| `--no-heal` | off | never rebuild the bridge by itself |
+| `--launch-cmd CMD` | SMAPI, else Steam | how to start the game |
+| `--game-dir DIR` | `$SDV_GAME_DIR`, else Steam's folder | where the game is |
+| `--no-tuning` | off | always play the planner's default settings |
+| `--stuck-timeout S` | `240` | seconds without any change before the bot counts as stuck (it drops the task, then goes to bed, then restarts the game) |
+| `--host`, `--port` | `127.0.0.1`, `15540` | where the bridge listens (also set in the mod's `config.json`) |
+| `--log-dir DIR` | `~/.local/state/sdvbot` | logs and what is learned |
+| `-v` | off | log every action |
 
-## Logs and analysis
+## Logs and learning
 
-`bot.log` (rotated at 20 MB), `runs.jsonl` (one line per run: character, result, floor, relics, deck, picks, settings),
-`fights.jsonl` (every fight: deck, enemies, rounds, HP before and after), `card_stats.json`, `tuning.json`.
-
-| Script | Shows |
-|---|---|
-| `scripts fightlog COMMAND` | read `bot.log` fight by fight: `bosses`, `costs`, `show 'YYYY-MM-DD HH:MM'`, `knobs`, `deaths`, `pace`, `rooms SETTING`, `bosspace`, `reads`, `unplayed`, `surprises`, `idle`, `powers`, `events`, `pit`, `crabs`, `artifact`, `ancients`, `wiki` |
-| `scripts decklog [bosses]` | what a fight costs against what the deck holds (`fights.jsonl`) |
-| `scripts relearn` | rebuild `card_stats.json` from `runs.jsonl` |
-| `scripts demonfight`, `crabfight`, `kinfight`, `knightfight`, `roomfight`, `bosses/NAME` (`aeonfight`, `bowlfight`, `giantfight`, `matriarchfight`, `queenfight`, `sadfight`, `subjectfight`) | model fights: one boss or room played by the real planner thousands of times (most take `NAME=VALUE` to try a constant); `demonfight` also solves the Knowledge Demon exactly |
-| `scripts demon/*`, `scripts audit/*` | relic and affliction prices at the Demon; cards played for nothing and text the parser misreads; what the model runs do with each card's text (`audit/simcards`) |
-
-## Model runs
-
-`src/sim/` plays whole runs of either game with every decision made by the bot's own code: the combat planner, the
-map, reward, shop, rest-site, event and selection handlers, and the tuned settings. The engine knows cards by their
-text (the first game's from the bot's tables, Slay the Spire 2's from `src/sim/content/sts2_data.json`, extracted from
-the game by Spire Codex), monsters by their move tables, and a common subset of relics and potions.
-
-```sh
-sim run --game sts1 --character all --runs 1000 --vary --out runs.jsonl   # --vary: random settings per run
-sim run --game sts2 --character NECROBINDER --runs 200 --ascension 5
-sim report runs.jsonl                                                     # by character, setting, boss, card
-sim trace                                                                 # one hash per character
-sim prior sts2.jsonl sts1.jsonl --out src/run/model_cards.json         # the card table the bot reads
-sim prior runs.jsonl --onto src/run/model_cards.json --out new.json     # ... corrected by runs that played it
-sim run --game sts2 --runs 400 --vary --only model_table,caution --alt-cards new.json   # vary only these; two tables (more: a,b)
-sim run --game sts1 --runs 400 --vary --only caution,belt_spare --grid caution=1,1.35      # caution drawn from these values only
-sim run --game sts2 --runs 300 --ascension 9 --set ERUPTION=0                              # a name in capitals: a constant of the planner
-```
-
-`trace` hashes every decision of seeded runs: a change that should not alter behaviour must leave the hashes as they
-were. Results and limits: [docs/strategy/simulation.md](docs/strategy/simulation.md).
+In the log directory: `bot.log` (rotated at 20 MB), `game.log` (the game's output), `days.jsonl` (one line per day:
+date, money, Perfection, what was done, the settings), `seasons.jsonl` (each season's settings and what it gained),
+`memory.json` (the farm plot and where the chest and machines are), `data/` (the game data last read from the bridge).
 
 ## Development
 
 ```sh
-cargo test                    # against fake games: the bot loop, the StS1 relay, the planner, the model runs
-cargo test --release -- --ignored   # the long ones: hundreds more seeded model runs
-sim trace                     # unchanged hashes = unchanged decisions
+cargo test --release           # unit tests beside the code, and tests/all: the bot loop against a fake game, the
+                               # supervisor against a fake machine, the size caps
+DAYS=3 cargo test --release --test all debug_trace -- --ignored --nocapture   # a traced run against the fake game
+(cd bridge && dotnet build -c Release "-p:GamePath=$HOME/.local/share/Steam/steamapps/common/Stardew Valley")
 ```
 
-`tests/all/test_size.rs` keeps source files under 2000 lines, directories under 20 files and `tests/golden/` under
-100 MB in all (53 MB on 2026-11-28).
-
-`tests/golden/` holds recorded answers (card readings, planner choices, whole bot sessions, the decisions of seeded
-model runs): the tests replay them and compare exactly. After a change that is meant to alter decisions, write the
-recorded runs again with `cargo test --release -- --ignored rewrite_the_golden_runs` and read the diff.
-Strategy notes for both games are in [docs/strategy/](docs/strategy/).
+`tests/all/test_size.rs` keeps source files under 1,500 lines and directories under 15 files.
+Notes on the plan and its open questions: [docs/strategy.md](docs/strategy.md).
 
 ## Uninstall
 
 ```sh
+target/release/sdvbot service disable    # if it was enabled
 scripts/install_mod.sh --remove
 ```

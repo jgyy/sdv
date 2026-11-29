@@ -1,0 +1,257 @@
+// The menu on screen, described for the bot, and the actions on menus: answering questions, clicking through
+// dialogue, closing letters (taking what they hold), level-ups, chests, the end-of-day summary, shops.
+
+using System;
+using System.Linq;
+using Microsoft.Xna.Framework;
+using Newtonsoft.Json.Linq;
+using StardewModdingAPI;
+using StardewValley;
+using StardewValley.Menus;
+
+namespace SdvBotBridge
+{
+    internal static class Menus
+    {
+        public static JToken Describe(IClickableMenu menu)
+        {
+            if (menu == null)
+                return JValue.CreateNull();
+            var o = new JObject { ["type"] = menu.GetType().Name };
+            switch (menu)
+            {
+                case DialogueBox db:
+                    o["text"] = db.getCurrentString() ?? "";
+                    if (db.isQuestion && db.responses != null)
+                        o["responses"] = new JArray(db.responses.Select(r => new JObject { ["key"] = r.responseKey, ["text"] = r.responseText }));
+                    o["question"] = Game1.currentLocation?.lastQuestionKey ?? "";
+                    break;
+                case LetterViewerMenu lv:
+                    o["text"] = lv.mailTitle ?? "";
+                    o["items"] = lv.itemsToGrab?.Count(c => c.item != null) ?? 0;
+                    o["recipe"] = lv.learnedRecipe ?? "";
+                    break;
+                case LevelUpMenu lu:
+                    o["professions"] = lu.isProfessionChooser ? new JArray(Professions(lu)) : new JArray();
+                    break;
+                case ShopMenu sm:
+                    o["shop"] = sm.ShopId ?? "";
+                    o["stock"] = Stock(sm);
+                    break;
+                case ItemGrabMenu ig:
+                    var inv = ig.ItemsToGrabMenu?.actualInventory;
+                    o["items"] = inv == null ? new JArray() : new JArray(inv.Select((it, i) => (JToken)Util.ItemJson(it, i) ?? JValue.CreateNull()));
+                    o["shipping"] = ig.shippingBin;
+                    break;
+                case JunimoNoteMenu jm:
+                    o["area"] = jm.whichArea;
+                    o["page"] = jm.specificBundlePage;
+                    break;
+            }
+            return o;
+        }
+
+        /// <summary>The two professions a level-up offers (the game keeps them private).</summary>
+        private static System.Collections.Generic.List<int> Professions(LevelUpMenu lu)
+        {
+            return ModEntry.Instance.Helper.Reflection.GetField<System.Collections.Generic.List<int>>(lu, "professionsToChoose").GetValue() ?? new System.Collections.Generic.List<int>();
+        }
+
+        private static bool KnowsRecipe(string name)
+        {
+            var p = Game1.player;
+            string bare = name.EndsWith(" Recipe") ? name.Substring(0, name.Length - 7) : name;
+            return p.cookingRecipes.ContainsKey(name) || p.craftingRecipes.ContainsKey(name) || p.cookingRecipes.ContainsKey(bare) || p.craftingRecipes.ContainsKey(bare);
+        }
+
+        private static JArray Stock(ShopMenu sm)
+        {
+            var a = new JArray();
+            foreach (var s in sm.forSale)
+            {
+                if (!sm.itemPriceAndStock.TryGetValue(s, out var info))
+                    continue;
+                a.Add(new JObject
+                {
+                    ["id"] = s.QualifiedItemId,
+                    ["name"] = s.Name,
+                    ["display"] = s.DisplayName,
+                    ["price"] = info.Price,
+                    ["stock"] = info.Stock,
+                    ["trade"] = info.TradeItem,
+                    ["recipe"] = s.IsRecipe,
+                    ["known"] = s.IsRecipe && KnowsRecipe(s.Name),
+                });
+            }
+            return a;
+        }
+
+        private static void Click(IClickableMenu menu, ClickableComponent c)
+        {
+            if (c != null)
+                menu.receiveLeftClick(c.bounds.Center.X, c.bounds.Center.Y, true);
+        }
+
+        public static JObject Answer(string key)
+        {
+            if (!(Game1.activeClickableMenu is DialogueBox db) || !db.isQuestion || db.responses == null)
+                return Util.Error("no question on screen");
+            int i = Array.FindIndex(db.responses, r => r.responseKey == key);
+            if (i < 0)
+                return Util.Error($"no answer {key}");
+            if (db.transitioning)
+                return Util.Error("the question is still opening");
+            db.safetyTimer = 0;
+            db.selectedResponse = i;
+            // the first click may only finish writing out the text
+            for (int n = 0; n < 2 && Game1.activeClickableMenu == db && !db.transitioning; n++)
+            {
+                db.selectedResponse = i;
+                db.receiveLeftClick(0, 0, true);
+            }
+            return Util.Ok($"answered {key}");
+        }
+
+        public static JObject Click()
+        {
+            var menu = Game1.activeClickableMenu;
+            if (menu is DialogueBox db)
+            {
+                if (db.transitioning)
+                    return Util.Ok("opening");
+                db.safetyTimer = 0;
+                db.receiveLeftClick(0, 0, true);
+                return Util.Ok();
+            }
+            if (menu == null && Game1.eventUp && Game1.CurrentEvent != null)
+            {
+                var t = Game1.player.TilePoint;
+                Game1.CurrentEvent.receiveActionPress(t.X, t.Y);
+                return Util.Ok();
+            }
+            if (menu != null)
+            {
+                menu.receiveLeftClick(menu.xPositionOnScreen + menu.width / 2, menu.yPositionOnScreen + menu.height / 2, true);
+                return Util.Ok();
+            }
+            return Util.Error("nothing to click");
+        }
+
+        public static JObject Close()
+        {
+            var menu = Game1.activeClickableMenu;
+            if (menu == null)
+                return Util.Error("no menu");
+            var p = Game1.player;
+            if (menu is LetterViewerMenu lv && lv.itemsToGrab != null)
+            {
+                foreach (var c in lv.itemsToGrab)
+                {
+                    if (c.item == null)
+                        continue;
+                    if (!p.addItemToInventoryBool(c.item))
+                        Game1.createItemDebris(c.item, p.getStandingPosition(), p.FacingDirection);
+                    c.item = null;
+                }
+            }
+            if (menu is DialogueBox db)
+            {
+                db.closeDialogue();
+                return Util.Ok();
+            }
+            menu.exitThisMenu();
+            if (Game1.activeClickableMenu == menu)
+                Game1.exitActiveMenu();
+            return Util.Ok();
+        }
+
+        /// <summary>The OK of a summary: the end-of-day shipping screen, a level-up without a choice.</summary>
+        public static JObject Ok()
+        {
+            switch (Game1.activeClickableMenu)
+            {
+                case ShippingMenu sm:
+                    Click(sm, sm.okButton);
+                    return Util.Ok();
+                case LevelUpMenu lu:
+                    if (lu.isProfessionChooser)
+                        return Util.Error("choose a profession first");
+                    lu.okButtonClicked();
+                    return Util.Ok();
+                case null:
+                    return Util.Error("no menu");
+                default:
+                    return Close();
+            }
+        }
+
+        public static JObject LevelUp(int profession)
+        {
+            if (!(Game1.activeClickableMenu is LevelUpMenu lu) || !lu.isProfessionChooser)
+                return Util.Error("no profession to choose");
+            int i = Professions(lu).IndexOf(profession);
+            if (i < 0)
+                return Util.Error($"profession {profession} is not offered");
+            Click(lu, i == 0 ? lu.leftProfession : lu.rightProfession);
+            return Util.Ok();
+        }
+
+        public static JObject GrabAll()
+        {
+            if (!(Game1.activeClickableMenu is ItemGrabMenu ig) || ig.ItemsToGrabMenu == null)
+                return Util.Error("no chest open");
+            var p = Game1.player;
+            var inv = ig.ItemsToGrabMenu.actualInventory;
+            int taken = 0;
+            for (int i = 0; i < inv.Count; i++)
+            {
+                var it = inv[i];
+                if (it == null || !p.couldInventoryAcceptThisItem(it))
+                    continue;
+                inv[i] = null;
+                p.addItemToInventoryBool(it);
+                ig.behaviorOnItemGrab?.Invoke(it, p);
+                taken++;
+            }
+            return new JObject { ["status"] = "ok", ["taken"] = taken };
+        }
+
+        public static JObject Buy(JObject body)
+        {
+            if (!(Game1.activeClickableMenu is ShopMenu sm))
+                return Util.Error("no shop open");
+            string id = Util.Str(body, "id");
+            string name = Util.Str(body, "name");
+            int count = Math.Max(1, Util.Int(body, "count", 1));
+            var item = sm.forSale.FirstOrDefault(s => !string.IsNullOrEmpty(id) && s.QualifiedItemId == id)
+                       ?? sm.forSale.FirstOrDefault(s => !string.IsNullOrEmpty(name) && (string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase) || string.Equals(s.DisplayName, name, StringComparison.OrdinalIgnoreCase)));
+            if (item == null)
+                return Util.Error($"the shop has no {id}{name}");
+            var p = Game1.player;
+            int before = p.Money;
+            var purchase = ModEntry.Instance.Helper.Reflection.GetMethod(sm, "tryToPurchaseItem");
+            int bought = 0;
+            while (bought < count && sm.itemPriceAndStock.ContainsKey(item))
+            {
+                int stack = Math.Min(count - bought, Math.Max(1, item.maximumStackSize()));
+                int money = p.Money;
+                purchase.Invoke<bool>(item, sm.heldItem, stack, 0, 0);
+                if (sm.heldItem is Item held)
+                {
+                    if (p.addItemToInventoryBool(held))
+                        sm.heldItem = null;
+                    else
+                        break;
+                }
+                if (p.Money == money && sm.heldItem == null && !(item is Item i && i.IsRecipe))
+                    break;
+                bought += stack;
+                if (item.IsRecipe || item is StardewValley.Tool)
+                    break;
+            }
+            if (p.Money == before)
+                return Util.Error("could not buy (money, stock or space)");
+            return new JObject { ["status"] = "ok", ["bought"] = bought, ["money"] = p.Money };
+        }
+    }
+}

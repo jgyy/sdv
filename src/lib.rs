@@ -1,25 +1,30 @@
-//! A bot that plays Slay the Spire 2 (or the first Slay the Spire) around the clock, and the model runs (`sim`)
-//! that play whole runs of either game with the bot's own code.
+//! A bot that plays Stardew Valley around the clock and works towards 100% Perfection.
+//!
+//! The game runs a small SMAPI mod (`bridge/`) that reports what the bot can see and carries out simple actions
+//! (walk this path, use the tool in front, open this shop, buy this item). Every decision is made here, in Rust:
+//!
+//! - [`world`] reads the game's state, [`data`] the game's own data files (crops, fish, recipes, bundles, gift tastes),
+//! - [`plan`] turns what Perfection still needs into goals and each morning into a day of tasks,
+//! - [`tasks`] carries out one task at a time (farm chores, fishing, mining, gifts, shops, crafting, donations),
+//! - [`nav`] finds paths inside a location and routes between locations,
+//! - [`learn`] tunes the planner's judgement calls from how much Perfection each season gained,
+//! - [`supervisor`] keeps the game and the bot alive (launch, freeze and crash detection, mod rebuilds).
 
-#![allow(clippy::too_many_arguments, clippy::type_complexity, non_snake_case, non_upper_case_globals)]
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
-pub mod logging;
 pub mod base;
-pub mod tunable;
+pub mod logging;
 
 pub mod bot;
-pub mod cards;
 pub mod cli;
 pub mod client;
-pub mod fight;
-pub mod fightrecord;
-pub mod games;
+pub mod data;
 pub mod learn;
-pub mod run;
-pub mod scripts;
+pub mod nav;
+pub mod plan;
 pub mod service;
-pub mod sim;
 pub mod supervisor;
+pub mod tasks;
+pub mod world;
 
-/// What the bot does next: the action's name and its parameters (`("play_card", {"card_index": 2, "target": "JAW_WORM_0"})`).
-pub type Action = (String, serde_json::Value);
+pub use client::{Action, Game, GameUnavailable};

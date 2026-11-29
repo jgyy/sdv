@@ -1,0 +1,10 @@
+{
+  "Name": "SdvBot Bridge",
+  "Author": "jgyy",
+  "Version": "0.1.0",
+  "Description": "Lets the sdvbot Rust bot see and play the game over a local HTTP connection (127.0.0.1:15540). It makes no decisions itself.",
+  "UniqueID": "jgyy.SdvBotBridge",
+  "EntryDll": "SdvBotBridge.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

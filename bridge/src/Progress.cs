@@ -1,0 +1,159 @@
+// GET /progress: what Perfection is made of, counted the way the game counts it (Utility.percentGameComplete and the
+// functions it calls). GET /npcs: where every villager is and how the player stands with them.
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using StardewValley;
+using StardewValley.Extensions;
+using StardewValley.GameData.Objects;
+using StardewValley.ItemTypeDefinitions;
+using StardewValley.Locations;
+using SObject = StardewValley.Object;
+
+namespace SdvBotBridge
+{
+    internal static class Progress
+    {
+        public static readonly string[] Stardrops = { "CF_Fair", "CF_Fish", "CF_Mines", "CF_Sewer", "museumComplete", "CF_Spouse", "CF_Statue" };
+
+        private static JObject Collection(IEnumerable<string> done, IEnumerable<string> missing) => new JObject { ["done"] = new JArray(done), ["missing"] = new JArray(missing) };
+
+        public static JObject Report()
+        {
+            var p = Game1.player;
+            var objects = ItemRegistry.GetObjectTypeDefinition().GetAllData().ToList();
+            // shipping collection
+            var shipDone = new List<string>();
+            var shipMissing = new List<string>();
+            foreach (var d in objects)
+            {
+                if (!SObject.isPotentialBasicShipped(d.ItemId, d.Category, d.ObjectType))
+                    continue;
+                (p.basicShipped.ContainsKey(d.ItemId) ? shipDone : shipMissing).Add(d.ItemId);
+            }
+            // fish
+            var fishDone = new List<string>();
+            var fishMissing = new List<string>();
+            foreach (var d in objects)
+            {
+                if (d.ObjectType != "Fish" || (d.RawData is ObjectData od && od.ExcludeFromFishingCollection))
+                    continue;
+                (p.fishCaught.ContainsKey(d.QualifiedItemId) ? fishDone : fishMissing).Add(d.ItemId);
+            }
+            // cooking: by what each recipe makes
+            var cookDone = new List<string>();
+            var cookMissing = new List<string>();
+            foreach (var pair in CraftingRecipe.cookingRecipes)
+            {
+                string[] fields = pair.Value.Split('/');
+                string yields = fields.Length > 2 ? fields[2].Split(' ')[0] : "";
+                (p.recipesCooked.ContainsKey(yields) ? cookDone : cookMissing).Add(pair.Key);
+            }
+            // crafting
+            var craftDone = new List<string>();
+            var craftMissing = new List<string>();
+            foreach (var name in CraftingRecipe.craftingRecipes.Keys)
+            {
+                if (name == "Wedding Ring")
+                    continue;
+                (p.craftingRecipes.TryGetValue(name, out int n) && n > 0 ? craftDone : craftMissing).Add(name);
+            }
+            // friends
+            var friends = new JArray();
+            foreach (var pair in Game1.characterData)
+            {
+                var data = pair.Value;
+                bool counts = data.PerfectionScore && !GameStateQuery.IsImmutablyFalse(data.CanSocialize);
+                p.friendshipData.TryGetValue(pair.Key, out var f);
+                int max = data.CanBeRomanced ? 2000 : 2500;
+                friends.Add(new JObject
+                {
+                    ["name"] = pair.Key,
+                    ["points"] = f?.Points ?? 0,
+                    ["max"] = max,
+                    ["gifts_week"] = f?.GiftsThisWeek ?? 0,
+                    ["gifted_today"] = (f?.GiftsToday ?? 0) > 0,
+                    ["talked_today"] = f?.TalkedToToday ?? false,
+                    ["status"] = f == null ? "" : f.Status.ToString().ToLowerInvariant(),
+                    ["perfection"] = counts,
+                    ["met"] = f != null,
+                });
+            }
+            // monsters
+            var monsters = new JArray();
+            foreach (var pair in DataLoader.MonsterSlayerQuests(Game1.content))
+            {
+                int killed = pair.Value.Targets?.Sum(t => Game1.stats.getMonstersKilled(t)) ?? 0;
+                monsters.Add(new JObject { ["key"] = pair.Key, ["killed"] = killed, ["count"] = pair.Value.Count });
+            }
+            // the Community Center
+            var bundles = new JObject();
+            foreach (var pair in Game1.netWorldState.Value.Bundles.Pairs)
+                bundles[pair.Key.ToString()] = new JArray(pair.Value);
+            var cc = Game1.getLocationFromName("CommunityCenter") as CommunityCenter;
+            // the museum
+            var museum = Game1.getLocationFromName("ArchaeologyHouse") as LibraryMuseum;
+            var donated = museum?.museumPieces.Values.ToList() ?? new List<string>();
+            var museumMissing = objects.Where(d => LibraryMuseum.IsItemSuitableForDonation(d.QualifiedItemId, true)).Select(d => d.ItemId);
+            var flags = new JArray(Snapshot.Flags.Where(f => p.mailReceived.Contains(f) || Game1.MasterPlayer.mailReceived.Contains(f)));
+            if (p.eventsSeen.Contains("611439"))
+                flags.Add("ccIntroSeen");
+            return new JObject
+            {
+                ["percent"] = Utility.percentGameComplete(),
+                ["shipped"] = Collection(shipDone, shipMissing),
+                ["fish"] = Collection(fishDone, fishMissing),
+                ["cooking"] = new JObject { ["done"] = new JArray(cookDone), ["missing"] = new JArray(cookMissing), ["known"] = new JArray(p.cookingRecipes.Keys) },
+                ["crafting"] = new JObject { ["done"] = new JArray(craftDone), ["missing"] = new JArray(craftMissing), ["known"] = new JArray(p.craftingRecipes.Keys) },
+                ["friends"] = friends,
+                ["farmer_level"] = p.Level,
+                ["stardrops"] = new JObject(Stardrops.Select(s => new JProperty(s, p.hasOrWillReceiveMail(s)))),
+                ["walnuts"] = Game1.netWorldState.Value.GoldenWalnutsFound,
+                ["obelisks"] = Utility.GetObeliskTypesBuilt(),
+                ["gold_clock"] = Game1.IsBuildingConstructed("Gold Clock"),
+                ["monsters"] = monsters,
+                ["monsters_done"] = p.hasCompletedAllMonsterSlayerQuests.Value,
+                ["cc"] = new JObject
+                {
+                    ["bundles"] = bundles,
+                    ["areas"] = cc == null ? new JArray() : new JArray(cc.areasComplete.ToArray()),
+                    ["unlocked"] = p.mailReceived.Contains("ccDoorUnlock") && p.eventsSeen.Contains("611439"),
+                    ["can_read"] = p.hasOrWillReceiveMail("canReadJunimoText"),
+                    ["joja"] = p.mailReceived.Contains("JojaMember"),
+                    ["complete"] = cc != null && cc.areAllAreasComplete(),
+                },
+                ["museum"] = Collection(donated, museumMissing),
+                ["money"] = p.Money,
+                ["earned"] = (long)p.totalMoneyEarned,
+                ["flags"] = flags,
+            };
+        }
+
+        public static JObject Npcs()
+        {
+            var list = new JArray();
+            var p = Game1.player;
+            Utility.ForEachVillager(npc =>
+            {
+                p.friendshipData.TryGetValue(npc.Name, out var f);
+                list.Add(new JObject
+                {
+                    ["name"] = npc.Name,
+                    ["location"] = npc.currentLocation?.NameOrUniqueName ?? "",
+                    ["x"] = npc.TilePoint.X,
+                    ["y"] = npc.TilePoint.Y,
+                    ["talked_today"] = f?.TalkedToToday ?? false,
+                    ["gifted_today"] = (f?.GiftsToday ?? 0) > 0,
+                    ["gifts_week"] = f?.GiftsThisWeek ?? 0,
+                    ["points"] = f?.Points ?? 0,
+                    ["birthday"] = npc.isBirthday(),
+                    ["can_gift"] = npc.CanReceiveGifts(),
+                });
+                return true;
+            }, false);
+            return new JObject { ["npcs"] = list };
+        }
+    }
+}

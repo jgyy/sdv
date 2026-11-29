@@ -1,0 +1,337 @@
+//! The farm chores: harvest what is ready, water what is dry, clear dead crops, and clear, till and plant the plot with
+//! the seeds carried. Each step picks the nearest job of the most urgent kind.
+
+use std::collections::HashSet;
+
+use crate::nav::{Avoid, Distances};
+use crate::tasks::plot;
+use crate::tasks::{busy, interact, place, use_tool, Ctx, GoTo, Step, Task};
+use crate::world::map::{distance, Grid, Tile};
+use crate::world::{Item, Pos, Tool, World};
+
+/// Stamina (share of the maximum) kept back: below it only harvesting goes on.
+pub const RESERVE: f64 = 0.12;
+/// Below this share no new ground is cleared or tilled (watering what is planted comes first).
+pub const BREAK_GROUND: f64 = 0.35;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Job {
+    Harvest,
+    /// a crop the scythe harvests (wheat, amaranth ...)
+    Scythe,
+    Water,
+    /// fill the watering can at this water tile
+    Refill,
+    /// a dead crop
+    ClearDead,
+    Clear(Tool),
+    Till,
+    Plant,
+}
+
+impl Job {
+    /// Lower is more urgent.
+    fn rank(self) -> i64 {
+        match self {
+            Job::Harvest | Job::Scythe => 0,
+            Job::Refill => 1,
+            Job::Water => 1,
+            Job::ClearDead => 2,
+            Job::Plant => 3,
+            Job::Till => 4,
+            Job::Clear(_) => 5,
+        }
+    }
+}
+
+/// The scythe (a weapon to the game).
+pub fn scythe(world: &World) -> Option<&Item> {
+    world.items().filter(|i| i.name.contains("Scythe")).max_by_key(|i| i.price)
+}
+
+/// A seed carried that can still be harvested this season if planted today.
+pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData) -> Option<&'a Item> {
+    let season = world.clock.season;
+    let day = world.clock.day;
+    world
+        .items()
+        .filter(|i| i.is_seed())
+        .filter(|i| ctx_data.crops.by_seed(&i.id).is_some_and(|c| c.harvests(c.days_available(season, day), 0.0) > 0))
+        .max_by_key(|i| ctx_data.crops.by_seed(&i.id).map_or(0, |c| c.sell))
+}
+
+/// Every job on the farm now, with the tile it is done on.
+pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>, skip: &HashSet<Pos>) -> Vec<(Job, Pos)> {
+    let mut out = Vec::new();
+    let energy = world.player.energy();
+    let rain = world.clock.weather.wet() || !world.here.outdoors;
+    let can = world.tool(Tool::WateringCan);
+    for d in &world.here.dirt {
+        let at = (d.x, d.y);
+        if skip.contains(&at) {
+            continue;
+        }
+        match &d.crop {
+            Some(c) if c.dead => {
+                if energy > RESERVE {
+                    out.push((Job::ClearDead, at));
+                }
+            }
+            Some(c) if c.ready => out.push((if c.scythe { Job::Scythe } else { Job::Harvest }, at)),
+            Some(_) if !d.watered && !rain && can.is_some() && energy > RESERVE => out.push((Job::Water, at)),
+            _ => {}
+        }
+    }
+    if energy > BREAK_GROUND && seed.is_some() {
+        for &at in plot_tiles {
+            if skip.contains(&at) {
+                continue;
+            }
+            match world.here.dirt_at(at.0, at.1) {
+                Some(d) if d.crop.is_none() => out.push((Job::Plant, at)),
+                Some(_) => {}
+                None => match grid.at(at.0, at.1) {
+                    Tile::Soil if world.tool(Tool::Hoe).is_some() => out.push((Job::Till, at)),
+                    Tile::Weed => out.push((Job::Clear(Tool::Weapon), at)),
+                    Tile::Stone if world.tool(Tool::Pickaxe).is_some() => out.push((Job::Clear(Tool::Pickaxe), at)),
+                    Tile::Twig if world.tool(Tool::Axe).is_some() => out.push((Job::Clear(Tool::Axe), at)),
+                    _ => {}
+                },
+            }
+        }
+    }
+    out
+}
+
+/// The nearest water tile to fill the watering can at.
+pub fn nearest_water(grid: &Grid, dist: &Distances) -> Option<Pos> {
+    let mut best: Option<(i64, Pos)> = None;
+    for y in 0..grid.h {
+        for x in 0..grid.w {
+            if grid.water(x, y) {
+                if let Some(d) = dist.next_to((x, y)) {
+                    if best.is_none_or(|(b, _)| d < b) {
+                        best = Some((d, (x, y)));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+pub struct Chores {
+    pub location: String,
+    goto: Option<GoTo>,
+    job: Option<(Job, Pos)>,
+    tries: i64,
+    skip: HashSet<Pos>,
+    deadline: i64,
+    /// tool uses sent (for the log)
+    pub actions: i64,
+}
+
+impl Chores {
+    pub fn new(deadline: i64) -> Chores {
+        Chores::at("Farm", deadline)
+    }
+
+    pub fn at(location: &str, deadline: i64) -> Chores {
+        Chores { location: location.to_string(), goto: None, job: None, tries: 0, skip: HashSet::new(), deadline, actions: 0 }
+    }
+
+    /// The step that does `job` on `at`, standing next to it.
+    fn act(&mut self, job: Job, at: Pos, world: &World, seed: Option<&Item>) -> Step {
+        let slot_of = |tool: Tool| world.tool(tool).map(|t| t.slot);
+        let step = match job {
+            Job::Harvest => Some(interact(at, None)),
+            Job::Scythe | Job::ClearDead | Job::Clear(Tool::Weapon) => {
+                scythe(world).map(|s| use_tool(s.slot, at)).or_else(|| slot_of(Tool::Hoe).map(|s| use_tool(s, at)))
+            }
+            Job::Water | Job::Refill => slot_of(Tool::WateringCan).map(|s| use_tool(s, at)),
+            Job::Till => slot_of(Tool::Hoe).map(|s| use_tool(s, at)),
+            Job::Clear(tool) => slot_of(tool).map(|s| use_tool(s, at)),
+            Job::Plant => seed.map(|s| place(s.slot, at)),
+        };
+        self.actions += 1;
+        step.unwrap_or_else(|| {
+            self.skip.insert(at);
+            Step::Wait(0.0)
+        })
+    }
+}
+
+impl Task for Chores {
+    fn name(&self) -> String {
+        format!("chores on the {}", self.location)
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        Some(self.deadline)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let world = ctx.world;
+        if world.player.location != self.location {
+            let goto = self.goto.get_or_insert_with(|| GoTo::location(&self.location));
+            return match goto.step(ctx) {
+                Step::Done => {
+                    self.goto = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            };
+        }
+        let grid = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        // walking to a job: keep walking unless the job is gone
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(why) => {
+                    self.goto = None;
+                    if let Some((_, at)) = self.job.take() {
+                        self.skip.insert(at);
+                    }
+                    crate::log_debug!(crate::logging::Logger::new("sdvbot.farm"), "skipping a job: {why}");
+                    return Step::Wait(0.0);
+                }
+                other => return other,
+            }
+        }
+        let plot_tiles = plot::from_json(ctx.mem.recall("plot"));
+        let seed = plantable_seed(world, ctx.data);
+        // the job in hand: done once the tile no longer needs it
+        let all = jobs(world, &grid, &plot_tiles, seed, &self.skip);
+        if let Some((job, at)) = self.job {
+            let still = job == Job::Refill || all.iter().any(|(j, p)| *j == job && *p == at);
+            if !still {
+                self.job = None;
+                self.tries = 0;
+            } else if distance(world.player.pos(), at) == 1 {
+                self.tries += 1;
+                if self.tries > 3 {
+                    self.skip.insert(at);
+                    self.job = None;
+                    self.tries = 0;
+                    return Step::Wait(0.0);
+                }
+                if job == Job::Refill {
+                    self.job = None;
+                }
+                ctx.maps.touch(&self.location);
+                return self.act(job, at, world, seed);
+            }
+        }
+        let dist = Distances::new(&grid, world.player.pos(), &Avoid::none());
+        // the watering can is empty and there is watering to do: fill it first
+        let can_empty = world.tool(Tool::WateringCan).is_some_and(|c| c.water <= 0 && c.water_max > 0);
+        if can_empty && all.iter().any(|(j, _)| *j == Job::Water) {
+            match nearest_water(&grid, &dist) {
+                Some(water) => {
+                    self.job = Some((Job::Refill, water));
+                    self.goto = Some(GoTo::next_to(&self.location, water));
+                    return Step::Wait(0.0);
+                }
+                None => {
+                    // no water in reach: water nothing today
+                    for (j, p) in &all {
+                        if *j == Job::Water {
+                            self.skip.insert(*p);
+                        }
+                    }
+                }
+            }
+        }
+        let Some(rank) = all.iter().filter(|(j, _)| !(*j == Job::Water && can_empty)).map(|(j, _)| j.rank()).min() else {
+            return Step::Done;
+        };
+        let candidates: Vec<&(Job, Pos)> = all.iter().filter(|(j, _)| j.rank() == rank && !(*j == Job::Water && can_empty)).collect();
+        let Some((&(job, at), _)) = dist.nearest_next_to(candidates, |(_, p)| *p) else {
+            // none of them can be reached
+            for (_, p) in all.iter().filter(|(j, _)| j.rank() == rank) {
+                self.skip.insert(*p);
+            }
+            return Step::Wait(0.0);
+        };
+        self.job = Some((job, at));
+        self.tries = 0;
+        if distance(world.player.pos(), at) == 1 {
+            ctx.maps.touch(&self.location);
+            return self.act(job, at, world, seed);
+        }
+        self.goto = Some(GoTo::next_to(&self.location, at));
+        Step::Wait(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn world(stamina: f64, weather: &str) -> World {
+        World::parse(&json!({
+            "ready": true,
+            "time": {"time": 700, "day": 2, "season": "spring", "weather": weather},
+            "player": {"location": "Farm", "x": 5, "y": 5, "stamina": stamina, "max_stamina": 270, "can_move": true},
+            "inventory": [
+                {"slot": 0, "id": "(T)Hoe", "type": "tool", "tool": "Hoe"},
+                {"slot": 1, "id": "(T)WateringCan", "type": "tool", "tool": "WateringCan", "water": 40, "water_max": 40},
+                {"slot": 2, "id": "(T)Pickaxe", "type": "tool", "tool": "Pickaxe"},
+                {"slot": 3, "id": "(W)47", "name": "Scythe", "type": "tool"},
+                {"slot": 4, "id": "(O)472", "name": "Parsnip Seeds", "type": "object", "category": -74, "stack": 5}
+            ],
+            "here": {"name": "Farm", "farm": true, "outdoors": true, "dirt": [
+                {"x": 6, "y": 5, "watered": false, "crop": {"seed": "472", "harvest": "24", "ready": false}},
+                {"x": 7, "y": 5, "watered": false, "crop": {"seed": "472", "harvest": "24", "ready": true}},
+                {"x": 8, "y": 5, "watered": true, "crop": {"seed": "472", "dead": true}},
+                {"x": 5, "y": 6, "watered": false}
+            ]}
+        }))
+    }
+
+    fn grid() -> Grid {
+        Grid::from_rows("Farm", &["##########", "#~.......#", "#........#", "#........#", "#.,S.....#", "#....===.#", "#....=...#", "##########"])
+    }
+
+    #[test]
+    fn finds_every_kind_of_job() {
+        let w = world(270.0, "sun");
+        let seed = w.items().find(|i| i.is_seed());
+        let plot = vec![(2, 4), (3, 4), (5, 6)];
+        let j = jobs(&w, &grid(), &plot, seed, &HashSet::new());
+        assert!(j.contains(&(Job::Water, (6, 5))));
+        assert!(j.contains(&(Job::Harvest, (7, 5))));
+        assert!(j.contains(&(Job::ClearDead, (8, 5))));
+        assert!(j.contains(&(Job::Till, (2, 4))));
+        assert!(j.contains(&(Job::Clear(Tool::Pickaxe), (3, 4))));
+        assert!(j.contains(&(Job::Plant, (5, 6))));
+    }
+
+    #[test]
+    fn rain_waters_and_tiredness_stops_the_digging() {
+        let w = world(270.0, "rain");
+        let j = jobs(&w, &grid(), &[(2, 4)], w.items().find(|i| i.is_seed()), &HashSet::new());
+        assert!(!j.iter().any(|(k, _)| *k == Job::Water));
+        let tired = world(60.0, "sun");
+        let j = jobs(&tired, &grid(), &[(2, 4)], tired.items().find(|i| i.is_seed()), &HashSet::new());
+        assert!(j.iter().any(|(k, _)| *k == Job::Water));
+        assert!(!j.iter().any(|(k, _)| *k == Job::Till), "no new ground below the break-ground reserve");
+        let spent = world(10.0, "sun");
+        let j = jobs(&spent, &grid(), &[], None, &HashSet::new());
+        assert_eq!(j, vec![(Job::Harvest, (7, 5))], "only harvesting when spent");
+    }
+
+    #[test]
+    fn water_for_the_can() {
+        let g = grid();
+        let d = Distances::new(&g, (5, 5), &Avoid::none());
+        assert_eq!(nearest_water(&g, &d), Some((1, 1)));
+    }
+}

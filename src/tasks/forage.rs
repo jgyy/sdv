@@ -1,0 +1,204 @@
+//! Gathering: picking up the wild items (forage) of a round of locations, and clearing the farm's debris and trees
+//! for wood, stone, fiber and sap.
+
+use std::collections::HashSet;
+
+use crate::nav::{Avoid, Distances};
+use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
+use crate::world::map::{distance, Tile};
+use crate::world::{Pos, Tool};
+
+/// Pick up every forage item in each location of a round.
+pub struct Forage {
+    pub round: Vec<String>,
+    pub until: i64,
+    goto: Option<GoTo>,
+    skip: HashSet<(String, Pos)>,
+    pub picked: i64,
+}
+
+impl Forage {
+    pub fn new(round: Vec<String>, until: i64) -> Forage {
+        Forage { round, until, goto: None, skip: HashSet::new(), picked: 0 }
+    }
+}
+
+impl Task for Forage {
+    fn name(&self) -> String {
+        format!("forage in {}", self.round.join(", "))
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        Some(self.until)
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        Some(self.picked)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(_) => {
+                    if let crate::tasks::Target::Next(l, p) = &goto.target {
+                        self.skip.insert((l.clone(), *p));
+                    } else if !self.round.is_empty() {
+                        self.round.remove(0);
+                    }
+                    self.goto = None;
+                    return Step::Wait(0.0);
+                }
+                other => return other,
+            }
+        }
+        let Some(location) = self.round.first().cloned() else { return Step::Done };
+        let w = ctx.world;
+        if w.free_slots() == 0 {
+            return Step::Done;
+        }
+        if w.player.location != location {
+            self.goto = Some(GoTo::location(&location));
+            return Step::Wait(0.0);
+        }
+        let grid = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
+        let items: Vec<Pos> = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| (o.x, o.y)).filter(|p| !self.skip.contains(&(location.clone(), *p))).collect();
+        let Some((&at, _)) = dist.nearest_next_to(&items, |p| *p) else {
+            self.round.remove(0);
+            return Step::Wait(0.0);
+        };
+        if distance(w.player.pos(), at) == 1 {
+            self.picked += 1;
+            self.skip.insert((location.clone(), at));
+            ctx.maps.touch(&location);
+            return interact(at, None);
+        }
+        self.goto = Some(GoTo::next_to(&location, at));
+        Step::Wait(0.0)
+    }
+}
+
+/// Clear debris and fell trees on a location (the farm) until the deadline or the stamina reserve.
+pub struct Lumber {
+    pub location: String,
+    pub until: i64,
+    /// stamina share kept back
+    pub reserve: f64,
+    goto: Option<GoTo>,
+    target: Option<(Pos, Tool)>,
+    hits: i64,
+    skip: HashSet<Pos>,
+    pub swings: i64,
+}
+
+impl Lumber {
+    pub fn new(location: &str, until: i64, reserve: f64) -> Lumber {
+        Lumber { location: location.to_string(), until, reserve, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0 }
+    }
+}
+
+impl Task for Lumber {
+    fn name(&self) -> String {
+        format!("clear the {} for wood and stone", self.location)
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        Some(self.until)
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        Some(self.swings)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(_) => {
+                    if let Some((p, _)) = self.target.take() {
+                        self.skip.insert(p);
+                    }
+                    self.goto = None;
+                    return Step::Wait(0.0);
+                }
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        if w.player.energy() < self.reserve || w.free_slots() == 0 {
+            return Step::Done;
+        }
+        if w.player.location != self.location {
+            self.goto = Some(GoTo::location(&self.location));
+            return Step::Wait(0.0);
+        }
+        let grid = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        // the target in hand: keep hitting it while it stands
+        if let Some((at, tool)) = self.target {
+            let standing = matches!(grid.at(at.0, at.1), Tile::Tree | Tile::Weed | Tile::Stone | Tile::Twig) || w.here.trees.iter().any(|t| (t.x, t.y) == at);
+            if standing && distance(w.player.pos(), at) == 1 && self.hits < 30 {
+                if let Some(slot) = tool_slot(w, tool) {
+                    self.hits += 1;
+                    self.swings += 1;
+                    ctx.maps.touch(&self.location);
+                    return use_tool(slot, at);
+                }
+            }
+            self.target = None;
+            self.hits = 0;
+        }
+        let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
+        let mut best: Option<(i64, Pos, Tool)> = None;
+        for y in 0..grid.h {
+            for x in 0..grid.w {
+                if self.skip.contains(&(x, y)) {
+                    continue;
+                }
+                let tool = match grid.at(x, y) {
+                    Tile::Tree if w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5) => Tool::Axe,
+                    Tile::Twig => Tool::Axe,
+                    Tile::Stone => Tool::Pickaxe,
+                    Tile::Weed => Tool::Weapon,
+                    _ => continue,
+                };
+                if tool_slot(w, tool).is_none() {
+                    continue;
+                }
+                if let Some(d) = dist.next_to((x, y)) {
+                    // trees give the most wood per step walked
+                    let cost = d - if tool == Tool::Axe && grid.at(x, y) == Tile::Tree { 8 } else { 0 };
+                    if best.is_none_or(|(c, _, _)| cost < c) {
+                        best = Some((cost, (x, y), tool));
+                    }
+                }
+            }
+        }
+        let Some((_, at, tool)) = best else { return Step::Done };
+        self.target = Some((at, tool));
+        self.hits = 0;
+        if distance(w.player.pos(), at) != 1 {
+            self.goto = Some(GoTo::next_to(&self.location, at));
+        }
+        Step::Wait(0.0)
+    }
+}
+
+fn tool_slot(w: &crate::world::World, tool: Tool) -> Option<i64> {
+    match tool {
+        Tool::Weapon => crate::tasks::farm::scythe(w).map(|s| s.slot),
+        other => w.tool(other).map(|t| t.slot),
+    }
+}

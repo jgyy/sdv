@@ -1,62 +1,60 @@
 #!/usr/bin/env bash
-# Builds the STS2_MCP bridge mod (MIT, github.com/Gennadiyev/STS2MCP) from
-# source at a pinned commit and installs it into the game's mods folder.
-# The bot talks to the game through this mod.
+# Builds the SdvBot bridge (bridge/, a SMAPI mod) and installs it into the game's Mods folder.
+# The Rust bot talks to the game through this mod.
 #
-#   scripts/install_mod.sh            # build + install
-#   scripts/install_mod.sh --remove   # uninstall
+#   scripts/install_mod.sh                       # build + install
+#   scripts/install_mod.sh --disable-conflicts   # ... and disable other auto-play mods (renamed, not deleted)
+#   scripts/install_mod.sh --remove              # uninstall
 #
-# Needs: git, the .NET SDK (9 or newer), and Slay the Spire 2 installed.
+# Needs: the .NET SDK (6 or newer), Stardew Valley 1.6 with SMAPI 4 installed.
+# SDV_GAME_DIR overrides where the game is.
 set -euo pipefail
 
-REPO=https://github.com/Gennadiyev/STS2MCP
-COMMIT=55e064850a68f3b4cde7e5fd525bf9b2dec4e885   # "Fix game API compatibility with STS2 v0.107"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+GAME_DIR="${SDV_GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/Stardew Valley}"
+MODS_DIR="$GAME_DIR/Mods"
+TARGET="$MODS_DIR/SdvBotBridge"
+OUT="$REPO/.build/bridge"
+# Other mods that play the game by themselves: two players at once fight over every move.
+CONFLICTS=(StardewBot)
 
-GAME_DIR="${STS2_GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/Slay the Spire 2}"
-MODS_DIR="$GAME_DIR/mods"
-BUILD_DIR="$(cd "$(dirname "$0")/.." && pwd)/.build/STS2MCP"
-
-if [[ ! -x "$GAME_DIR/SlayTheSpire2" ]]; then
-    echo "Slay the Spire 2 not found at: $GAME_DIR" >&2
-    echo "Set STS2_GAME_DIR to the game's install folder and retry." >&2
+if [[ ! -e "$GAME_DIR/Stardew Valley.dll" ]]; then
+    echo "Stardew Valley not found at: $GAME_DIR" >&2
+    echo "Set SDV_GAME_DIR to the game's install folder and retry." >&2
+    exit 1
+fi
+if [[ ! -e "$GAME_DIR/StardewModdingAPI.dll" ]]; then
+    echo "SMAPI is not installed in $GAME_DIR (https://smapi.io)." >&2
     exit 1
 fi
 
 if [[ "${1:-}" == "--remove" ]]; then
-    rm -f "$MODS_DIR/STS2_MCP.dll" "$MODS_DIR/STS2_MCP.json" "$MODS_DIR/STS2_MCP.conf"
-    echo "Removed STS2_MCP from $MODS_DIR"
+    rm -rf "$TARGET"
+    echo "Removed the SdvBot bridge from $MODS_DIR"
     exit 0
 fi
 
-if [[ ! -d "$BUILD_DIR/.git" ]]; then
-    mkdir -p "$(dirname "$BUILD_DIR")"
-    git clone --quiet "$REPO" "$BUILD_DIR"
-fi
-git -C "$BUILD_DIR" fetch --quiet origin
-# Files an earlier patch run added are not in the pinned commit: clear them, or
-# the patch that creates them again does not apply.
-git -C "$BUILD_DIR" reset --quiet
-git -C "$BUILD_DIR" clean --quiet -f -- '*.cs'
-git -C "$BUILD_DIR" checkout --quiet --force --detach "$COMMIT"
+dotnet build "$REPO/bridge/SdvBotBridge.csproj" -c Release -o "$OUT" "-p:GamePath=$GAME_DIR" --nologo -v quiet
 
-# Small additions the bot needs on top of the pinned commit (scripts/mod_patches).
-for patch in "$(dirname "$0")"/mod_patches/*.patch; do
-    [[ -e "$patch" ]] || continue
-    git -C "$BUILD_DIR" apply "$(cd "$(dirname "$patch")" && pwd)/$(basename "$patch")"
+mkdir -p "$TARGET"
+cp "$OUT/SdvBotBridge.dll" "$TARGET/"
+cp "$REPO/bridge/manifest.json" "$TARGET/"
+
+for name in "${CONFLICTS[@]}"; do
+    dir="$MODS_DIR/$name"
+    [[ -d "$dir" ]] || continue
+    if [[ "${1:-}" == "--disable-conflicts" ]]; then
+        # SMAPI skips folders whose name starts with a dot; renaming it back turns it on again
+        mv "$dir" "$MODS_DIR/.$name.disabled"
+        echo "Disabled $name (renamed to $MODS_DIR/.$name.disabled)"
+    else
+        echo "WARNING: $dir is another mod that plays the game by itself; it will fight the bot." >&2
+        echo "         Disable it with: scripts/install_mod.sh --disable-conflicts" >&2
+    fi
 done
-
-dotnet build "$BUILD_DIR/STS2_MCP.csproj" -c Release -o "$BUILD_DIR/out" \
-    -p:STS2GameDir="$GAME_DIR" --nologo -v quiet
-
-mkdir -p "$MODS_DIR"
-cp "$BUILD_DIR/out/STS2_MCP.dll" "$MODS_DIR/STS2_MCP.dll"
-cp "$BUILD_DIR/mod_manifest.json" "$MODS_DIR/STS2_MCP.json"
 
 cat <<EOF
 
-Installed STS2_MCP into: $MODS_DIR
-
-One manual step: start the game once, accept the mod consent dialog
-(or enable mods under Settings -> Mods), then restart the game.
-Check it works with:  curl -s http://localhost:15526/
+Installed the SdvBot bridge into: $TARGET
+Start the game through SMAPI, then check it answers:  curl -s http://127.0.0.1:15540/
 EOF

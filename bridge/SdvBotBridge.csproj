@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The bridge between Stardew Valley and the Rust bot (see bridge/README.md). Built and installed by
+       scripts/install_mod.sh; building alone never touches the game folder (EnableModDeploy is off). -->
+  <PropertyGroup>
+    <AssemblyName>SdvBotBridge</AssemblyName>
+    <RootNamespace>SdvBotBridge</RootNamespace>
+    <Version>0.1.0</Version>
+    <TargetFramework>net6.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableHarmony>true</EnableHarmony>
+    <EnableModDeploy>false</EnableModDeploy>
+    <EnableModZip>false</EnableModZip>
+    <NoWarn>$(NoWarn);CS0618;NETSDK1138</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Pathoschild.Stardew.ModBuildConfig" Version="4.4.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- SMAPI ships Newtonsoft.Json to every mod; reference its copy, never bundle one -->
+    <Reference Include="Newtonsoft.Json" HintPath="$(GamePath)/smapi-internal/Newtonsoft.Json.dll" Private="false" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,153 @@
+//! The farming plan: how big the plot should be, where it grows next, and which seeds to buy for the tiles that stand
+//! empty. Crops are chosen by profit per tile over the days left, with a bonus for a harvest the shipping collection or
+//! a bundle still needs (a few of each such crop are planted even when they earn less).
+
+use std::collections::HashSet;
+
+use crate::data::bundles;
+use crate::data::perfection::Progress;
+use crate::data::GameData;
+use crate::learn::Knobs;
+use crate::tasks::plot;
+use crate::tasks::shop::Want;
+use crate::tasks::Memory;
+use crate::world::{Grid, Pos, World};
+
+/// The smallest plot (the 15 parsnip seeds the game starts with).
+pub const MIN_PLOT: usize = 15;
+pub const MAX_PLOT: usize = 400;
+/// Tiles of a needed crop planted even when another crop pays better.
+pub const SAMPLE: i64 = 5;
+
+/// How many plot tiles the farm should have now.
+pub fn plot_target(world: &World, knobs: &Knobs, sprinklers: bool) -> usize {
+    let by_money = MIN_PLOT as f64 + world.player.money as f64 / 1000.0 * 3.0 * knobs.get("plot_growth");
+    let by_skill = MIN_PLOT as f64 + world.player.skills.farming as f64 * 6.0;
+    let cap = if sprinklers { MAX_PLOT as f64 } else { knobs.get("hand_water_cap") };
+    by_money.min(by_skill * 2.0).min(cap).max(MIN_PLOT as f64) as usize
+}
+
+/// Grow the remembered plot to `target` tiles (a new rectangle next to it); returns the plot.
+pub fn ensure_plot(mem: &mut Memory, farm: &Grid, target: usize) -> Vec<Pos> {
+    let mut tiles = plot::from_json(mem.recall("plot"));
+    // tiles the farm has since covered (a building, a tree that grew) leave the plot
+    tiles.retain(|&(x, y)| farm.diggable(x, y) && !matches!(farm.at(x, y), crate::world::Tile::Object | crate::world::Tile::Tree | crate::world::Tile::Clump | crate::world::Tile::Wall));
+    if tiles.len() < target {
+        let anchor = farm.spot("bin").or_else(|| farm.doors.iter().find(|d| d.to == "FarmHouse").map(|d| (d.x, d.y))).unwrap_or((farm.w / 2, farm.h / 2));
+        let anchor = (anchor.0, anchor.1 + 4);
+        let taken: HashSet<Pos> = tiles.iter().copied().collect();
+        let more = plot::choose(farm, anchor, target - tiles.len(), &taken, &plot::keep_clear(farm));
+        tiles.extend(more);
+    }
+    mem.note("plot", plot::to_json(&tiles));
+    tiles
+}
+
+/// Plot tiles with nothing growing on them.
+pub fn free_tiles(world: &World, plot_tiles: &[Pos]) -> usize {
+    plot_tiles.iter().filter(|(x, y)| world.here.dirt_at(*x, *y).is_none_or(|d| d.crop.is_none())).count()
+}
+
+/// Seeds to buy at `shop` for `free` empty tiles: the best crop for most of them, a few of each needed one.
+pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: &Knobs, shop: &str, free: usize) -> Vec<Want> {
+    if free == 0 {
+        return Vec::new();
+    }
+    let carried: i64 = world.items().filter(|i| i.is_seed()).map(|i| i.stack).sum();
+    let mut free = free as i64 - carried;
+    if free <= 0 {
+        return Vec::new();
+    }
+    let budget = (world.player.money as f64 * knobs.get("seed_budget")) as i64;
+    let quality = 1.0 + world.player.skills.farming as f64 * 0.03;
+    let options = data.crops.plantable(shop, world.clock.season, world.clock.day, 0.0, quality);
+    if options.is_empty() {
+        return Vec::new();
+    }
+    let bundle_wants = bundles::wanted_items(&bundles::states(&data.bundles, &progress.center.bundles));
+    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest);
+    let mut out = Vec::new();
+    let mut left = budget;
+    // a few of each crop something still needs
+    for (crop, _) in options.iter().filter(|(c, _)| needed(&c.harvest) && !c.trellis) {
+        let price = crop.shops.get(shop).copied().unwrap_or(0).max(1);
+        let n = SAMPLE.min(free).min(left / price);
+        if n > 0 {
+            out.push(Want::id(&format!("(O){}", crop.seed), n, n * price));
+            free -= n;
+            left -= n * price;
+        }
+    }
+    // the most profitable crop (not on a trellis: the plot is walked through) for the rest
+    if let Some((best, _)) = options.iter().find(|(c, p)| !c.trellis && *p > 0.0) {
+        let price = best.shops.get(shop).copied().unwrap_or(0).max(1);
+        let n = free.min(left / price);
+        if n > 0 {
+            match out.iter_mut().find(|w| w.id.as_deref() == Some(&format!("(O){}", best.seed))) {
+                Some(w) => {
+                    w.count += n;
+                    w.budget += n * price;
+                }
+                None => out.push(Want::id(&format!("(O){}", best.seed), n, n * price)),
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::crops::Crops;
+    use crate::data::Objects;
+    use serde_json::json;
+
+    fn data() -> GameData {
+        let objects = Objects::parse(&json!({
+            "472": {"name": "Parsnip Seeds"}, "24": {"name": "Parsnip", "price": 35},
+            "474": {"name": "Cauliflower Seeds"}, "190": {"name": "Cauliflower", "price": 175},
+            "473": {"name": "Bean Starter"}, "188": {"name": "Green Bean", "price": 40}
+        }));
+        let crops = Crops::parse(
+            &json!({
+                "472": {"harvest": "24", "seasons": ["spring"], "phases": [1, 1, 1, 1], "shops": {"SeedShop": 20}},
+                "474": {"harvest": "190", "seasons": ["spring"], "phases": [1, 2, 4, 4, 1], "shops": {"SeedShop": 80}},
+                "473": {"harvest": "188", "seasons": ["spring"], "phases": [1, 1, 1, 3, 4], "regrow": 3, "trellis": true, "shops": {"SeedShop": 60}}
+            }),
+            &objects,
+        );
+        GameData { objects, crops, ..GameData::default() }
+    }
+
+    #[test]
+    fn buys_samples_then_the_best() {
+        let d = data();
+        let w = World::parse(&json!({"time": {"day": 1, "season": "spring"}, "player": {"money": 2000}}));
+        let p = Progress::parse(&json!({"shipped": {"done": ["190"], "missing": ["24", "188"]}}));
+        let buy = seeds_to_buy(&w, &d, &p, &Knobs::default(), "SeedShop", 20);
+        // parsnips are needed (a sample of 5); cauliflower pays best for the other 15 as far as the budget goes
+        assert_eq!(buy[0], Want::id("(O)472", 5, 100));
+        assert_eq!(buy[1].id.as_deref(), Some("(O)474"));
+        assert_eq!(buy[1].count, (1000 - 100) / 80);
+        assert!(!buy.iter().any(|w| w.id.as_deref() == Some("(O)473")), "no trellis crops in the walked plot");
+    }
+
+    #[test]
+    fn nothing_when_late_or_full() {
+        let d = data();
+        let p = Progress::default();
+        let late = World::parse(&json!({"time": {"day": 26, "season": "spring"}, "player": {"money": 2000}}));
+        assert!(seeds_to_buy(&late, &d, &p, &Knobs::default(), "SeedShop", 20).is_empty());
+        let w = World::parse(&json!({"time": {"day": 1, "season": "spring"}, "player": {"money": 2000}}));
+        assert!(seeds_to_buy(&w, &d, &p, &Knobs::default(), "SeedShop", 0).is_empty());
+    }
+
+    #[test]
+    fn the_plot_grows_with_money() {
+        let poor = World::parse(&json!({"player": {"money": 0}}));
+        let rich = World::parse(&json!({"player": {"money": 50000, "skills": {"farming": 10}}}));
+        assert_eq!(plot_target(&poor, &Knobs::default(), false), MIN_PLOT);
+        assert_eq!(plot_target(&rich, &Knobs::default(), false), 60, "hand watering caps it");
+        assert!(plot_target(&rich, &Knobs::default(), true) > 60);
+    }
+}

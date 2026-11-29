@@ -1,0 +1,235 @@
+//! Making and placing things: crafting and cooking recipes (cooking needs the farmhouse kitchen), placing crafted items
+//! on the farm, and tending machines (collect what is ready, load what is empty with an input it takes).
+
+use std::collections::HashSet;
+
+use serde_json::json;
+
+use crate::nav::{Avoid, Distances};
+use crate::tasks::{busy, interact, place, Ctx, GoTo, Step, Task};
+use crate::world::item::category;
+use crate::world::map::distance;
+use crate::world::{Item, Pos, Thing, World};
+
+/// Make `count` of a recipe.
+pub struct Craft {
+    pub recipe: String,
+    pub cooking: bool,
+    pub count: i64,
+    goto: Option<GoTo>,
+    sent: bool,
+}
+
+impl Craft {
+    pub fn new(recipe: &str, cooking: bool, count: i64) -> Craft {
+        Craft { recipe: recipe.to_string(), cooking, count, goto: None, sent: false }
+    }
+}
+
+impl Task for Craft {
+    fn name(&self) -> String {
+        format!("{} {} x{}", if self.cooking { "cook" } else { "craft" }, self.recipe, self.count)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if self.sent {
+            return Step::Done;
+        }
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.cooking {
+            if ctx.world.player.house < 1 {
+                return Step::Fail("no kitchen until the house is upgraded".to_string());
+            }
+            if ctx.world.player.location != "FarmHouse" {
+                let goto = self.goto.get_or_insert_with(|| GoTo::location("FarmHouse"));
+                return match goto.step(ctx) {
+                    Step::Done => {
+                        self.goto = None;
+                        Step::Wait(0.0)
+                    }
+                    other => other,
+                };
+            }
+        }
+        self.sent = true;
+        Step::act("craft", json!({"name": self.recipe, "cooking": self.cooking, "count": self.count}))
+    }
+}
+
+/// Place the first item matching `id` on a tile of a location.
+pub struct Place {
+    pub id: String,
+    pub location: String,
+    pub at: Pos,
+    goto: Option<GoTo>,
+    tries: i64,
+}
+
+impl Place {
+    pub fn new(id: &str, location: &str, at: Pos) -> Place {
+        Place { id: id.to_string(), location: location.to_string(), at, goto: None, tries: 0 }
+    }
+}
+
+impl Task for Place {
+    fn name(&self) -> String {
+        format!("place {} at {} {:?}", self.id, self.location, self.at)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        if w.player.location == self.location && w.here.object_at(self.at.0, self.at.1).is_some_and(|o| crate::world::item::same(&o.id, &self.id)) {
+            return Step::Done;
+        }
+        let Some(slot) = w.slot_of(&self.id) else { return Step::Fail(format!("no {} carried", self.id)) };
+        if w.player.location == self.location && distance(w.player.pos(), self.at) == 1 {
+            self.tries += 1;
+            if self.tries > 3 {
+                return Step::Fail(format!("{} would not go down at {:?}", self.id, self.at));
+            }
+            ctx.maps.touch(&self.location);
+            return place(slot, self.at);
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::next_to(&self.location, self.at));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
+/// What a machine takes, by the machine's name: categories and item ids. (The game has the last word: an input it
+/// refuses is skipped.)
+pub fn takes(machine: &str, item: &Item) -> bool {
+    let id = item.bare_id();
+    match machine {
+        "Keg" => matches!(item.category, category::FRUIT | category::VEGETABLE) || matches!(id, "340" | "433" | "262" | "304" | "815"),
+        "Preserves Jar" => matches!(item.category, category::FRUIT | category::VEGETABLE) || id == "812",
+        "Furnace" => matches!(id, "378" | "380" | "384" | "386" | "80"),
+        "Cheese Press" => matches!(id, "184" | "186" | "436" | "438"),
+        "Mayonnaise Machine" => matches!(id, "176" | "180" | "174" | "182" | "442" | "305" | "107"),
+        "Loom" => id == "440",
+        "Oil Maker" => matches!(id, "430" | "270" | "421" | "431"),
+        "Recycling Machine" => matches!(id, "168" | "169" | "170" | "171" | "172"),
+        "Charcoal Kiln" => id == "388" && item.stack >= 10,
+        "Crystalarium" => item.category == category::GEM && id != "74",
+        "Fish Smoker" | "Bait Maker" => item.category == category::FISH,
+        "Dehydrator" => (item.category == category::FRUIT || matches!(id, "404" | "257" | "281" | "420" | "422")) && item.stack >= 5,
+        _ => false,
+    }
+}
+
+/// Machines on a location that want attention: ready to collect, or empty and fed by something carried.
+pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(&'a Thing, Option<&'a Item>)> {
+    world
+        .here
+        .objects
+        .iter()
+        .filter(|o| o.kind == "machine")
+        .filter_map(|m| {
+            if m.ready {
+                return Some((m, None));
+            }
+            if m.held.is_some() || m.minutes > 0 {
+                return None;
+            }
+            // the most valuable input it takes
+            let input = world.items().filter(|i| !keep(i) && takes(&m.name, i)).max_by_key(|i| i.price);
+            input.map(|i| (m, Some(i)))
+        })
+        .collect()
+}
+
+/// Tend every machine in a location.
+pub struct Machines {
+    pub location: String,
+    goto: Option<GoTo>,
+    done: HashSet<Pos>,
+    keep: Box<dyn Fn(&Item) -> bool>,
+}
+
+impl Machines {
+    pub fn new(location: &str, keep: Box<dyn Fn(&Item) -> bool>) -> Machines {
+        Machines { location: location.to_string(), goto: None, done: HashSet::new(), keep }
+    }
+}
+
+impl Task for Machines {
+    fn name(&self) -> String {
+        format!("tend the machines in {}", self.location)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done | Step::Fail(_) => self.goto = None,
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        if w.player.location != self.location {
+            self.goto = Some(GoTo::location(&self.location));
+            return Step::Wait(0.0);
+        }
+        let jobs: Vec<_> = machine_jobs(w, &*self.keep).into_iter().filter(|(m, _)| !self.done.contains(&(m.x, m.y))).collect();
+        if jobs.is_empty() {
+            return Step::Done;
+        }
+        let grid = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
+        let Some((&(machine, input), _)) = dist.nearest_next_to(&jobs, |(m, _)| (m.x, m.y)) else {
+            return Step::Done;
+        };
+        let at = (machine.x, machine.y);
+        if distance(w.player.pos(), at) == 1 {
+            self.done.insert(at);
+            return interact(at, input.map(|i| i.slot));
+        }
+        self.goto = Some(GoTo::next_to(&self.location, at));
+        Step::Wait(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn machines_and_their_inputs() {
+        let w = World::parse(&json!({
+            "inventory": [
+                {"slot": 0, "id": "(O)254", "name": "Melon", "type": "object", "category": -79, "price": 250},
+                {"slot": 1, "id": "(O)24", "name": "Parsnip", "type": "object", "category": -75, "price": 35},
+                {"slot": 2, "id": "(O)378", "name": "Copper Ore", "type": "object", "category": -15, "stack": 10}
+            ],
+            "here": {"objects": [
+                {"x": 1, "y": 1, "name": "Keg", "kind": "machine"},
+                {"x": 2, "y": 1, "name": "Keg", "kind": "machine", "held": "(O)348", "minutes": 300},
+                {"x": 3, "y": 1, "name": "Furnace", "kind": "machine", "ready": true},
+                {"x": 4, "y": 1, "name": "Chest", "kind": "chest"}
+            ]}
+        }));
+        let jobs = machine_jobs(&w, &|_| false);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].1.unwrap().slot, 0, "the melon, the dearer input");
+        assert!(jobs[1].0.ready && jobs[1].1.is_none());
+        let jobs = machine_jobs(&w, &|i| i.slot == 0);
+        assert_eq!(jobs[0].1.unwrap().slot, 1, "the melon is kept for something else");
+        assert!(takes("Furnace", w.items().nth(2).unwrap()));
+    }
+}

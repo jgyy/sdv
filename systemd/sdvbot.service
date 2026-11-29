@@ -1,0 +1,26 @@
+# User service that keeps the bot (and through it, Stardew Valley) running 24/7.
+#
+#   cargo build --release
+#   target/release/sdvbot service install     # writes ~/.config/systemd/user/sdvbot.service for this checkout
+#   target/release/sdvbot service enable      # starts it now and at every login
+#   journalctl --user -u sdvbot -f
+#
+# To turn it off: sdvbot service disable (see the README, "Running 24/7").
+#
+# The bot starts the game itself (SMAPI directly, or Steam when SMAPI is not found) and restarts it when it crashes
+# or freezes. Steam should be able to log in unattended if the game is started through it.
+
+[Unit]
+Description=Stardew Valley bot
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+WorkingDirectory=@REPO@
+# systemd-inhibit keeps the machine from idling to sleep while the bot plays.
+ExecStart=/usr/bin/systemd-inhibit --what=idle:sleep --who=sdvbot --why="Playing Stardew Valley" @REPO@/target/release/sdvbot
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=graphical-session.target

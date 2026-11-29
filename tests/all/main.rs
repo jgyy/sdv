@@ -1,22 +1,10 @@
-//! The tests, against fake games: the bot loop, the StS1 relay, the planner, the model runs.
+//! The tests against stand-ins: the bot loop against a fake game, the supervisor against a fake machine, and the
+//! repository's size caps. (Unit tests live beside the code, in `src/`.)
 
-#![allow(dead_code, unused_imports, non_snake_case, clippy::too_many_arguments)]
+#![allow(dead_code)]
 
 mod fake_game;
-mod helpers;
-
-mod bosses;
-mod events;
-mod fight;
-mod run;
-mod sts1;
 
 mod test_bot;
-mod test_both;
-mod test_fightrecord;
-mod test_learn;
-mod test_base;
-mod test_service;
-mod test_sim;
 mod test_size;
-mod test_trace;
+mod test_supervisor;
