@@ -71,6 +71,7 @@ namespace SdvBotBridge
                 ["days_left"] = q.daysLeft.Value,
                 ["reward"] = q.GetMoneyReward(),
                 ["has_reward"] = q.HasMoneyReward(),
+                ["new"] = q.showNew.Value,
             };
             switch (q)
             {
@@ -123,6 +124,22 @@ namespace SdvBotBridge
         {
             int claimed = 0;
             int gold = 0;
+            // (as opening the journal does: every quest and order read, so its "!" goes)
+            int read = 0;
+            foreach (var q in P.questLog)
+            {
+                if (q.showNew.Value)
+                    read++;
+                q.MarkAsViewed();
+            }
+            foreach (var order in P.team.specialOrders)
+            {
+                if (!order.IsHidden() && order.ShouldDisplayAsNew())
+                {
+                    order.MarkAsViewed();
+                    read++;
+                }
+            }
             foreach (var q in P.questLog.ToList())
             {
                 if (!q.completed.Value)
@@ -148,10 +165,11 @@ namespace SdvBotBridge
                 order.OnMoneyRewardClaimed();
                 claimed++;
             }
-            if (claimed == 0)
+            if (claimed == 0 && read == 0)
                 return Util.Error("no finished quests");
-            Game1.playSound("purchaseRepeat");
-            return new JObject { ["status"] = "ok", ["claimed"] = claimed, ["gold"] = gold };
+            if (claimed > 0)
+                Game1.playSound("purchaseRepeat");
+            return new JObject { ["status"] = "ok", ["claimed"] = claimed, ["gold"] = gold, ["read"] = read };
         }
 
         /// <summary>The Help Wanted notice's accept button, from in front of the board.</summary>
@@ -167,8 +185,11 @@ namespace SdvBotBridge
             q.accepted.Value = true;
             q.canBeCancelled.Value = true;
             q.daysLeft.Value = 2;
+            // (new in the journal, as any quest just taken: the bot reads it and plans for it at once)
+            q.showNew.Value = true;
             P.questLog.Add(q);
             P.acceptedDailyQuest.Set(true);
+            (Game1.currentLocation as Town)?.checkedBoard();
             return new JObject { ["status"] = "ok", ["quest"] = Describe(q) };
         }
 

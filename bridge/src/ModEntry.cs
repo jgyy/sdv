@@ -85,6 +85,8 @@ namespace SdvBotBridge
         private void OnUpdateTicking(object sender, UpdateTickingEventArgs e)
         {
             Fishing.BeforeFrame();
+            Speed.SkipWarpFade();
+            Speed.PassThroughVillagers();
             while (incoming.TryDequeue(out var req))
             {
                 if (req.Method == "POST" && req.Path == "/act")
@@ -193,6 +195,9 @@ namespace SdvBotBridge
                 return;
             if (config.KeepRunningUnfocused)
                 Game1.options.pauseWhenOutOfFocus = false;
+                // no red square on the tile the farmer faces (the "tool hit location" marker)
+                Game1.options.alwaysShowToolHitLocation = false;
+                Game1.options.hideToolHitLocationWhenInMotion = true;
             if (Volume is float v)
             {
                 // the options (saved with the game) and the sound engine, as the options menu's sliders set both

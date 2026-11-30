@@ -5,6 +5,7 @@
 
 use crate::data::perfection::Progress;
 use crate::data::quests::{Ask, CARRY_IN};
+use crate::plan::activities::{Activity, Kind};
 use crate::data::GameData;
 use crate::plan::keep::Keep;
 use crate::plan::milestones::{fetching, from_chest};
@@ -16,9 +17,16 @@ use crate::tasks::{Sequence, Task};
 use crate::world::{Storage, World};
 
 /// The day's rounds of deliveries: (from, until).
-pub const DELIVERY_ROUNDS: [(i64, i64); 2] = [(900, 1300), (1300, 2200)];
+/// (the evening's are short and many: who keeps to a room all day comes out for an hour or two, at an hour of their own)
+pub const DELIVERY_ROUNDS: [(i64, i64); 6] = [(900, 1300), (1300, 1600), (1600, 1800), (1800, 1900), (1900, 2000), (2000, 2200)];
 /// Lost items lying in a shop are picked up while it is open.
 const SHOPS: [(&str, i64, i64); 1] = [("AnimalShop", 900, 1600)];
+
+/// "How To Win Friends": done by the first gift given.
+const FIRST_GIFT: &str = "25";
+
+/// When the places a quest sends the farmer to are open.
+const PLACE_HOURS: [(&str, i64, i64); 2] = [("ArchaeologyHouse", 800, 1800), ("AdventureGuild", 1400, 2200)];
 
 /// The day's quest errands, in the order they should go first.
 pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>) -> Vec<Box<dyn Task>> {
@@ -29,10 +37,26 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     if log.unclaimed() > 0 {
         out.push(Box::new(ClaimRewards::default()));
     }
+    // the Help Wanted board's "!": its notice is taken every day, whatever it asks (what it asks is then the journal's)
+    if log.daily.is_some() && !crate::data::calendar::festival_at(&world.clock, "Town") {
+        out.push(Box::new(crate::tasks::quest::AcceptDaily::default()));
+    }
     let mut visits: Vec<Visit> = Vec::new();
     let mut needs: Vec<(String, i64)> = Vec::new();
     let unreachable = |npc: &str| progress.unreachable.iter().any(|u| u == npc);
     for q in log.open() {
+        // counted full (the fish caught, the monsters slain): a talk with who asked ends it
+        if q.ready() {
+            if !q.target.is_empty() && !unreachable(&q.target) {
+                visits.push(Visit::quest(&q.target, None, &q.id));
+            }
+            continue;
+        }
+        // "Introductions": a word with everyone not met yet
+        if q.ask == Ask::Greet {
+            visits.extend(q.targets.iter().filter(|n| !unreachable(n)).map(|n| Visit::new(n, None)));
+            continue;
+        }
         if let Some((item, n)) = q.wants() {
             // two quests for one villager (Robin's axe and her hardwood): one visit each, in turn
             if all.count(item) >= n && !q.target.is_empty() && !unreachable(&q.target) {
@@ -51,12 +75,29 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                     None => out.push(Box::new(pick)),
                 }
             }
+            // "go there": walked into, in the hours its door is open
+            Ask::Go if !q.location.is_empty() && !(q.location == "WizardHouse" || q.location == "Mine" && !crate::plan::activities::mines_open(world, progress)) => {
+                let (from, to) = PLACE_HOURS.iter().find(|(l, ..)| *l == q.location).map_or((600, 2200), |(_, f, t)| (*f, *t));
+                if world.clock.time < to {
+                    let visit = crate::tasks::upkeep::Visit::new(&format!("go to {} (quest {})", q.location, q.id), crate::tasks::GoTo::location(&q.location));
+                    out.push(Box::new(crate::tasks::quest::Between { from, to, task: Box::new(visit) }));
+                }
+            }
             Ask::Craft => {
                 let Some(item) = q.item.as_deref() else { continue };
                 let Some(r) = data.recipes.making(item).filter(|r| !r.cooking && progress.known_crafting.contains(&r.name)) else { continue };
                 if from_chest(world, storage, &r.ingredients).is_some() {
                     let tidy = Box::new(Tidy::new(keep(), false));
                     out.push(Box::new(Sequence { label: format!("craft a {} (quest {})", r.name, q.id), tasks: vec![tidy, fetching(r.ingredients.clone(), Box::new(Craft::new(&r.name, false, 1)))] }));
+                }
+            }
+            // "How To Win Friends": any gift to anyone
+            Ask::Basic if q.id == FIRST_GIFT => {
+                let objects = all.items().filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && !log.kept().iter().any(|(k, _)| k == i.bare_id()));
+                let pairs = objects.flat_map(|i| progress.friends.iter().filter(|f| f.met && f.name != "Dwarf" && !unreachable(&f.name)).map(move |f| (data.social.taste(&f.name, &i.id, &data.objects), -i.price, f.name.clone(), i.bare_id().to_string())));
+                if let Some((_, _, npc, item)) = pairs.filter(|(t, ..)| *t >= crate::data::social::Taste::Neutral).max() {
+                    visits.push(Visit::quest(&npc, Some(item.clone()), &q.id));
+                    needs.push((item, 1));
                 }
             }
             Ask::Basic => {
@@ -71,16 +112,6 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                 }
             }
             _ => {}
-        }
-    }
-    // the board's notice of the day, when it asks for something at hand: taken on the first round, and delivered
-    let mut daily = false;
-    if let Some(d) = log.daily.as_ref().filter(|d| d.ask == Ask::Deliver && !d.target.is_empty() && !unreachable(&d.target)) {
-        if let Some(item) = d.item.as_deref().filter(|i| all.count(i) >= d.count) {
-            crate::log_info!(crate::logging::Logger::new("sdvbot.quests"), "the board asks for {} x{} for {}: taken", item, d.count, d.target);
-            visits.push(Visit::quest(&d.target, Some(item.to_string()), &d.id));
-            needs.push((item.to_string(), d.count));
-            daily = true;
         }
     }
     // special orders: each delivery an active one still wants, and an order from the board whose deliveries are all at hand
@@ -124,10 +155,6 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                 continue;
             }
             let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::new(keep(), false)), Box::new(Fetch::optional(needs.clone()))];
-            if daily {
-                daily = false;
-                tasks.push(Box::new(crate::tasks::quest::AcceptDaily::default()));
-            }
             if let Some(key) = take_order.take() {
                 tasks.push(Box::new(crate::tasks::quest::AcceptOrder::new(&key)));
             }
@@ -136,7 +163,73 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.push(Box::new(crate::tasks::quest::Between { from, to, task: round }));
         }
     }
-    out
+    out.into_iter().map(|t| Box::new(crate::tasks::quest::QuestErrand(t)) as Box<dyn Task>).collect()
+}
+
+/// What an hour is worth of the activity an open quest waits on: ahead of everything else.
+pub const QUEST_VALUE: f64 = 4.0;
+
+/// Mines floors where a quest's monsters keep, by a part of their name (the more particular names first).
+const LAIRS: [(&str, i64, i64); 17] = [
+    ("Frost Bat", 41, 79),
+    ("Lava Bat", 81, 119),
+    ("Lava Crab", 81, 119),
+    ("Frost Jelly", 41, 79),
+    ("Sludge", 81, 119),
+    ("Slime", 1, 29),
+    ("Crab", 1, 29),
+    ("Duggy", 6, 29),
+    ("Grub", 11, 29),
+    ("Fly", 11, 29),
+    ("Bug", 11, 29),
+    ("Bat", 31, 39),
+    ("Golem", 31, 39),
+    ("Dust", 41, 79),
+    ("Ghost", 51, 79),
+    ("Skeleton", 71, 79),
+    ("Shadow", 81, 119),
+];
+/// Quests done by going down the Mines: Explore The Mine, Deeper In The Mine, To The Bottom?, Forging Ahead.
+const DEPTHS: [&str; 4] = ["14", "17", "18", "11"];
+/// What the board asks to be gathered that lies in the Mines (ores and coal); wood and stone come off the farm.
+const MINED: [&str; 5] = ["378", "380", "384", "386", "382"];
+
+/// The activities an open quest waits on are worth [`QUEST_VALUE`]: fishing where its fish bites, the Mines' floors
+/// where its monsters keep or its ore lies, the trees for its wood.
+pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: &Progress) {
+    let level = world.player.skills.fishing;
+    let lift = |out: &mut Vec<Activity>, pick: &dyn Fn(&Kind) -> bool| out.iter_mut().filter(|a| pick(&a.kind)).for_each(|a| a.value = a.value.max(QUEST_VALUE));
+    // the Mines' own quests (floor 5, floor 40, the bottom), and the furnace's (its copper ore lies there)
+    if DEPTHS.iter().any(|id| progress.quests.has(id)) {
+        lift(out, &|k| matches!(k, Kind::Mine { .. }));
+    }
+    for q in progress.quests.open().filter(|q| !q.ready()) {
+        let Some(item) = q.item.clone().filter(|_| q.ask != Ask::Slay) else {
+            // monsters: the floors they keep on, by the elevator when it goes there
+            let Some((_, first, last)) = LAIRS.iter().find(|(name, ..)| q.ask == Ask::Slay && q.monster.contains(name)) else { continue };
+            let down = world.player.deepest_mine;
+            if !out.iter().any(|a| matches!(a.kind, Kind::Mine { .. })) {
+                continue;
+            }
+            out.retain(|a| !matches!(a.kind, Kind::Mine { .. }));
+            let kind = if down >= *first { Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: false, lift: Some(first / 5 * 5) } } else { Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None } };
+            out.push(Activity { kind, value: QUEST_VALUE, hours: 4.0, from: 600, to: 2200 });
+            continue;
+        };
+        match q.ask {
+            Ask::Fish | Ask::Deliver if data.fish.get(&item).is_some() => {
+                if q.ask == Ask::Deliver && world.count(&item) >= q.count {
+                    continue;
+                }
+                let until = crate::world::time_of((crate::world::minutes_of(world.clock.time) + crate::plan::activities::FISHING_MINUTES).min(crate::world::minutes_of(2600)));
+                let places = data.fish.today_by_location(&[item.clone()], &world.clock, level, until);
+                lift(out, &|k| matches!(k, Kind::Fish(place) if places.get(place.as_str()).is_some_and(|f| !f.is_empty())));
+            }
+            Ask::Gather if MINED.contains(&item.as_str()) => lift(out, &|k| matches!(k, Kind::Mine { .. })),
+            Ask::Gather => lift(out, &|k| *k == Kind::Lumber),
+            _ => {}
+        }
+    }
 }
 
 /// The board's orders done by deliveries alone: (key, to whom, the items, one each). Emily's five gems.
@@ -224,6 +317,6 @@ mod tests {
         ]}}));
         let w = World::parse(&json!({"time": {"time": 700}, "inventory": [{"slot": 0, "id": "(O)276", "type": "object", "stack": 1}]}));
         let names: Vec<String> = errands(&w, &GameData::default(), &progress, None).iter().map(|t| t.name()).collect();
-        assert_eq!(names, vec!["claim the quest rewards", "deliver the quest items", "deliver the quest items"], "a morning round and an afternoon one");
+        assert_eq!(names, [&["claim the quest rewards"][..], &["deliver the quest items"; 6][..]].concat(), "a morning round, an afternoon one and the evening's");
     }
 }

@@ -100,6 +100,8 @@ pub struct GoTo {
     planned: Option<(i64, i64)>,
     /// the exit the walk is heading for (location, tile)
     exit: Option<(String, Pos)>,
+    /// the exit tile the warp was last asked for from (once a tile)
+    hurried: Option<(String, Pos)>,
     /// the location the walk was last in, and the one before it (no turning straight back into it)
     seen: Option<String>,
     came_from: Option<String>,
@@ -119,7 +121,7 @@ pub const RIDEABLE: [&str; 11] = ["Farm", "Town", "Forest", "Mountain", "Beach",
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false, planned: None, exit: None, seen: None, came_from: None, ride_checked: None, ride_tries: 0 }
+        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false, planned: None, exit: None, hurried: None, seen: None, came_from: None, ride_checked: None, ride_tries: 0 }
     }
 
     pub fn tile(location: &str, at: Pos) -> GoTo {
@@ -385,6 +387,16 @@ impl Task for GoTo {
                     self.standing = None;
                     return Step::act("unstick", json!({}));
                 }
+            }
+        }
+        // on the way out's own tile with the walk still pushing at the map's edge (it stands there over two seconds
+        // before anything gives): through the warp at once, asked once a tile
+        if ctx.world.player.walking && ctx.world.player.can_move {
+            let at = (ctx.world.player.location.clone(), ctx.world.player.pos());
+            if self.exit.as_ref() == Some(&at) && self.hurried.as_ref() != Some(&at) {
+                self.hurried = Some(at.clone());
+                self.sent_from(at);
+                return Step::act("warp", json!({}));
             }
         }
         // (a farmer who cannot move is in a warp's fade or an animation, not in anything's way)

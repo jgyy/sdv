@@ -20,12 +20,14 @@ pub struct Craft {
     sent: bool,
     /// what was carried of the product when the craft was sent, and the looks since
     before: Option<(String, i64)>,
+    /// what was carried of its first ingredient then
+    spent: Option<(String, i64)>,
     looks: i64,
 }
 
 impl Craft {
     pub fn new(recipe: &str, cooking: bool, count: i64) -> Craft {
-        Craft { recipe: recipe.to_string(), cooking, count, goto: None, sent: false, before: None, looks: 0 }
+        Craft { recipe: recipe.to_string(), cooking, count, goto: None, sent: false, before: None, spent: None, looks: 0 }
     }
 }
 
@@ -41,7 +43,9 @@ impl Task for Craft {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if self.sent {
             // the game refuses quietly: see that something was made
-            let made = self.before.as_ref().is_none_or(|(product, had)| ctx.world.count(product) > *had);
+            // (or that its first ingredient went: what is made may be thrown away at once, as signs and paths are)
+            let spent = self.spent.as_ref().is_some_and(|(id, had)| crate::data::recipes::Recipe::have(ctx.world, id) < *had);
+            let made = spent || self.before.as_ref().is_none_or(|(product, had)| ctx.world.count(product) > *had);
             if made {
                 return Step::Done;
             }
@@ -93,6 +97,7 @@ impl Task for Craft {
             return Step::Fail("no room in the backpack for what it makes".to_string());
         }
         self.sent = true;
+        self.spent = ctx.data.recipes.get(&self.recipe, self.cooking).and_then(|r| r.ingredients.first().map(|(id, _)| (id.clone(), crate::data::recipes::Recipe::have(ctx.world, id))));
         self.before = ctx.data.recipes.get(&self.recipe, self.cooking).map(|r| (r.product(), ctx.world.count(&r.product())));
         // (what the journal's quests wait for is held aside: a recipe for "any fish" would take the quest's fish)
         let protect: Vec<String> = ctx.progress.quests.kept().into_iter().map(|(id, _)| id).filter(|id| !ctx.data.recipes.get(&self.recipe, self.cooking).is_some_and(|r| r.ingredients.iter().any(|(i, _)| crate::world::item::bare(i) == id))).collect();

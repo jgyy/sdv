@@ -174,6 +174,9 @@ namespace SdvBotBridge
                 if (p.mailReceived.Contains(f) || Game1.MasterPlayer.mailReceived.Contains(f))
                     flags.Add(f);
             }
+            // the yellow "!" marks: the journal's (a new quest, or a reward to claim) and the Help Wanted board's
+            if (p.hasNewQuestActivity()) flags.Add("quest_news");
+            if (Game1.CanAcceptDailyQuest()) flags.Add("board_news");
             if (p.hasRustyKey) flags.Add("rusty_key");
             if (p.hasSkullKey) flags.Add("skull_key");
             if (p.hasClubCard) flags.Add("club_card");
@@ -223,6 +226,8 @@ namespace SdvBotBridge
                 ["upgrading"] = upgrading == null ? null : new JObject { ["tool"] = upgrading.Name, ["days"] = p.daysLeftForToolUpgrade.Value },
                 ["house_upgrade_days"] = p.daysUntilHouseUpgrade.Value,
                 ["flags"] = flags,
+                // what holds the farmer still around a warp, for the log
+                ["fade"] = $"black={Game1.fadeToBlack} in={Game1.fadeIn} alpha={Game1.fadeToBlackAlpha:0.00} global={Game1.globalFade} req={Game1.locationRequest != null} pause={Game1.pauseTime:0} freeze={p.freezePause} event={Game1.eventUp} menu={Game1.activeClickableMenu?.GetType().Name} newday={Game1.newDay} nonwarp={Game1.nonWarpFade}",
             };
         }
 

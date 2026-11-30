@@ -30,6 +30,9 @@ use crate::world::map::distance;
 use crate::world::{Fishing, Item, ItemKind, Pos, Storage, Tool, World, MEAL_PRICE};
 use crate::{log_debug, log_info, log_warning};
 
+mod journal;
+mod meals;
+
 static LOG: Logger = Logger::new("sdvbot");
 
 /// Eat below this share of energy or health, anything worth no more than [`SNACK_PRICE`].
@@ -204,6 +207,9 @@ pub struct Bot {
     watchdog: Watchdog,
     /// since when (by the bot's clock) the player has looked frozen
     frozen_since: Option<f64>,
+    journal: journal::Journal,
+    /// when the farmer last ate (the bot's clock)
+    ate_at: f64,
     /// dead time and repeated actions, for the log
     stalls: crate::stalls::Stalls,
     /// where a walk was last seen, and since when
@@ -254,6 +260,8 @@ impl Bot {
             watchdog: Watchdog::default(),
             frozen_since: None,
             stalls: Default::default(),
+            journal: Default::default(),
+            ate_at: 0.0,
             walk_at: None,
             menu_since: None,
             closed: None,
@@ -347,6 +355,8 @@ impl Bot {
                 self.with_ctx(&world, |task, ctx| task.and_then(|t| t.on_menu(ctx))).flatten().unwrap_or_else(|| menus::handle(&world))
             } else if let Some(step) = off_the_map(&world).or_else(|| self.jammed_walk(&world)).or_else(|| self.unstick(&world)) {
                 step
+            } else if let Some(step) = self.journal_news(&world) {
+                step
             } else if let Some(step) = self.eat(&world) {
                 step
             } else if let Some(step) = throw_away(&world) {
@@ -356,7 +366,9 @@ impl Bot {
                     // the night's screens (shipping, level ups) can come up a moment after the new date shows: a day
                     // planned then has its first walks run into them
                     self.new_day_looks += 1;
-                    if self.day > 0 && self.new_day_looks <= NIGHT_SETTLE {
+                    // (nor one planned while the clock still shows the night before: seen once with the new date and
+                    // 24:00, and the day was spent "heading to bed")
+                    if self.day > 0 && (self.new_day_looks <= NIGHT_SETTLE || world.clock.time >= 2400) {
                         return Ok(0.5);
                     }
                     self.new_day_looks = 0;
@@ -646,7 +658,11 @@ impl Bot {
             // (a shop that shuts within two hours of the walk there comes first; one with no way there never does)
             let walk = crate::nav::travel::minutes(steps);
             let urgent = steps < crate::nav::travel::NO_WAY && task.start_by().is_some_and(|d| crate::world::minutes_of(d) - crate::world::minutes_of(now) - walk < URGENT_MINUTES);
-            let key = if urgent { steps - crate::nav::travel::NO_WAY * 2 } else { steps };
+            // (the farm's chores come before all, then the journal's errands, then the rest by the walk)
+            // (the seeds too: a day's planting lost is a day's growth lost, and a round of quest visits can take all day)
+            let farm = |n: String| n.starts_with("chores") || n.starts_with("buy and plant") || n.starts_with("read the mail");
+            let first = farm(task.name()) || task.for_quest() && steps < crate::nav::travel::NO_WAY && !self.queue.iter().any(|t| farm(t.name()) && t.not_before().is_none_or(|at| now >= at - ERRAND_EARLY));
+            let key = if urgent { steps - crate::nav::travel::NO_WAY * 2 } else if first { steps - crate::nav::travel::NO_WAY } else { steps };
             costs.push(format!("{}={}", task.name().chars().take(24).collect::<String>(), steps));
             if best.is_none_or(|(b, _)| key < b) {
                 best = Some((key, i));
@@ -816,32 +832,6 @@ impl Bot {
         self.walk_at = None;
         log_info!(LOG, "walk jammed at {} {:?}: ending it", world.player.location, pos);
         Some(Step::Act(Action::bare("unstick")))
-    }
-
-    /// Out of energy or badly hurt: eat something cheap that nothing else is waiting for.
-    fn eat(&mut self, world: &World) -> Option<Step> {
-        let p = &world.player;
-        let health = p.health as f64 / p.max_health.max(1) as f64;
-        let (dying, hurt) = (health < 0.25, health < EAT_HEALTH);
-        if !(p.energy() < EAT_ENERGY || hurt) || !world.free() || p.walking || !world.fishing.phase.is_empty() || world.clock.time >= 2300 {
-            return None;
-        }
-        // a monster upon the farmer would only knock the meal away: it is hit first, unless the next blow ends it
-        if !dying && world.here.monsters.iter().any(|m| m.health > 0 && distance(p.pos(), (m.x, m.y)) <= MEAL_ROOM) {
-            return None;
-        }
-        // what a bundle, a recipe or a friend is waiting for is not a snack (food for the Mines is)
-        let keep = Keep::build(world, self.data.as_ref()?, &self.progress, self.storage.is_some());
-        let spoken_for = |i: &Item| !keep.food.iter().any(|f| f == i.bare_id()) && keep.counts.get(i.bare_id()).is_some_and(|n| *n >= i.stack);
-        let food = world
-            .items()
-            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt { MEAL_PRICE } else { SNACK_PRICE }))
-            // the first of its kind is shipped, not eaten
-            .filter(|i| dying || (i.stack >= 2 || !self.progress.shipped.is_missing(&i.id)) && !spoken_for(i))
-            // hurt: what heals most; only tired: what is least missed
-            .max_by_key(|i| if hurt { (i.edibility, -i.price) } else { (i.edibility * 100 / i.price.max(1), 0) })?;
-        log_info!(LOG, "eating {} x{} (energy {:.0}, health {})", food.name, food.stack, p.stamina, p.health);
-        Some(Step::act("eat", json!({"slot": food.slot})))
     }
 
     /// A player frozen for too long with nothing on screen to explain it: free it. A tool swing ends in under a second

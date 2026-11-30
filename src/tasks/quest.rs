@@ -422,3 +422,57 @@ impl Task for AcceptOrder {
         }
     }
 }
+
+/// One of the journal's errands, marked as such: the bot does these ahead of the day's other errands, and plans them
+/// anew whenever the journal changes.
+pub struct QuestErrand(pub Box<dyn Task>);
+
+impl Task for QuestErrand {
+    fn for_quest(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> String {
+        self.0.name()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        self.0.step(ctx)
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        self.0.deadline()
+    }
+
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        self.0.shut_today(clock)
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        self.0.not_before()
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        self.0.achieved()
+    }
+
+    fn fishes(&self) -> bool {
+        self.0.fishes()
+    }
+
+    fn place(&self) -> Option<String> {
+        self.0.place()
+    }
+
+    fn start_by(&self) -> Option<i64> {
+        self.0.start_by()
+    }
+
+    fn keeps_order(&self) -> bool {
+        self.0.keeps_order()
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        self.0.on_menu(ctx)
+    }
+}

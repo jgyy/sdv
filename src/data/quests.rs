@@ -89,6 +89,11 @@ impl Quest {
         }
     }
 
+    /// Its counting done (the fish caught, the monsters slain, the wood gathered): only the talk with its target is left.
+    pub fn ready(&self) -> bool {
+        !self.completed && matches!(self.ask, Ask::Fish | Ask::Slay | Ask::Gather) && self.done >= self.count
+    }
+
     /// The item and how many of it the quest still wants carried to its target (none once it is done).
     pub fn wants(&self) -> Option<(&str, i64)> {
         if self.completed {

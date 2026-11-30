@@ -119,6 +119,13 @@ namespace SdvBotBridge
                         if (x >= 0 && y >= 0 && x < w && y < h && !b.isTilePassable(new Vector2(x, y)))
                             t[x, y] = '#';
             }
+            // the mailbox stands beside the house, outside its footprint, and is as solid as the house
+            if (loc is Farm mailFarm)
+            {
+                var mail = mailFarm.GetMainMailboxPosition();
+                if (mail.X >= 0 && mail.Y >= 0 && mail.X < w && mail.Y < h)
+                    t[mail.X, mail.Y] = '#';
+            }
             return t;
         }
 

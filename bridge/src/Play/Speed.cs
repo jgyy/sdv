@@ -137,5 +137,41 @@ namespace SdvBotBridge
             var here = p.TilePoint;
             return !Game1.currentLocation.characters.OfType<Monster>().Any(m => m.Health > 0 && Util.Distance(m.TilePoint, here) <= MonsterRange);
         }
-    }
+    
+        /// <summary>The fade to black and back around a warp (walking from one area into the next) takes over a
+        /// second each way, with the farmer held still: both halves are finished at once. Cutscenes, the night and
+        /// menus keep their own fades.</summary>
+        public static void SkipWarpFade()
+        {
+            if (!StardewModdingAPI.Context.IsWorldReady || !Game1.fadeToBlack || Game1.globalFade || Game1.eventUp || Game1.CurrentEvent != null
+                || Game1.newDay || Game1.activeClickableMenu != null)
+                return;
+            if (Game1.fadeIn && Game1.locationRequest == null)
+                return;
+            // a walk still pushing at the map's edge asks for the warp again every tick, and each asking starts the
+            // fade over (the farmer stood there two and a half seconds, until the bot ended the walk): the walk ends
+            // the moment its warp begins
+            if (Game1.locationRequest != null && Game1.player.controller != null)
+            {
+                Game1.player.controller = null;
+                Game1.player.Halt();
+            }
+            Game1.fadeToBlackAlpha = Game1.fadeIn ? 1.2f : -0.2f;
+        }
+
+        /// <summary>Villagers, pets and children standing in the way no longer stop the farmer: they are walked
+        /// through, as the game lets the farmer do after pushing at one for a while. (Monsters and the horse stay
+        /// solid.)</summary>
+        public static void PassThroughVillagers()
+        {
+            if (!StardewModdingAPI.Context.IsWorldReady || Game1.eventUp || Game1.currentLocation == null)
+                return;
+            foreach (var c in Game1.currentLocation.characters)
+            {
+                if (c is StardewValley.Monsters.Monster || c is StardewValley.Characters.Horse)
+                    continue;
+                c.farmerPassesThrough = true;
+            }
+        }
+}
 }

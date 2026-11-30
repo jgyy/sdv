@@ -257,6 +257,7 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // (a block on the farm's debris may run into the evening: the farmer is home by then)
     let (hours, to) = if wants_coop { (4.0, 2200) } else { (1.5, 2100) };
     out.push(Activity { kind: Kind::Lumber, value: need + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 }, hours, from: 600, to });
+    crate::plan::quests::boost(&mut out, world, data, progress);
     out.sort_by(|a, b| b.value.total_cmp(&a.value));
     out
 }

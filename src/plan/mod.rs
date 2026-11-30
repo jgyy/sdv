@@ -77,7 +77,7 @@ pub struct DayLog {
 /// The morning's clearing of a cluttered farm ends by then (hhmm).
 pub const CLEAN_MORNING_UNTIL: i64 = 1000;
 /// The farm is cleared until no more than this share of the debris first counted is left.
-pub const CLEAN_TO: f64 = 0.4;
+pub const CLEAN_TO: f64 = 0.1;
 /// What a block of clearing the farm is worth while it is cluttered: ahead of most else (the second block of the day
 /// is worth `REPEAT` of it).
 pub const CLEAN_VALUE: f64 = 3.0;

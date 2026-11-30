@@ -33,6 +33,8 @@ namespace SdvBotBridge
                 "museum" => Museum(),
                 // (raw game data, for looking things up: what each shop sells, what each special order asks)
                 "shops" => Wrap(JObject.FromObject(DataLoader.Shops(Game1.content))),
+                "quests" => Wrap(JObject.FromObject(DataLoader.Quests(Game1.content))),
+                "mail" => Wrap(JObject.FromObject(DataLoader.Mail(Game1.content))),
                 "special_orders" => Wrap(JObject.FromObject(DataLoader.SpecialOrders(Game1.content))),
                 _ => Util.Error($"no data set called {name}"),
             };

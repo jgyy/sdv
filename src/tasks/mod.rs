@@ -93,6 +93,11 @@ pub trait Task {
         false
     }
     /// A chance to handle a menu the task opened (a shop, a bundle note); `None` leaves it to the usual handling.
+    /// One of the journal's errands: these go ahead of the day's other errands.
+    fn for_quest(&self) -> bool {
+        false
+    }
+
     fn on_menu(&mut self, _ctx: &mut Ctx) -> Option<Step> {
         None
     }
