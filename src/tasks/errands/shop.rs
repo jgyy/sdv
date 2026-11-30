@@ -114,12 +114,19 @@ impl Shopping {
         while let Some(want) = self.wants.first().cloned() {
             let entry = menu.raw["stock"].list().iter().find(|e| want.matches(e)).cloned();
             self.wants.remove(0);
-            let Some(entry) = entry else { continue };
+            let what = want.name.clone().or(want.id.clone()).unwrap_or_default();
+            // (a want the shop cannot meet is said out loud: it would come back every day unseen)
+            let Some(entry) = entry else {
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "refused: {} sells no {what}", self.shop.id);
+                continue;
+            };
             let n = affordable(&want, &entry, money);
             if n > 0 {
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "buying {n} {what} at {} ({} each)", self.shop.id, entry["price"].int());
                 self.bought.push((entry["id"].text(), n));
                 return Step::act("buy", json!({"id": entry["id"], "count": n}));
             }
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "refused: {what} at {} costs {} each, budget {} for {}, money {money}", self.shop.id, entry["price"].int(), want.budget, want.count);
         }
         self.finished = true;
         Step::act("menu_close", json!({}))
@@ -127,6 +134,10 @@ impl Shopping {
 }
 
 impl Task for Shopping {
+    fn place(&self) -> Option<String> {
+        Some(self.shop.location.to_string())
+    }
+
     fn shut_today(&self, clock: &crate::world::Clock) -> bool {
         !self.shop.opens_today(clock)
     }
@@ -151,6 +162,10 @@ impl Task for Shopping {
             "DialogueBox" if !menu.responses.is_empty() && !self.shop.answer.is_empty() && !self.finished => {
                 let key = menu.responses.iter().find(|r| r.key.starts_with(self.shop.answer)).map(|r| r.key.clone())?;
                 Some(Step::act("answer", json!({ "key": key })))
+            }
+            other if !self.finished && self.tries > 0 => {
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "at {}: a {other} came up, not the shop", self.shop.id);
+                None
             }
             _ => None,
         }
@@ -225,6 +240,10 @@ impl Service {
 }
 
 impl Task for Service {
+    fn place(&self) -> Option<String> {
+        Some(self.shop.location.to_string())
+    }
+
     fn shut_today(&self, clock: &crate::world::Clock) -> bool {
         !self.shop.opens_today(clock)
     }
@@ -301,6 +320,10 @@ impl Collect {
 }
 
 impl Task for Collect {
+    fn place(&self) -> Option<String> {
+        Some("Blacksmith".to_string())
+    }
+
     fn shut_today(&self, clock: &crate::world::Clock) -> bool {
         !self.shop.opens_today(clock)
     }

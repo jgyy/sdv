@@ -23,6 +23,9 @@ pub fn dry(mem: &crate::tasks::Memory, today: i64) -> Vec<String> {
 pub const BAIT: &str = "(O)685";
 /// Where the bot remembers its pots.
 pub const KEY: &str = "crabpots";
+/// What crab pots catch (all count for the fish collection): lobster, crayfish, crab, cockle, mussel, shrimp, snail,
+/// periwinkle, oyster, clam.
+pub const CATCH: [&str; 10] = ["715", "716", "717", "718", "719", "720", "721", "722", "723", "372"];
 /// Where the pots go, in order: the sea for most kinds, fresh water for the rest.
 pub const SITES: [&str; 8] = ["Beach", "Beach", "Beach", "Forest", "Beach", "Forest", "Beach", "Town"];
 
@@ -66,6 +69,10 @@ impl SetPot {
 }
 
 impl Task for SetPot {
+    fn place(&self) -> Option<String> {
+        Some(self.location.clone())
+    }
+
     fn name(&self) -> String {
         format!("set a crab pot at {}", self.location)
     }
@@ -154,6 +161,10 @@ impl TendPots {
 }
 
 impl Task for TendPots {
+    fn place(&self) -> Option<String> {
+        self.pots.first().map(|(l, _)| l.clone())
+    }
+
     fn name(&self) -> String {
         format!("tend {} crab pots", self.pots.len())
     }

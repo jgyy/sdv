@@ -64,9 +64,9 @@ pub const FOOD: i64 = 10;
 /// Loved gifts kept of each kind.
 pub const GIFTS: i64 = 3;
 /// Cheap items many villagers like, kept by to give (so many in all, and of one kind), if worth no more than this.
-const STOCK: i64 = 40;
-const STOCK_KIND: i64 = 10;
-const STOCK_PRICE: i64 = 200;
+const STOCK: i64 = 60;
+const STOCK_KIND: i64 = 15;
+const STOCK_PRICE: i64 = 250;
 const STOCK_LIKERS: usize = 6;
 /// Backpack slots a day of gathering wants free.
 pub const ROOM: i64 = 4;

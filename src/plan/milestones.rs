@@ -39,6 +39,12 @@ pub fn backpack_due(world: &World) -> Option<i64> {
         _ => None,
     }
 }
+/// Gift shopping: at least this many villagers short of their best with gifts due, this much gold in hand; most bought
+/// at once, and what a salad costs at the Saloon.
+pub const GIFT_SHOP_FRIENDS: i64 = 4;
+pub const GIFT_SHOP_MONEY: i64 = 15_000;
+pub const GIFT_SHOP_MOST: i64 = 12;
+pub const SALAD_PRICE: i64 = 220;
 /// Most recipes crafted or cooked in one morning (each is a short trip at most).
 pub const RECIPES_A_DAY: usize = 6;
 
@@ -46,9 +52,19 @@ pub const RECIPES_A_DAY: usize = 6;
 /// sword is carried.
 pub fn sword_to_buy(world: &World) -> Option<(&'static str, i64)> {
     const PRICE: i64 = 2000;
+    // the bottom of the Mines reached: Marlon sells the Lava Katana, twice the Claymore's blow (the slayer goals
+    // take thousands of them)
+    const KATANA: i64 = 25_000;
+    let blow = world.weapon().map_or(0, |w| w.damage);
+    if world.player.deepest_mine >= 120 && blow < KATANA_DAMAGE && world.player.money >= KATANA + CUSHION * 10 {
+        return Some(("Lava Katana", KATANA));
+    }
     let starter = world.weapon().is_some_and(|w| w.name == "Rusty Sword" || w.name == "Silver Saber");
     (starter && world.player.deepest_mine >= 45 && world.player.money >= PRICE + CUSHION * 2).then_some(("Claymore", PRICE))
 }
+
+/// The Lava Katana's mean blow: a carried weapon this good is not replaced.
+pub const KATANA_DAMAGE: i64 = 55;
 
 /// Pierre's fruit saplings: (sapling, fruit, price).
 const ORCHARD: [(&str, &str, i64); 6] = [("628", "638", 3400), ("629", "634", 2000), ("630", "635", 4000), ("631", "636", 6000), ("632", "637", 6000), ("633", "613", 4000)];
@@ -149,7 +165,7 @@ fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, keep
             if let Some(order) = AtCounter::new("Carpenter", &format!("have Robin build a {}", kind.to_lowercase()), action, serde_json::json!({"building": kind}), 1) {
                 // (the wood and stone want slots)
                 let trip = fetching(needs, Box::new(order));
-                out.push(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep, false)), trip] }));
+                out.push(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep.clone(), false)), trip] }));
             }
         }
     }
@@ -166,8 +182,14 @@ fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, keep
         let round = Box::new(TendAnimals::new(ready.iter().map(|b| b.location.clone()).collect(), doors));
         // hay for the trough, as far as there is any
         let hay = world.with_stored(storage).count(HAY).min(animals);
-        // (hay or no hay, they are petted and their eggs picked up)
-        out.push(if hay > 0 { Box::new(Sequence { label: round.name(), tasks: vec![Box::new(Fetch::optional(vec![("178".to_string(), hay)])), round] }) } else { round });
+        // (hay or no hay, they are petted and their eggs picked up; room for the eggs comes first: an egg left lying
+        // in a one-tile doorway shuts the farmer in)
+        let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::new(keep.clone(), false))];
+        if hay > 0 {
+            tasks.push(Box::new(Fetch::optional(vec![("178".to_string(), hay)])));
+        }
+        tasks.push(round);
+        out.push(Box::new(Sequence { label: "tend the animals".to_string(), tasks }));
         // winter, or a store of hay run out: more from Marnie
         if world.clock.season == crate::world::Season::Winter && hay < animals && money >= CUSHION {
             // (first thing: the round of a full barn ends past Marnie's hours)
@@ -198,8 +220,8 @@ fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, keep
     }
 }
 
-/// Bars kept in stock for machines and recipes: (bar, ore, ore price, bars).
-const BAR_STOCK: [(&str, &str, i64, i64); 3] = [("334", "378", 75, 3), ("335", "380", 150, 3), ("336", "384", 400, 2)];
+/// Bars kept in stock for machines and recipes: (bar, ore, ore price in the first year, from the second, bars).
+const BAR_STOCK: [(&str, &str, i64, i64, i64); 3] = [("334", "378", 75, 150, 3), ("335", "380", 150, 250, 5), ("336", "384", 400, 750, 3)];
 /// Coal kept by when there is money for it.
 const COAL_STOCK: i64 = 10;
 /// Gold to spare before ore is bought for stock.
@@ -208,13 +230,16 @@ pub const RICH_FOR_ORE: i64 = 20_000;
 /// What to buy at Clint's: ore (and coal) to smelt at home. For the first copper axe, and, once there is money to
 /// spare, a small stock of bars for the machines and recipes that want them.
 pub fn ore_to_buy(all: &World) -> Vec<Want> {
-    const COAL: i64 = 150;
+    // (Clint's prices go up after the first year: a budget at the old price buys nothing)
+    let later = all.clock.year >= 2;
+    let coal_price: i64 = if later { 250 } else { 150 };
     let axe = all.player.upgrading.is_none() && all.tool(Tool::Axe).is_some_and(|a| a.level == 0);
     let money = all.player.money;
     let mut wants = Vec::new();
     let mut coal = 0;
     let mut cost = 0;
-    for (bar, ore, price, stock) in BAR_STOCK {
+    for (bar, ore, first, second, stock) in BAR_STOCK {
+        let price = if later { second } else { first };
         let stock = if bar == "334" && axe { 5 } else { stock };
         if !(axe && bar == "334") && money < RICH_FOR_ORE {
             continue;
@@ -234,8 +259,8 @@ pub fn ore_to_buy(all: &World) -> Vec<Want> {
     let coal = if money >= RICH_FOR_ORE { coal + COAL_STOCK } else { coal };
     let coal = (coal - all.count("382")).max(0);
     if coal > 0 {
-        cost += coal * COAL;
-        wants.push(Want::id("(O)382", coal, coal * COAL));
+        cost += coal * coal_price;
+        wants.push(Want::id("(O)382", coal, coal * coal_price));
     }
     if money < cost + CUSHION * 2 {
         return Vec::new();
@@ -349,7 +374,7 @@ pub fn from_chest(world: &World, storage: Option<&Storage>, needs: &[(String, i6
 }
 
 /// `task`, with a trip to the chest first for whatever of `needs` is not carried by then.
-fn fetching(needs: Vec<(String, i64)>, task: Box<dyn Task>) -> Box<dyn Task> {
+pub fn fetching(needs: Vec<(String, i64)>, task: Box<dyn Task>) -> Box<dyn Task> {
     Box::new(Sequence { label: task.name(), tasks: vec![Box::new(Fetch::new(needs)), task] })
 }
 
@@ -371,8 +396,10 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
             out.push(Box::new(Sequence { label: s.name(), tasks: vec![tidy, Box::new(s)] }));
         }
     }
-    // (the round takes much of a morning, and a pot holds its catch: every other day leaves time for the villagers)
-    if !pots.is_empty() && world.clock.day % 2 == 1 {
+    // (the round takes much of a morning and a pot holds its catch: every other day while their catch is still wanted
+    // for the collection, every fourth once it is only gold)
+    let every = if crabpot::CATCH.iter().any(|id| progress.fish.is_missing(id)) { 2 } else { 4 };
+    if !pots.is_empty() && world.clock.day % every == 1 {
         out.push(fetching(vec![("685".to_string(), pots.len() as i64)], Box::new(TendPots::new(pots.clone()))));
     }
     let spare = (POTS - pots.len().min(POTS)) as i64;
@@ -423,7 +450,7 @@ pub const MACHINES: [(&str, &str, &str); 9] = [
 ];
 
 /// The chests after the first.
-const CHESTS: [&str; 4] = ["chest2", "chest3", "chest4", "chest5"];
+const CHESTS: [&str; 8] = ["chest2", "chest3", "chest4", "chest5", "chest6", "chest7", "chest8", "chest9"];
 
 /// Where the bot remembers setting something down.
 fn built_keys() -> impl Iterator<Item = &'static str> {
@@ -507,9 +534,19 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.extend(Shopping::new("FishShop", vec![Want::named(name, 1, price)]).map(|s| Box::new(s) as Box<dyn Task>));
         }
     }
+    // the hardest-hitting weapon put away in a chest comes back into the pack (the monster hunts want it)
+    if let Some(s) = storage {
+        let carried = world.weapon().map_or(0, |w| w.damage);
+        if let Some(best) = s.items.iter().filter(|i| i.tool == Some(Tool::Weapon) && !i.name.contains("Scythe") && i.damage > carried).max_by_key(|i| i.damage) {
+            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, true), false));
+            out.push(Box::new(Sequence { label: format!("fetch the {}", best.name), tasks: vec![tidy, Box::new(Fetch::new(vec![(best.id.clone(), 1)]))] }));
+        }
+    }
     // a real sword for the deeper floors, in place of the one Marlon gave away
     if let Some((name, price)) = sword_to_buy(world) {
-        out.extend(Shopping::new("AdventureShop", vec![Want::named(name, 1, price)]).map(|s| Box::new(s) as Box<dyn Task>));
+        // (a slot for it first)
+        let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+        out.extend(Shopping::new("AdventureShop", vec![Want::named(name, 1, price)]).map(|s| Box::new(Sequence { label: s.name(), tasks: vec![tidy, Box::new(s)] }) as Box<dyn Task>));
     }
     // the Secret Woods: a steel axe opens the way, and the stumps in there grow back every day
     if world.tool(Tool::Axe).is_some_and(|a| a.level >= 2) && !progress.has("beenToWoods") {
@@ -519,11 +556,14 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         out.push(Box::new(Lumber::new("Woods", 1500, 0.4)));
     }
     // fiber short with recipes waiting on it: a while with the scythe among the weeds
-    let wants_fiber = |name: &String| data.recipes.get(name, false).is_some_and(|r| r.ingredients.iter().any(|(id, n)| id == "771" && all.count("771") < *n));
+    // (only for a recipe whose other materials are all at hand: a tent kit waiting on cloth is no reason to cut weeds)
+    let wants_fiber = |name: &String| {
+        data.recipes.get(name, false).is_some_and(|r| {
+            r.ingredients.iter().any(|(id, n)| id == "771" && all.count("771") < *n) && r.ingredients.iter().filter(|(id, _)| id != "771").all(|(id, n)| Recipe::have(&all, id) >= *n)
+        })
+    };
     if progress.crafting.missing.iter().any(|n| progress.known_crafting.contains(n) && wants_fiber(n)) {
-        let mut cut = Lumber::new("Farm", 1100, 0.5);
-        cut.fiber_only = true;
-        out.push(Box::new(cut));
+        out.push(Box::new(Lumber::fiber("Farm", 1100, 0.5)));
     }
     // an upgraded tool waits at Clint's until it is asked for
     if world.player.upgrading.as_ref().is_some_and(|(_, days)| *days <= 0) {
@@ -540,6 +580,26 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         let needs = vec![(bar.to_string(), 5)];
         if from_chest(world, storage, &needs).is_some() {
             out.extend(Shopping::new("ClintUpgrade", vec![Want::named(&name, 1, gold)]).map(|s| fetching(needs, Box::new(s))));
+        }
+    }
+    // a day in the desert, every third day while anything there is wanted
+    if let Some(trip) = crate::plan::activities::desert_trip(&all, data, progress, &Keep::build(&all, data, progress, storage.is_some())) {
+        if let crate::plan::activities::Kind::Desert { gift, seeds, fish } = trip.kind {
+            let wants = seeds.iter().map(|s| Want::named(s, crate::tasks::bus::SEED_SAMPLE, 3000)).collect();
+            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+            out.push(Box::new(crate::tasks::bus::DesertTrip::new(Some(tidy), gift, wants, crate::tasks::bus::TRIP_UNTIL, fish)));
+        }
+    }
+    // gifts: villagers short of their best want two a week each; when the stock of everyday gifts is short, the
+    // Saloon's salad (liked by nearly everyone) makes it up
+    let unmaxed = progress.friends_to_max().filter(|f| f.met && f.gifts_week < 2).count() as i64;
+    if unmaxed >= GIFT_SHOP_FRIENDS && money >= GIFT_SHOP_MONEY {
+        let keep_all = Keep::build(&all, data, progress, storage.is_some());
+        let stocked: i64 = keep_all.stock.iter().map(|id| all.count(id)).sum();
+        let short = (unmaxed - stocked).min(GIFT_SHOP_MOST);
+        if short > 0 {
+            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+            out.extend(Shopping::new("Saloon", vec![Want::named("Salad", short, short * SALAD_PRICE)]).map(|s| Box::new(Sequence { label: s.name(), tasks: vec![tidy, Box::new(s)] }) as Box<dyn Task>));
         }
     }
     // (the Saloon's recipes hardly change: a look on Fridays)
@@ -605,7 +665,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.push(Box::new(Sequence { label: format!("set up a {recipe}"), tasks: steps }));
         };
         build("chest", "Chest", "(BC)130", home, &mut out);
-        // another chest once those standing are all but full (five at most)
+        // another chest once those standing are all but full (nine at most)
         if !mem.recall("chest").is_null() && storage.is_some_and(|s| s.chests.len() < CHESTS.len() + 1 && s.chests.iter().all(|c| s.used(*c) >= CHEST_CROWDED - 2)) {
             if let Some(key) = CHESTS.iter().find(|key| mem.recall(key).is_null()).copied() {
                 build(key, "Chest", "(BC)130", home, &mut out);
@@ -625,6 +685,10 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             let centre = (centre.0 / plot_tiles.len() as i64, centre.1 / plot_tiles.len() as i64);
             build("scarecrow", "Scarecrow", "(BC)8", centre, &mut out);
         }
+    }
+    // the sprinkled field: a quality sprinkler set in the next block while the bars and quartz for one are at hand
+    if let Some(farm) = farm {
+        crate::plan::irrigation::errand(world, data, progress, storage, mem, farm, &mut out);
     }
     // a tapper on one tree of each kind
     if crate::tasks::tapper::tapped(mem).len() < crate::tasks::tapper::SPECIES.len() && progress.known_crafting.iter().any(|r| r == "Tapper") {
@@ -685,7 +749,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         let mut pantry: Vec<Want> = Vec::new();
         let pierre_shut = calendar::shop("SeedShop").is_none_or(|s| !s.opens_today(clock));
         let mut dishes: Vec<Box<dyn Task>> = Vec::new();
-        for name in progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)) {
+        for name in &cooking_menu(data, progress, &all) {
             if cooked >= RECIPES_A_DAY {
                 break;
             }
@@ -724,7 +788,9 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         match Shopping::new("SeedShop", pantry).filter(|s| !s.wants.is_empty()) {
             Some(shop) => {
                 let at = shop.not_before().unwrap_or(0);
-                let mut front: Vec<Box<dyn Task>> = vec![Box::new(shop)];
+                // (room for what is bought first: a full pack has the shop refuse the flour, and every dish after it fails)
+                let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+                let mut front: Vec<Box<dyn Task>> = vec![Box::new(Sequence { label: shop.name(), tasks: vec![tidy, Box::new(shop)] })];
                 front.extend(dishes.into_iter().map(|task| Box::new(Waits { at, task }) as Box<dyn Task>));
                 out.splice(0..0, front);
             }
@@ -732,6 +798,28 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         }
     }
     out
+}
+
+/// The dishes to cook, in order: each known one never cooked, and before it any known dish it is made with that is not
+/// at hand (hashbrowns for a Dish o' the Sea: cooked again, though it counts already). The dish itself waits for a
+/// later day, when the one it is made with is there.
+pub fn cooking_menu(data: &GameData, progress: &Progress, all: &World) -> Vec<String> {
+    let mut menu: Vec<String> = Vec::new();
+    for name in progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)) {
+        let Some(r) = data.recipes.get(name, true) else { continue };
+        for (id, n) in &r.ingredients {
+            let sub = data.recipes.making(id).filter(|s| s.cooking && s.name != *name && progress.known_cooking.contains(&s.name));
+            if let Some(sub) = sub.filter(|_| Recipe::have(all, id) < *n) {
+                if !menu.contains(&sub.name) {
+                    menu.push(sub.name.clone());
+                }
+            }
+        }
+        if !menu.contains(name) {
+            menu.push(name.clone());
+        }
+    }
+    menu
 }
 
 /// `needs` on top of what is already spoken for.
@@ -833,6 +921,9 @@ mod tests {
             {"slot": 2, "id": "(O)382", "type": "object", "stack": 9}
         ]}));
         assert_eq!(ore_to_buy(&w)[0], Want::id("(O)378", 10, 750));
+        let mut later = w.clone();
+        later.clock.year = 2;
+        assert_eq!(ore_to_buy(&later)[0], Want::id("(O)378", 10, 1500), "Clint's second-year price");
     }
 
     #[test]
@@ -850,6 +941,21 @@ mod tests {
         assert_eq!(next_housing(&have(&["Big Coop", "Barn"])).map(|h| h.0), Some("Big Barn"));
         assert_eq!(next_housing(&have(&["Deluxe Coop", "Deluxe Barn"])), None);
         assert!(at_least("Deluxe Coop", "Coop") && !at_least("Coop", "Big Coop") && !at_least("Big Barn", "Big Coop"));
+    }
+
+    #[test]
+    fn dishes_made_with_dishes_cook_those_first() {
+        let data = GameData {
+            recipes: crate::data::recipes::Recipes::parse(
+                &json!({"Dish O' The Sea": {"ingredients": [["131", 2], ["210", 1]], "yields": "242"}, "Hashbrowns": {"ingredients": [["192", 1], ["247", 1]], "yields": "210"}}),
+                &json!({}),
+            ),
+            ..GameData::default()
+        };
+        let p = Progress::parse(&json!({"cooking": {"done": ["Hashbrowns"], "missing": ["Dish O' The Sea"], "known": ["Hashbrowns", "Dish O' The Sea"]}}));
+        assert_eq!(cooking_menu(&data, &p, &World::default()), vec!["Hashbrowns".to_string(), "Dish O' The Sea".to_string()]);
+        let held = World::parse(&json!({"inventory": [{"slot": 0, "id": "(O)210", "type": "object", "stack": 1}]}));
+        assert_eq!(cooking_menu(&data, &p, &held), vec!["Dish O' The Sea".to_string()]);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! sdvbot status               Perfection, part by part, from the running game
 //! sdvbot install-mod          build the bridge and install it into the game's Mods folder
 //! sdvbot service ACTION       install | status | start | stop | enable | disable the systemd user service
+//! sdvbot route ...            simulate walks on the running game's maps
 //! ```
 
 use std::cell::RefCell;
@@ -27,6 +28,8 @@ usage:
   sdvbot status             show Perfection, part by part, from the running game
   sdvbot install-mod        build the bridge mod and install it into the game's Mods folder
   sdvbot service ACTION     install | status | start | stop | enable | disable (systemd user service)
+  sdvbot route [A B | order A B C ...]
+                            simulate walks on the running game's maps (old routes against true-cost ones)
 
 options:
   --days N                  stop after N more in-game days
@@ -137,10 +140,10 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--log-dir" => a.log_dir = PathBuf::from(value("--log-dir")?),
             "-v" | "--verbose" => a.verbose = true,
             f if f.starts_with('-') && !command_seen => return Err(format!("unknown option {f}\n\n{HELP}")),
-            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service") => {
+            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route") => {
                 a.command = word.to_string();
                 command_seen = true;
-                if word == "service" {
+                if word == "service" || word == "route" {
                     a.rest = argv[i..].to_vec();
                     break;
                 }
@@ -244,6 +247,10 @@ pub fn main(argv: Vec<String>) -> i32 {
         "status" => status(&a),
         "install-mod" => install_mod(&a),
         "service" => crate::service::main(&a.rest, &repo()),
+        "route" => {
+            let mut game = Client::new(&a.host, a.port, 15.0);
+            crate::nav::sim::main(&mut game, &a.rest)
+        }
         _ => play(&a),
     }
 }

@@ -47,9 +47,12 @@ namespace SdvBotBridge
             {
                 case HoeDirt hd:
                     return hd.crop != null && hd.crop.raisedSeeds.Value ? 'T' : '=';
-                case Tree:
+                // a wild tree can be felled ('F'); a seed is walked over; a tapped tree and a fruit tree are never cut,
+                // so they read as objects
+                case Tree t:
+                    return t.isPassable() ? '.' : t.tapped.Value ? 'O' : 'F';
                 case FruitTree:
-                    return 'F';
+                    return 'O';
                 case Flooring:
                     return '+';
                 case Grass:
@@ -239,6 +242,16 @@ namespace SdvBotBridge
                     Add("elevator", x, y);
                 if ((action == "Mine" || action.StartsWith("Mine ")) && s["ladder"] == null)
                     Add("ladder", x, y);
+            }
+            // the bus: its ticket machine at the Bus Stop (tile 1057 of the Buildings layer, the game's own check), and
+            // the bus door in the desert
+            if (loc.Name == "BusStop" || loc.Name == "Desert")
+            {
+                var layer = loc.Map.GetLayer("Buildings");
+                for (int y = 0; layer != null && y < layer.LayerHeight && s["bus"] == null; y++)
+                    for (int x = 0; x < layer.LayerWidth && s["bus"] == null; x++)
+                        if (loc.getTileIndexAt(x, y, "Buildings", null) == 1057)
+                            Add("bus", x, y);
             }
             if (loc.Name == "Mine" || loc is MineShaft)
             {

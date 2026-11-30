@@ -72,13 +72,13 @@ pub const SHOPS: [Shop; 14] = [
     Shop { id: "ClintUpgrade", location: "Blacksmith", counter: &["Blacksmith"], answer: "Upgrade", open: 900, close: 1600, closed: &[] },
     Shop { id: "Geodes", location: "Blacksmith", counter: &["Blacksmith"], answer: "Process", open: 900, close: 1600, closed: &[] },
     Shop { id: "Carpenter", location: "ScienceHouse", counter: &["Carpenter"], answer: "Shop", open: 900, close: 1700, closed: &[2] },
-    Shop { id: "AnimalShop", location: "AnimalShop", counter: &["AnimalShop"], answer: "Supplies", open: 900, close: 1600, closed: &[1, 2] },
+    Shop { id: "AnimalShop", location: "AnimalShop", counter: &["AnimalShop"], answer: "Supplies", open: 900, close: 1400, closed: &[1, 2] },
     Shop { id: "FishShop", location: "FishShop", counter: &["Buy Fish"], answer: "", open: 900, close: 1700, closed: &[6] },
     Shop { id: "Saloon", location: "Saloon", counter: &["Saloon"], answer: "", open: 1200, close: 2400, closed: &[] },
     Shop { id: "Joja", location: "JojaMart", counter: &["JojaShop"], answer: "", open: 900, close: 2300, closed: &[] },
     Shop { id: "ShadowShop", location: "Sewer", counter: &["ShadowShop"], answer: "", open: 600, close: 2600, closed: &[] },
     Shop { id: "Dwarf", location: "Mine", counter: &["Dwarf"], answer: "", open: 600, close: 2600, closed: &[] },
-    Shop { id: "AdventureShop", location: "AdventureGuild", counter: &["AdventureShop"], answer: "", open: 1400, close: 2600, closed: &[] },
+    Shop { id: "AdventureShop", location: "AdventureGuild", counter: &["AdventureShop"], answer: "Shop", open: 1400, close: 2600, closed: &[] },
     Shop { id: "Sandy", location: "SandyHouse", counter: &["Buy SandyShop"], answer: "", open: 900, close: 2300, closed: &[] },
 ];
 

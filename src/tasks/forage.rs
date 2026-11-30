@@ -130,6 +130,16 @@ impl Lumber {
         Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0, wood_only: false, fiber_only: false }
     }
 
+    /// Only weeds, for their fiber: the farm's, then the town's (weeds grow along its paths), then the wild woods'.
+    pub fn fiber(location: &str, until: i64, reserve: f64) -> Lumber {
+        let mut cut = Lumber::new(location, until, reserve);
+        cut.fiber_only = true;
+        if location != "Town" {
+            cut.wild.push("Town".to_string());
+        }
+        cut
+    }
+
     /// Nothing left to cut here: the next wild wood, if any.
     fn next_wood(&mut self) -> Step {
         match self.wild.pop() {
@@ -144,6 +154,10 @@ impl Lumber {
 }
 
 impl Task for Lumber {
+    fn place(&self) -> Option<String> {
+        Some(self.location.clone())
+    }
+
     fn name(&self) -> String {
         format!("clear the {} for wood and stone", self.location)
     }
@@ -266,6 +280,10 @@ pub struct OpenWoods {
 }
 
 impl Task for OpenWoods {
+    fn place(&self) -> Option<String> {
+        Some("Forest".to_string())
+    }
+
     fn name(&self) -> String {
         "open the Secret Woods".to_string()
     }

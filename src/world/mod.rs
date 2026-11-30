@@ -732,7 +732,7 @@ impl World {
 
     /// The best melee weapon carried.
     pub fn weapon(&self) -> Option<&Item> {
-        self.items().filter(|i| i.tool == Some(Tool::Weapon) && !i.name.contains("Scythe")).max_by_key(|i| (i.level, i.price))
+        self.items().filter(|i| i.tool == Some(Tool::Weapon) && !i.name.contains("Scythe")).max_by_key(|i| (i.damage, i.level, i.price))
     }
 
     /// The best food carried that is safe to eat: (slot, energy it gives).

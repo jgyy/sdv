@@ -27,6 +27,10 @@ impl Default for Museum {
 }
 
 impl Task for Museum {
+    fn place(&self) -> Option<String> {
+        Some("ArchaeologyHouse".to_string())
+    }
+
     fn name(&self) -> String {
         "donate to the museum".to_string()
     }
@@ -169,6 +173,10 @@ impl Geodes {
 }
 
 impl Task for Geodes {
+    fn place(&self) -> Option<String> {
+        Some("Blacksmith".to_string())
+    }
+
     fn name(&self) -> String {
         "have Clint break geodes".to_string()
     }
@@ -254,6 +262,10 @@ fn locked_for_a_festival(clock: &crate::world::Clock) -> bool {
 }
 
 impl Task for Bundles {
+    fn place(&self) -> Option<String> {
+        Some("CommunityCenter".to_string())
+    }
+
     fn shut_today(&self, clock: &crate::world::Clock) -> bool {
         locked_for_a_festival(clock)
     }
@@ -293,6 +305,9 @@ impl Task for Bundles {
             self.next_area();
             return Step::Wait(0.0);
         };
+        // (a note on a wall has no open side: it is two tiles tall, and the lower one is clicked from below)
+        let open_side = |p: (i64, i64)| grid.neighbours(p).any(|n| grid.passable(n.0, n.1));
+        let note = if open_side(note) { note } else { (note.0, note.1 + 1) };
         let w = ctx.world;
         if w.player.location == "CommunityCenter" && distance(w.player.pos(), note) <= 1 {
             self.tries += 1;

@@ -5,6 +5,7 @@
 
 pub mod activities;
 pub mod farming;
+pub mod irrigation;
 pub mod keep;
 pub mod milestones;
 
@@ -103,8 +104,9 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     }
     // the plot: as big as the money and the watering allow
     if let Some(farm) = farm {
-        let sprinklers = !mem.recall("sprinklers").is_null();
-        let target = farming::plot_target(w, i.knobs, sprinklers) + if w.player.money >= farming::RICH { farming::sample_tiles(w, i.data, i.progress) } else { 0 };
+        // (the tiles the sprinklers water come first and on top: the hand-watered part stays as big as before)
+        let fed = irrigation::reconcile(mem, farm);
+        let target = fed + farming::plot_target(w, i.knobs, false) + if w.player.money >= farming::RICH { farming::sample_tiles(w, i.data, i.progress) } else { 0 };
         farming::ensure_plot(mem, farm, target);
     }
     out.push(Box::new(Chores::new(CHORES_BY)));
@@ -132,15 +134,17 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
 pub fn activity_task(a: &Activity, until: i64, w: &World) -> Box<dyn Task> {
     match &a.kind {
         Kind::Fish(place) => Box::new(Fishing::new(place, until)),
-        Kind::Mine { target, want_ore } => {
+        Kind::Mine { target, want_ore, lift } => {
             let mut mining = Mining::new(until, *target, *want_ore);
-            // the trip for crystals walks down the upper floors
-            if *target == activities::CRYSTAL_FLOOR && !want_ore {
-                mining.lift_to = Some(5);
-            }
+            // (the trip for crystals walks down the upper floors; a hunt starts where its monsters do)
+            mining.lift_to = *lift;
             Box::new(mining)
         }
         Kind::Social(visits) => Box::new(Social::new(visits.clone(), until)),
+        Kind::Desert { gift, seeds, fish } => {
+            let wants = seeds.iter().map(|s| crate::tasks::shop::Want::named(s, crate::tasks::bus::SEED_SAMPLE, 3000)).collect();
+            Box::new(crate::tasks::bus::DesertTrip::new(None, gift.clone(), wants, until.max(crate::tasks::bus::TRIP_UNTIL), *fish))
+        }
         Kind::Forage(round) => Box::new(Forage::new(round.clone(), until)),
         Kind::Lumber => {
             // while the house needs wood, it comes from the wild woods: the farm's swings go to weeds and stones
@@ -193,10 +197,12 @@ fn smelting(w: &World, storage: Option<&Storage>) -> Vec<(String, i64)> {
             return needs;
         }
     }
-    // and a quartz, for the refined quartz several recipes want
-    let needs = vec![("80".to_string(), 1), ("382".to_string(), 1)];
-    if all.count("338") < 3 && milestones::from_chest(w, storage, &needs).is_some_and(|take| !take.is_empty()) {
-        return needs;
+    // and a quartz (a fire quartz gives three), for the refined quartz several recipes want
+    for quartz in ["82", "80"] {
+        let needs = vec![(quartz.to_string(), 1), ("382".to_string(), 1)];
+        if all.count("338") < 5 && milestones::from_chest(w, storage, &needs).is_some_and(|take| !take.is_empty()) {
+            return needs;
+        }
     }
     Vec::new()
 }

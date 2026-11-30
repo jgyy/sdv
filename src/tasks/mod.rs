@@ -12,7 +12,7 @@ pub mod menus;
 pub mod mine;
 pub mod plot;
 
-pub use errands::{crabpot, craft, donate, livestock, shop, social, tapper, upkeep};
+pub use errands::{bus, crabpot, craft, donate, livestock, shop, social, tapper, upkeep};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,8 @@ use crate::client::{Action, Game, GameUnavailable};
 use crate::data::perfection::Progress;
 use crate::data::GameData;
 use crate::learn::Knobs;
-use crate::nav::{Areas, WorldGraph};
+use crate::nav::travel::{Fields, Goal, Travel, Way};
+use crate::nav::{Areas, Link, WorldGraph};
 use crate::world::{Grid, Pos, World};
 
 pub use goto::{GoTo, Target};
@@ -75,6 +76,21 @@ pub trait Task {
     fn fishes(&self) -> bool {
         false
     }
+    /// The location the task is mainly done in (a shop, the farm), for ordering errands by the walking between them;
+    /// `None`: anywhere.
+    fn place(&self) -> Option<String> {
+        None
+    }
+    /// The game time (hhmm) it should be started by, to be done in time: errands near it go first. (The deadline, unless
+    /// the task says otherwise: a day out starts early but is never cut off.)
+    fn start_by(&self) -> Option<i64> {
+        self.deadline()
+    }
+    /// Does it depend on the errands queued before it (a dish waiting for the trip that buys its flour)? Then it is
+    /// not moved ahead of them.
+    fn keeps_order(&self) -> bool {
+        false
+    }
     /// A chance to handle a menu the task opened (a shop, a bundle note); `None` leaves it to the usual handling.
     fn on_menu(&mut self, _ctx: &mut Ctx) -> Option<Step> {
         None
@@ -90,7 +106,7 @@ pub struct Maps {
     areas: HashMap<String, Rc<Areas>>,
     graph: Option<Rc<WorldGraph>>,
     /// doors that would not open today: (location, tile)
-    shut: HashSet<(String, Pos)>,
+    shut: HashMap<(String, Pos), i64>,
     /// places a villager could not be got to today (a bedroom kept from strangers)
     barred: HashSet<String>,
     /// tiles a walk keeps out of today: a door into a private room the farmer is turned away from (its notice comes
@@ -98,7 +114,19 @@ pub struct Maps {
     avoid: HashSet<(String, Pos)>,
     /// where each villager is: (when it was asked, the answer)
     npcs: Option<(f64, Rc<Value>)>,
+    /// step fields of the places walks go to, for true walking costs
+    fields: Fields,
+    /// locations whose tiles the game would not give today (walks through them are priced by straight lines)
+    no_map: HashSet<String>,
+    /// friendship points by villager: a private room's door ("Door Sebastian") opens to a friend of two hearts
+    friends: HashMap<String, i64>,
 }
+
+/// Game minutes a door that stayed shut is left out of routes.
+pub const SHUT_MINUTES: i64 = 60;
+
+/// Friendship points from which a villager's room door lets the farmer in (two hearts).
+pub const ROOM_FRIENDS: i64 = 500;
 
 impl Maps {
     pub fn grid(&mut self, game: &mut dyn Game, name: &str) -> Result<Rc<Grid>, GameUnavailable> {
@@ -107,7 +135,18 @@ impl Maps {
             if crate::client::failed(&v) {
                 return Err(GameUnavailable(format!("no map of {name}: {}", v["error"].text())));
             }
-            self.grids.insert(name.to_string(), Rc::new(Grid::parse(&v)));
+            let mut grid = Grid::parse(&v);
+            // a private room's door is walked through by a friend of its owners
+            let doors: Vec<(i64, i64)> = grid
+                .actions
+                .iter()
+                .filter(|(_, _, a)| a.strip_prefix("Door ").is_some_and(|names| names.split_whitespace().any(|n| self.friends.get(n).is_some_and(|p| *p >= ROOM_FRIENDS))))
+                .map(|(x, y, _)| (*x, *y))
+                .collect();
+            for (x, y) in doors {
+                grid.set(x, y, crate::world::map::Tile::Walkable);
+            }
+            self.grids.insert(name.to_string(), Rc::new(grid));
             self.areas.remove(name);
         }
         Ok(self.grids[name].clone())
@@ -128,8 +167,38 @@ impl Maps {
         self.stale.insert(name.to_string());
     }
 
+    /// The cheapest way, in the steps the tiles really take, from `start` (at `pos`) to `goal` at `time`, by exits
+    /// `allowed` now. `None`: no way.
+    pub fn way(&mut self, game: &mut dyn Game, start: &str, pos: Pos, goal: &Goal, time: i64, allowed: &dyn Fn(&Link) -> bool) -> Result<Option<Way>, GameUnavailable> {
+        let graph = self.graph(game)?;
+        let mut fields = std::mem::take(&mut self.fields);
+        let way = {
+            let mut grids = |name: &str| -> Option<Rc<Grid>> {
+                if self.no_map.contains(name) || name.starts_with("UndergroundMine") {
+                    return None;
+                }
+                match self.grid(game, name) {
+                    Ok(g) => Some(g),
+                    Err(_) => {
+                        self.no_map.insert(name.to_string());
+                        None
+                    }
+                }
+            };
+            Travel { graph: &graph, grids: &mut grids, fields: &mut fields, allowed }.way(start, pos, goal, time)
+        };
+        self.fields = fields;
+        Ok(way)
+    }
+
+    /// Friendship points by villager, for the doors of their rooms.
+    pub fn set_friends(&mut self, friends: HashMap<String, i64>) {
+        self.friends = friends;
+    }
+
     /// Forget every grid (a new day: crops grew, debris spawned, shops open again).
     pub fn forget(&mut self) {
+        self.no_map.clear();
         self.stale.extend(self.grids.keys().cloned());
         self.npcs = None;
         // (a building finished overnight adds its door)
@@ -162,13 +231,16 @@ impl Maps {
         self.barred.contains(location)
     }
 
-    /// The door at `at` stayed shut (a closing day, a locked house): routes go without it until tomorrow.
-    pub fn shut_door(&mut self, location: &str, at: Pos) {
-        self.shut.insert((location.to_string(), at));
+    /// The door at `at` stayed shut (a closing day, a locked house, an animal in the doorway): routes go without it
+    /// for a while: it is tried again `SHUT_MINUTES` later (`time` is the game's hhmm).
+    pub fn shut_door(&mut self, location: &str, at: Pos, time: i64) {
+        self.shut.insert((location.to_string(), at), crate::world::minutes_of(time));
     }
 
-    pub fn shut_doors(&self) -> HashSet<(String, Pos)> {
-        self.shut.clone()
+    /// The doors shut lately, at game time `time` (hhmm).
+    pub fn shut_doors(&self, time: i64) -> HashSet<(String, Pos)> {
+        let now = crate::world::minutes_of(time);
+        self.shut.iter().filter(|(_, at)| now - **at < SHUT_MINUTES).map(|(k, _)| k.clone()).collect()
     }
 
     pub fn graph(&mut self, game: &mut dyn Game) -> Result<Rc<WorldGraph>, GameUnavailable> {
@@ -308,6 +380,35 @@ impl Ctx<'_> {
         self.maps.graph(self.game)
     }
 
+    /// The cheapest way from where the player stands to `goal`, by every exit open now (shut doors and festival
+    /// ground left out).
+    pub fn way_to(&mut self, goal: &Goal) -> Result<Option<Way>, GameUnavailable> {
+        let here = self.world.player.location.clone();
+        self.way_from(&here, self.world.player.pos(), goal)
+    }
+
+    /// [`way_to`](Self::way_to) from another place.
+    pub fn way_from(&mut self, start: &str, pos: Pos, goal: &Goal) -> Result<Option<Way>, GameUnavailable> {
+        self.way_except(start, pos, goal, None)
+    }
+
+    /// [`way_from`](Self::way_from), not leaving `start` straight back into `back` (where the walk just came from):
+    /// two locations whose plans disagree a little would otherwise send a walk to and fro between them.
+    pub fn way_except(&mut self, start: &str, pos: Pos, goal: &Goal, back: Option<&str>) -> Result<Option<Way>, GameUnavailable> {
+        let graph = self.graph()?;
+        let clock = self.world.clock.clone();
+        let shut = self.maps.shut_doors(clock.time);
+        let allowed = |l: &Link| !shut.contains(&(l.from.clone(), l.exit())) && !graph.leads_to_festival(&l.from, l.exit(), &clock) && !(l.from == start && back.is_some_and(|b| l.to == b));
+        self.maps.way(self.game, start, pos, goal, clock.time, &allowed)
+    }
+
+    /// A villager's stops today by their schedule: (time, location, tile), in order.
+    pub fn npc_schedule(&mut self, name: &str) -> Vec<(i64, String, Pos)> {
+        let Ok(all) = self.maps.npcs(self.game, 5.0) else { return Vec::new() };
+        let me = all["npcs"].list().iter().find(|n| n["name"].s() == name).cloned().unwrap_or_default();
+        me["schedule"].list().iter().map(|e| (e[0].int(), e[1].text(), (e[2].int(), e[3].int()))).collect()
+    }
+
     /// Where a villager is now: (location, tile).
     pub fn npc_at(&mut self, name: &str) -> Result<Option<(String, Pos)>, GameUnavailable> {
         if let Some(n) = self.world.here.npc(name) {
@@ -377,6 +478,11 @@ impl Task for Sequence {
         self.tasks.first_mut().and_then(|t| t.on_menu(ctx))
     }
 
+    /// Where its last step with a place is done (a fetch at the farm before a shop visit: the shop).
+    fn place(&self) -> Option<String> {
+        self.tasks.iter().rev().find_map(|t| t.place())
+    }
+
     /// The latest opening of any step still to do: a fetch before a shop visit does not set off before the shop.
     fn not_before(&self) -> Option<i64> {
         self.tasks.iter().filter_map(|t| t.not_before()).max()
@@ -385,6 +491,60 @@ impl Task for Sequence {
     /// The earliest closing of any step still to do.
     fn deadline(&self) -> Option<i64> {
         self.tasks.iter().filter_map(|t| t.deadline()).min()
+    }
+}
+
+/// A short task done first (a word with a villager met on the way), then the task it interrupted goes on as before.
+pub struct Interrupt {
+    pub first: Option<Box<dyn Task>>,
+    pub then: Box<dyn Task>,
+}
+
+impl Task for Interrupt {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        self.then.shut_today(clock)
+    }
+
+    fn name(&self) -> String {
+        self.then.name()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(first) = self.first.as_mut() {
+            let late = first.deadline().is_some_and(|d| ctx.world.clock.time >= d);
+            match if late { Step::Done } else { first.step(ctx) } {
+                Step::Done | Step::Fail(_) => self.first = None,
+                other => return other,
+            }
+        }
+        self.then.step(ctx)
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        match self.first.as_mut() {
+            Some(first) => first.on_menu(ctx),
+            None => self.then.on_menu(ctx),
+        }
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        self.then.deadline()
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        self.then.not_before()
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        self.then.achieved()
+    }
+
+    fn fishes(&self) -> bool {
+        self.then.fishes()
+    }
+
+    fn place(&self) -> Option<String> {
+        self.then.place()
     }
 }
 
@@ -401,6 +561,14 @@ impl Task for Waits {
 
     fn name(&self) -> String {
         self.task.name()
+    }
+
+    fn place(&self) -> Option<String> {
+        self.task.place()
+    }
+
+    fn keeps_order(&self) -> bool {
+        true
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {

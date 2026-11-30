@@ -35,6 +35,11 @@ enum Phase {
     Leave,
 }
 
+/// Waits for monsters to come within reach, a floor at most.
+const FLOOR_WAITS: i64 = 30;
+/// A trip given back its walk ends by this (hhmm) at the latest.
+const TRIP_LATEST: i64 = 2200;
+
 pub struct Mining {
     pub until: i64,
     /// the floor to reach (the bot goes no deeper today)
@@ -55,11 +60,19 @@ pub struct Mining {
     floor: i64,
     pub floors: i64,
     pub kills: i64,
+    /// when the trip set off (game minutes), and whether its time was put back for the walk there
+    began: Option<i64>,
+    extended: bool,
+    /// on the floor now: when it was reached (game minutes), stones struck, failed walks, waits for monsters
+    since: i64,
+    struck_stones: i64,
+    lost_walks: i64,
+    waits: i64,
 }
 
 impl Mining {
     pub fn new(until: i64, target: i64, want_ore: bool) -> Mining {
-        Mining { until, target, want_ore, lift_to: None, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0 }
+        Mining { until, target, want_ore, lift_to: None, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0 }
     }
 
     /// Turn back, saying why (once).
@@ -86,6 +99,7 @@ impl Mining {
                     _ => return Step::Fail(why),
                 }
                 self.goto = None;
+                self.lost_walks += 1;
                 crate::log_debug!(crate::logging::Logger::new("sdvbot.mine"), "{why}");
                 Step::Wait(0.0)
             }
@@ -120,7 +134,8 @@ impl Mining {
             self.struck = None;
             return None;
         }
-        if d <= FIGHT_RANGE && self.goto.is_none() && !w.player.walking && w.player.can_move && !w.player.using_tool {
+        // (waited for by where it stands, a monster that shuffles about is never given up on: so many waits a floor)
+        if d <= FIGHT_RANGE && self.waits < FLOOR_WAITS && self.goto.is_none() && !w.player.walking && w.player.can_move && !w.player.using_tool {
             let looks = match self.awaited {
                 Some((p, n)) if p == at => n,
                 _ => 0,
@@ -130,6 +145,7 @@ impl Mining {
                 return None;
             }
             self.awaited = Some((at, looks + 1));
+            self.waits += 1;
             // let it come; turn to face it
             return Some(Step::act("face", json!({"x": m.x, "y": m.y})));
         }
@@ -169,6 +185,14 @@ impl Task for Mining {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         let w = ctx.world;
         let level = w.here.mine_level;
+        // the hours of the trip start in the Mines: the walk there (across the valley, round a sleeping pet) is given back
+        let now = crate::world::minutes_of(w.clock.time);
+        let began = *self.began.get_or_insert(now);
+        if level > 0 && !self.extended {
+            self.extended = true;
+            let back = (now - began).max(0);
+            self.until = crate::world::time_of((crate::world::minutes_of(self.until) + back).min(crate::world::minutes_of(TRIP_LATEST)));
+        }
         // fighting comes before waiting out a swing: monsters do not wait
         if level > 0 {
             if let Some(step) = self.fight(w) {
@@ -193,6 +217,15 @@ impl Task for Mining {
             self.turn_back("too tired", w);
         }
         if level != self.floor {
+            // how the floor left went, for the log: where a hunt's hours go
+            let now = crate::world::minutes_of(w.clock.time);
+            if self.floor > 0 {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "floor {}: {} min, {} stones, {} blows, {} lost walks, {} waits; on to {level}", self.floor, now - self.since, self.struck_stones, self.kills, self.lost_walks, self.waits);
+            }
+            self.since = now;
+            self.struck_stones = 0;
+            self.lost_walks = 0;
+            self.waits = 0;
             self.floor = level;
             self.skip.clear();
             self.inert.clear();
@@ -254,7 +287,11 @@ impl Task for Mining {
             }
         }
         let at_goal = level >= self.target && level % 5 == 0;
-        let leaving = self.phase == Phase::Leave || at_goal;
+        // (the goal reached ends the trip: back at the entrance it is over, not begun again by the elevator)
+        if at_goal {
+            self.turn_back(&format!("reached floor {level}"), w);
+        }
+        let leaving = self.phase == Phase::Leave;
         // leaving from a floor the elevator does not remember: one more ladder if it is in sight and it is safe
         let one_more = leaving
             && !at_goal
@@ -292,6 +329,7 @@ impl Task for Mining {
             let at = (stone.x, stone.y);
             if distance(w.player.pos(), at) == 1 {
                 ctx.maps.touch(&here);
+                self.struck_stones += 1;
                 return use_tool(pick.slot, at);
             }
             return self.walk(ctx, GoTo::next_to(&here, at));

@@ -42,6 +42,10 @@ impl Ship {
 }
 
 impl Task for Ship {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         "ship the day's goods".to_string()
     }
@@ -91,6 +95,10 @@ impl Default for Sleep {
 }
 
 impl Task for Sleep {
+    fn place(&self) -> Option<String> {
+        Some("FarmHouse".to_string())
+    }
+
     fn name(&self) -> String {
         "go to bed".to_string()
     }
@@ -174,6 +182,10 @@ impl Default for Mailbox {
 }
 
 impl Task for Mailbox {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         "read the mail".to_string()
     }
@@ -231,6 +243,10 @@ fn viewing_spot(grid: &Grid, tv: Pos, from: Pos) -> Option<Pos> {
 }
 
 impl Task for WatchTv {
+    fn place(&self) -> Option<String> {
+        Some("FarmHouse".to_string())
+    }
+
     fn name(&self) -> String {
         "watch the Queen of Sauce".to_string()
     }
@@ -285,6 +301,10 @@ impl Store {
 }
 
 impl Task for Store {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         "store things in the chest".to_string()
     }
@@ -320,6 +340,10 @@ impl Visit {
 }
 
 impl Task for Visit {
+    fn place(&self) -> Option<String> {
+        self.goto.target.location().map(str::to_string)
+    }
+
     fn name(&self) -> String {
         self.label.clone()
     }
@@ -402,6 +426,10 @@ impl Tidy {
 }
 
 impl Task for Tidy {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         if self.evening {
             "ship the day's goods".to_string()
@@ -512,6 +540,10 @@ impl Withdraw {
 }
 
 impl Task for Withdraw {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         let what: Vec<String> = self.items.iter().map(|(id, n)| format!("{id} x{n}")).collect();
         format!("take {} from the chest", what.join(", "))
@@ -576,6 +608,10 @@ impl Fetch {
 }
 
 impl Task for Fetch {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         "fetch from the chest".to_string()
     }

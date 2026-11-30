@@ -109,6 +109,9 @@ namespace SdvBotBridge
             {
                 j["tool"] = tool;
                 j["level"] = item is Tool t ? t.UpgradeLevel : 0;
+                // a weapon's mean damage per blow (its level and price say nothing of it)
+                if (item is StardewValley.Tools.MeleeWeapon mw)
+                    j["damage"] = (mw.minDamage.Value + mw.maxDamage.Value) / 2;
                 if (item is FishingRod rod)
                 {
                     // bait on it (-1: this rod takes none)

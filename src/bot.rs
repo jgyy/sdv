@@ -169,6 +169,9 @@ impl Watchdog {
     }
 }
 
+/// Minutes of slack before a shop shuts under which its errand goes ahead of nearer ones.
+const URGENT_MINUTES: i64 = 120;
+
 pub struct Bot {
     pub game: SharedGame,
     pub args: BotArgs,
@@ -192,6 +195,8 @@ pub struct Bot {
     pub daylog: DayLog,
     /// the day the plan is for
     pub day: i64,
+    /// villagers stopped for a word on the way today
+    chatted: std::collections::HashSet<String>,
     /// days started since the bot started (for `--days`)
     pub days_started: i64,
     pub actions: i64,
@@ -233,6 +238,7 @@ impl Bot {
             mem,
             maps: Maps::default(),
             queue: VecDeque::new(),
+            chatted: Default::default(),
             later: Vec::new(),
             current: None,
             block: None,
@@ -350,6 +356,7 @@ impl Bot {
                     self.start_day(&world)?;
                 }
                 self.pick_task(&world);
+                self.chat_on_the_way(&world);
                 if let Some(step) = self.leftover_fishing(&world) {
                     step
                 } else {
@@ -479,10 +486,12 @@ impl Bot {
         self.mem.bind(&world.game_id);
         self.mem.new_day(self.day);
         self.maps.forget();
+        self.maps.set_friends(self.progress.friends.iter().map(|f| (f.name.clone(), f.points)).collect());
         self.queue.clear();
         self.later.clear();
         self.current = None;
         self.block = None;
+        self.chatted.clear();
         log_info!(LOG, "=== {} ({}), {}g, Perfection {}", world.clock, weather_word(world), world.player.money, b.summary());
         let farm = match self.maps.grid(&mut *self.game.borrow_mut(), "Farm") {
             Ok(g) => Some(g),
@@ -546,6 +555,14 @@ impl Bot {
         for task in due.into_iter().rev() {
             self.queue.push_front(task);
         }
+        // of the errands that can start now, the nearest goes first (one whose shop shuts soon before all)
+        if !self.daylog.evening {
+            if let Some(i) = self.nearest_errand(world).filter(|i| *i > 0) {
+                if let Some(task) = self.queue.remove(i) {
+                    self.queue.push_front(task);
+                }
+            }
+        }
         // a queued errand that cannot start yet waits
         while let Some(task) = self.queue.pop_front() {
             if task.not_before().is_some_and(|at| now < at - ERRAND_EARLY) && !self.daylog.evening {
@@ -588,6 +605,66 @@ impl Bot {
         }
         if let Some(task) = &self.current {
             log_info!(LOG, "start: {}", task.name());
+        }
+    }
+
+    /// The queued errand to do next: of those that can start now, the one whose place is the fewest steps away
+    /// (errands without a place are done where the farmer stands), unless one must start soon to be done before its
+    /// shop shuts. Ties keep the planned order.
+    fn nearest_errand(&mut self, world: &World) -> Option<usize> {
+        let now = world.clock.time;
+        let here = world.player.location.clone();
+        let pos = world.player.pos();
+        let mut best: Option<(i64, usize)> = None;
+        let mut costs: Vec<String> = Vec::new();
+        for (i, task) in self.queue.iter().enumerate() {
+            if task.not_before().is_some_and(|at| now < at - ERRAND_EARLY) {
+                continue;
+            }
+            // (one that depends on the errands before it waits for them all)
+            if task.keeps_order() && i > 0 {
+                continue;
+            }
+            // (priced for when the errand can start: a shop's door is shut before it opens, which is no reason to
+            // count the shop as out of reach)
+            let at = now.max(task.not_before().unwrap_or(now));
+            let steps = match task.place() {
+                Some(place) if place != here => {
+                    let way = self.maps.way(&mut *self.game.borrow_mut(), &here, pos, &crate::nav::travel::Goal::location(&place), at, &|_| true).ok().flatten();
+                    way.map_or(crate::nav::travel::NO_WAY, |w| w.steps)
+                }
+                _ => 0,
+            };
+            // (a shop that shuts within two hours of the walk there comes first; one with no way there never does)
+            let walk = crate::nav::travel::minutes(steps);
+            let urgent = steps < crate::nav::travel::NO_WAY && task.start_by().is_some_and(|d| crate::world::minutes_of(d) - crate::world::minutes_of(now) - walk < URGENT_MINUTES);
+            let key = if urgent { steps - crate::nav::travel::NO_WAY * 2 } else { steps };
+            costs.push(format!("{}={}", task.name().chars().take(24).collect::<String>(), steps));
+            if best.is_none_or(|(b, _)| key < b) {
+                best = Some((key, i));
+            }
+        }
+        if costs.len() > 1 {
+            log_info!(LOG, "errands from {here}: {}", costs.join(", "));
+        }
+        best.map(|(_, i)| i)
+    }
+
+    /// A villager close by who still wants today's talk: a word with them before the task goes on.
+    fn chat_on_the_way(&mut self, world: &World) {
+        let Some(task) = self.current.as_ref() else { return };
+        let near = |b: &crate::world::Being| b.villager && crate::world::map::distance((b.x, b.y), world.player.pos()) <= crate::tasks::social::PASSING;
+        if task.fishes() || !world.free() || world.clock.festival.is_some() || task.name().starts_with("visit ") || !world.here.npcs.iter().any(near) {
+            return;
+        }
+        let Ok(npcs) = self.maps.npcs(&mut *self.game.borrow_mut(), 5.0) else { return };
+        let Some(data) = self.data.as_ref() else { return };
+        let Some(visit) = crate::tasks::social::passer_by(world, data, &self.progress, &npcs, &self.chatted) else { return };
+        self.chatted.insert(visit.npc.clone());
+        log_info!(LOG, "on the way: a word with {} (gift {:?})", visit.npc, visit.gift);
+        let until = crate::world::time_of(crate::world::minutes_of(world.clock.time) + crate::tasks::social::PASSING_MINUTES);
+        if let Some(then) = self.current.take() {
+            self.current = Some(Box::new(crate::tasks::Interrupt { first: Some(Box::new(crate::tasks::social::Social::new(vec![visit], until))), then }));
         }
     }
 

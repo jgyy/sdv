@@ -64,7 +64,8 @@ impl WorldGraph {
                     to: e["to"].text(),
                     tx: e["tx"].int(),
                     ty: e["ty"].int(),
-                    door: e["door"].flag(),
+                    // (the desert's bus home is asked, like a door, not walked into)
+                    door: e["door"].flag() || (from == "Desert" && e["to"].s() == "BusStop"),
                     open: e["open"].int_or(0),
                     close: e["close"].int_or(2600),
                 });

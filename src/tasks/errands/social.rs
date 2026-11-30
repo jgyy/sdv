@@ -4,7 +4,9 @@
 use crate::base::JsonExt;
 use crate::data::social::Taste;
 use crate::data::GameData;
+use crate::nav::travel::{self, Goal};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
+use crate::world::Pos;
 use crate::world::item::bare;
 use crate::world::map::distance;
 use crate::world::{Item, World};
@@ -54,20 +56,30 @@ impl Social {
         self.sorted = false;
     }
 
-    /// The visit reached soonest from here goes next (those behind a shut door go last).
+    /// The visits in the order that walks least, by the steps the tiles really take, each villager met where their
+    /// schedule will have taken them by then (those that cannot be reached go last).
     fn nearest_first(&mut self, ctx: &mut Ctx) {
-        let Ok(graph) = ctx.graph() else { return };
-        let here = ctx.world.player.location.clone();
-        let (pos, time) = (ctx.world.player.pos(), ctx.world.clock.time);
-        let mut costed: Vec<(i64, Visit)> = std::mem::take(&mut self.visits)
-            .into_iter()
-            .map(|v| {
-                let cost = ctx.npc_at(&v.npc).ok().flatten().filter(|(l, _)| !ctx.maps.barred(l)).and_then(|(l, p)| graph.route_cost(&here, pos, &l, p, time));
-                (cost.unwrap_or(i64::MAX), v)
-            })
-            .collect();
-        costed.sort_by_key(|(c, _)| *c);
-        self.visits = costed.into_iter().map(|(_, v)| v).collect();
+        let start = (ctx.world.player.location.clone(), ctx.world.player.pos());
+        let now = ctx.world.clock.time;
+        let names: Vec<String> = self.visits.iter().map(|v| v.npc.clone()).collect();
+        let here: Vec<Option<(String, Pos)>> = names.iter().map(|n| ctx.npc_at(n).ok().flatten()).collect();
+        let plans: Vec<Vec<(i64, String, Pos)>> = names.iter().map(|n| ctx.npc_schedule(n)).collect();
+        let barred: Vec<String> = here.iter().flatten().map(|(l, _)| l.clone()).filter(|l| ctx.maps.barred(l)).collect();
+        let mut spot = |i: usize, ahead: i64| -> Option<(String, Pos)> {
+            let then = if ahead == 0 { here[i].clone() } else { travel::scheduled_at(&plans[i], now, ahead).or_else(|| here[i].clone()) };
+            then.filter(|(l, _)| !barred.contains(l))
+        };
+        let mut way = |a: &(String, Pos), b: &(String, Pos)| ctx.way_from(&a.0, a.1, &Goal::tile(&b.0, b.1, true)).ok().flatten().map(|w| w.steps);
+        // (who cannot be got to now at all, shut in a house whose door is locked at this hour, is left for another day)
+        let reach: Vec<bool> = (0..names.len()).map(|i| spot(i, 0).is_some_and(|to| way(&start, &to).is_some())).collect();
+        let (order, steps) = travel::moving_tour(names.len(), &start, &mut spot, &mut way);
+        let mut visits: Vec<Option<Visit>> = std::mem::take(&mut self.visits).into_iter().map(Some).collect();
+        let shut: Vec<&str> = (0..names.len()).filter(|i| !reach[*i]).map(|i| names[i].as_str()).collect();
+        if !shut.is_empty() {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "no way to {} now: left for another day", shut.join(", "));
+        }
+        self.visits = order.iter().filter(|i| reach[**i]).filter_map(|i| visits[*i].take()).collect();
+        crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "order: {} ({} steps, ~{} min walking)", self.visits.iter().map(|v| v.npc.as_str()).collect::<Vec<_>>().join(", "), steps, travel::minutes(steps));
     }
 }
 
@@ -104,7 +116,8 @@ impl Task for Social {
             Err(e) => return Step::Fail(e.0),
         };
         let me = npcs["npcs"].list().iter().find(|n| n["name"].s() == visit.npc).cloned().unwrap_or_default();
-        let talked = me["talked_today"].flag();
+        // (the Dwarf's talk is gibberish without the translation guide: only the gift counts)
+        let talked = me["talked_today"].flag() || (visit.npc == "Dwarf" && !ctx.world.player.has("dwarvish"));
         let gift_slot = visit.gift.as_ref().and_then(|g| ctx.world.slot_of(g));
         let gift_due = gift_slot.is_some() && !me["gifted_today"].flag() && (me["gifts_week"].int() < 2 || me["birthday"].flag());
         if talked && !gift_due {
@@ -164,6 +177,47 @@ impl Task for Social {
             other => other,
         }
     }
+}
+
+/// Loved by (nearly) everyone and rare: kept for birthdays, when a gift counts eight times (rabbit's foot, prismatic
+/// shard, pearl, golden pumpkin, magic rock candy).
+pub const BIRTHDAY_GIFTS: [&str; 5] = ["446", "74", "797", "373", "279"];
+
+/// Villagers within this many tiles of the farmer are stopped for a word on the way (an errand passing through town).
+pub const PASSING: i64 = 3;
+/// Game minutes a word on the way may take (the villager may walk off).
+pub const PASSING_MINUTES: i64 = 30;
+
+/// A villager close by on the way who still wants today's talk, with the gift for them if a fitting one is carried:
+/// stopping costs a talk, where a visit later costs a walk. `npcs` is `/npcs`; `skip`: already stopped for today.
+pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfection::Progress, npcs: &serde_json::Value, skip: &std::collections::HashSet<String>) -> Option<Visit> {
+    let pos = world.player.pos();
+    let near = world.here.npcs.iter().filter(|b| b.villager && distance((b.x, b.y), pos) <= PASSING && !skip.contains(&b.name));
+    for b in near {
+        if !progress.friends_to_max().any(|f| f.name == b.name && f.met) || b.name == "Dwarf" {
+            continue;
+        }
+        let Some(me) = npcs["npcs"].list().iter().find(|n| n["name"].s() == b.name).cloned() else { continue };
+        if me["talked_today"].flag() {
+            continue;
+        }
+        let bday = me["birthday"].flag();
+        let giftable = !me["gifted_today"].flag() && (me["gifts_week"].int() < 2 || bday);
+        let gift = if giftable {
+            let keep = crate::plan::keep::Keep::build(world, data, progress, true);
+            best_gift(world, data, &b.name, &|i| {
+                keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(&b.name, &i.id, &data.objects) != Taste::Love
+                    || progress.museum.is_missing(&i.id)
+                    || !bday && BIRTHDAY_GIFTS.contains(&i.bare_id())
+                    || crate::plan::keep::KEEP_IDS.contains(&i.bare_id())
+            })
+            .map(|(i, _)| i.bare_id().to_string())
+        } else {
+            None
+        };
+        return Some(Visit { npc: b.name.clone(), gift });
+    }
+    None
 }
 
 /// Is this a gift worth giving `npc` (loved or liked)?

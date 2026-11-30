@@ -24,11 +24,18 @@ pub fn choose_profession(offered: &[i64]) -> Option<i64> {
 
 /// Answers given without asking: (the game's question key, answer key). The bot only climbs the Mines' ladder up
 /// (ExitMine) or steps to a shaft when it means to.
-pub const ANSWERS: [(&str, &str); 5] = [("Sleep", "Yes"), ("Shaft", "Yes"), ("ExitMine", "Leave"), ("Eat", "No"), ("Minecart", "Cancel")];
+/// (The desert's bus is only ever asked to go home.)
+pub const ANSWERS: [(&str, &str); 6] = [("Sleep", "Yes"), ("Shaft", "Yes"), ("ExitMine", "Leave"), ("Eat", "No"), ("Minecart", "Cancel"), ("DesertBus", "Yes")];
 
 /// The answer to a question: a known one, else the most harmless (No, Leave, Cancel), else the last.
 pub fn answer(menu: &Menu) -> Option<String> {
     let question = menu.raw["question"].s();
+    // the desert's bus home ("back to Pelican Town?"): whoever asks it wants to go
+    if (question.starts_with("DesertBus") || menu.text.contains("Pelican Town")) && !question.starts_with("Bus") {
+        if let Some(r) = menu.responses.iter().find(|r| r.key.eq_ignore_ascii_case("Yes")) {
+            return Some(r.key.clone());
+        }
+    }
     for (asked, key) in ANSWERS {
         if question == asked || (question.is_empty() && menu.text.contains(asked)) {
             if let Some(r) = menu.responses.iter().find(|r| r.key.eq_ignore_ascii_case(key) || r.key.starts_with(key)) {

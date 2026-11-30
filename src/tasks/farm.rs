@@ -56,8 +56,15 @@ pub const FREE_TILES: &str = "free_tiles";
 /// Mixed Seeds: they grow into one of the season's crops.
 const MIXED_SEEDS: &str = "(O)770";
 
-/// A seed carried that can still be harvested this season if planted today.
-pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData, progress: &Progress) -> Option<&'a Item> {
+/// Plot tiles a crop on a trellis may take: corners, with two sides off the plot (the plot is still walked through).
+pub fn trellis_tiles(plot: &[Pos]) -> HashSet<Pos> {
+    let all: HashSet<Pos> = plot.iter().copied().collect();
+    plot.iter().copied().filter(|&(x, y)| [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)].iter().filter(|n| !all.contains(n)).count() >= 2).collect()
+}
+
+/// A seed carried that can still be harvested this season if planted today (a trellis crop only while a corner of
+/// the plot is free for it: `trellis_room`).
+pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData, progress: &Progress, trellis_room: bool) -> Option<&'a Item> {
     let season = world.clock.season;
     let day = world.clock.day;
     let mixed = || {
@@ -67,7 +74,7 @@ pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData, pr
     world
         .items()
         .filter(|i| i.is_seed())
-        .filter(|i| ctx_data.crops.by_seed(&i.id).is_some_and(|c| c.harvests(c.days_available(season, day), 0.0) > 0))
+        .filter(|i| ctx_data.crops.by_seed(&i.id).is_some_and(|c| c.harvests(c.days_available(season, day), 0.0) > 0 && (trellis_room || !c.trellis)))
         // what the shipping collection still wants goes in first, then what sells best
         .max_by_key(|i| ctx_data.crops.by_seed(&i.id).map_or((false, 0), |c| (progress.shipped.is_missing(&c.harvest), c.sell)))
         .or_else(mixed)
@@ -177,6 +184,10 @@ impl Chores {
 }
 
 impl Task for Chores {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         format!("chores on the {}", self.location)
     }
@@ -220,9 +231,14 @@ impl Task for Chores {
             }
         }
         let plot_tiles = plot::from_json(ctx.mem.recall("plot"));
-        let seed = plantable_seed(world, ctx.data, ctx.progress);
+        // a crop on a trellis is walked round, not through: it goes only in a free corner of the plot
+        let corners = trellis_tiles(&plot_tiles);
+        let room = corners.iter().any(|p| world.here.dirt_at(p.0, p.1).is_none_or(|d| d.crop.is_none()));
+        let seed = plantable_seed(world, ctx.data, ctx.progress, room);
+        let trellis = seed.is_some_and(|s| ctx.data.crops.by_seed(&s.id).is_some_and(|c| c.trellis));
+        let tiles: Vec<Pos> = if trellis { plot_tiles.iter().copied().filter(|p| corners.contains(p)).collect() } else { plot_tiles.clone() };
         // the job in hand: done once the tile no longer needs it
-        let all = jobs(world, &grid, &plot_tiles, seed, &self.skip);
+        let all = jobs(world, &grid, &tiles, seed, &self.skip);
         if let Some((job, at)) = self.job {
             let still = job == Job::Refill || all.iter().any(|(j, p)| *j == job && *p == at);
             if !still {
@@ -323,6 +339,14 @@ mod tests {
 
     fn grid() -> Grid {
         Grid::from_rows("Farm", &["##########", "#~.......#", "#........#", "#........#", "#.,S.....#", "#....===.#", "#....=...#", "##########"])
+    }
+
+    #[test]
+    fn trellis_crops_go_in_corners() {
+        let plot: Vec<Pos> = (0..3).flat_map(|x| (0..3).map(move |y| (x, y))).collect();
+        let c = trellis_tiles(&plot);
+        assert_eq!(c.len(), 4);
+        assert!(c.contains(&(0, 0)) && c.contains(&(2, 2)) && !c.contains(&(1, 1)) && !c.contains(&(1, 0)));
     }
 
     #[test]

@@ -4,6 +4,8 @@
 
 pub mod areas;
 pub mod route;
+pub mod sim;
+pub mod travel;
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -123,6 +125,24 @@ const CLEARING: i64 = 40;
 /// A way from `from` to `to` (or next to it) clearing weeds, stones and twigs that stand in it: the walk up to the first
 /// piece of debris, and that piece's tile. `None` when even clearing opens no way, or there is nothing to clear.
 pub fn clear_towards(grid: &Grid, from: Pos, to: Pos, beside: bool) -> Option<(Vec<Pos>, Pos)> {
+    clear_at_cost(grid, from, to, beside, &Avoid::none(), CLEARING, &|_| false).map(|(walk, debris, _)| (walk, debris))
+}
+
+/// A tree felled on the way costs this many times a piece of debris (several swings, and the stump).
+pub const TREE_TIMES: i64 = 4;
+
+/// A shortcut through debris: the way to `to` (or next to it) when each weed, stone or twig cut costs `clearing` steps,
+/// if that way cuts something and is shorter than the clean way by more than `margin` steps (or there is no clean way):
+/// the walk up to the first piece, its tile, and the way's cost.
+/// `fell(tile)`: a tree there may be cut down on the way.
+pub fn shortcut(grid: &Grid, from: Pos, to: Pos, beside: bool, avoid: &Avoid, clearing: i64, margin: i64, fell: &dyn Fn(Pos) -> bool) -> Option<(Vec<Pos>, Pos, i64)> {
+    let (walk, debris, cost) = clear_at_cost(grid, from, to, beside, avoid, clearing, fell)?;
+    let clean = if beside { path_next_to(grid, from, to, avoid).map(|(p, _, _)| p.len() as i64) } else { path_to(grid, from, to, avoid).map(|p| p.len() as i64) };
+    clean.is_none_or(|c| cost + margin < c).then_some((walk, debris, cost))
+}
+
+fn clear_at_cost(grid: &Grid, from: Pos, to: Pos, beside: bool, avoid: &Avoid, clearing: i64, fell: &dyn Fn(Pos) -> bool) -> Option<(Vec<Pos>, Pos, i64)> {
+    let cuttable = |p: Pos| grid.at(p.0, p.1).debris() || (grid.at(p.0, p.1) == Tile::Tree && fell(p));
     let mut open = BinaryHeap::from([Reverse((0i64, from))]);
     let mut cost: HashMap<Pos, i64> = HashMap::from([(from, 0)]);
     let mut came: HashMap<Pos, Pos> = HashMap::new();
@@ -134,18 +154,23 @@ pub fn clear_towards(grid: &Grid, from: Pos, to: Pos, beside: bool) -> Option<(V
             }
             path.reverse();
             // the walk ends before the first debris (the start is where the player stands)
-            let first = path.iter().skip(1).position(|p| grid.at(p.0, p.1).debris())? + 1;
-            return Some((path[1..first].to_vec(), path[first]));
+            let first = path.iter().skip(1).position(|p| cuttable(*p))? + 1;
+            return Some((path[1..first].to_vec(), path[first], g));
         }
         if g > cost[&here] {
             continue;
         }
         for next in grid.neighbours(here) {
             let tile = grid.at(next.0, next.1);
+            if avoid.contains(next) {
+                continue;
+            }
             let step = if tile.passable() {
                 1
             } else if tile.debris() && next != to {
-                CLEARING
+                clearing
+            } else if tile == Tile::Tree && next != to && fell(next) {
+                clearing * TREE_TIMES
             } else {
                 continue;
             };
@@ -308,6 +333,21 @@ mod tests {
         let (walk, debris) = clear_towards(&g, (2, 1), (5, 1), true).unwrap();
         assert!(walk.is_empty() && debris == (3, 1));
         assert!(clear_towards(&Grid::from_rows("Farm", &["#####", "#.#.#", "#####"]), (1, 1), (3, 1), false).is_none());
+    }
+
+    #[test]
+    fn a_weed_cut_saves_a_detour() {
+        // the clean way goes all round the bottom (ten steps); a weed cut makes it seven
+        let g = Grid::from_rows("Farm", &["#######", "#..W..#", "#.###.#", "#.###.#", "#.....#", "#######"]);
+        let (walk, debris, cost) = shortcut(&g, (1, 1), (5, 1), false, &Avoid::none(), 4, 2, &|_| false).unwrap();
+        assert_eq!((walk, debris, cost), (vec![(2, 1)], (3, 1), 7));
+        // a short way round is walked instead
+        let near = Grid::from_rows("Farm", &["#######", "#..W..#", "#.....#", "#######"]);
+        assert!(shortcut(&near, (1, 1), (5, 1), false, &Avoid::none(), 6, 2, &|_| false).is_none());
+        // a tree in a doorway is felled when it may be, and never when it may not (a fruit tree)
+        let gate = Grid::from_rows("Farm", &["#######", "#..F..#", "#.###.#", "#.###.#", "#.###.#", "#.###.#", "#.....#", "#######"]);
+        assert!(shortcut(&gate, (1, 1), (5, 1), false, &Avoid::none(), 2, 2, &|_| false).is_none());
+        assert_eq!(shortcut(&gate, (1, 1), (5, 1), false, &Avoid::none(), 2, 2, &|_| true).map(|s| s.1), Some((3, 1)));
     }
 
     #[test]

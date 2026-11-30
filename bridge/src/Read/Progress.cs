@@ -137,6 +137,29 @@ namespace SdvBotBridge
             };
         }
 
+        private static JArray Schedule(NPC npc)
+        {
+            var a = new JArray();
+            try
+            {
+                var sched = npc.Schedule;
+                if (sched == null)
+                    return a;
+                foreach (var kv in sched.OrderBy(k => k.Key))
+                {
+                    var d = kv.Value;
+                    if (d == null)
+                        continue;
+                    a.Add(new JArray(kv.Key, d.targetLocationName ?? "", d.targetTile.X, d.targetTile.Y));
+                }
+            }
+            catch (Exception)
+            {
+                // (a schedule half built by the game is left out)
+            }
+            return a;
+        }
+
         public static JObject Npcs()
         {
             var list = new JArray();
@@ -156,6 +179,8 @@ namespace SdvBotBridge
                     ["points"] = f?.Points ?? 0,
                     ["birthday"] = npc.isBirthday(),
                     ["can_gift"] = npc.CanReceiveGifts(),
+                    // where today's schedule takes them: [time, location, x, y], in order
+                    ["schedule"] = Schedule(npc),
                 });
                 return true;
             }, false);

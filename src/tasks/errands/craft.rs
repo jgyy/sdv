@@ -30,6 +30,10 @@ impl Craft {
 }
 
 impl Task for Craft {
+    fn place(&self) -> Option<String> {
+        self.cooking.then(|| "FarmHouse".to_string())
+    }
+
     fn name(&self) -> String {
         format!("{} {} x{}", if self.cooking { "cook" } else { "craft" }, self.recipe, self.count)
     }
@@ -42,7 +46,12 @@ impl Task for Craft {
                 return Step::Done;
             }
             self.looks += 1;
-            return if self.looks > 3 { Step::Fail("nothing was made".to_string()) } else { Step::Wait(0.3) };
+            if self.looks > 3 {
+                // (what was short, for the log: a fetch cut off by a full pack, a pantry trip that failed)
+                let short = ctx.data.recipes.get(&self.recipe, self.cooking).map(|r| r.missing(ctx.world)).unwrap_or_default();
+                return Step::Fail(format!("nothing was made (short of {short:?}, {} slots free)", ctx.world.free_slots()));
+            }
+            return Step::Wait(0.3);
         }
         if let Some(wait) = busy(ctx.world) {
             return wait;
@@ -116,6 +125,10 @@ impl Place {
 }
 
 impl Task for Place {
+    fn place(&self) -> Option<String> {
+        Some(self.location.clone())
+    }
+
     fn name(&self) -> String {
         format!("place {} at {} {:?}", self.id, self.location, self.at)
     }
@@ -196,7 +209,7 @@ pub fn takes(machine: &str, item: &Item) -> bool {
     match machine {
         "Keg" => matches!(item.category, category::FRUIT | category::VEGETABLE) || matches!(id, "340" | "433" | "262" | "304" | "815"),
         "Preserves Jar" => matches!(item.category, category::FRUIT | category::VEGETABLE) || id == "812",
-        "Furnace" => matches!(id, "378" | "380" | "384" | "386" | "80"),
+        "Furnace" => matches!(id, "378" | "380" | "384" | "386" | "80" | "82"),
         "Cheese Press" => matches!(id, "184" | "186" | "436" | "438"),
         "Mayonnaise Machine" => matches!(id, "176" | "180" | "174" | "182" | "442" | "305" | "107"),
         "Loom" => id == "440",
@@ -226,7 +239,8 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
             }
             // the most valuable input it takes. (Ore is kept only to be smelted: a furnace gets it, five and a coal.)
             let fits = |i: &Item| match m.name.as_str() {
-                "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386") && i.stack >= 5 || i.bare_id() == "80") && world.count("382") > 0,
+                // (a fire quartz makes three refined quartz)
+                "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386") && i.stack >= 5 || matches!(i.bare_id(), "80" | "82")) && world.count("382") > 0,
                 _ => !keep(i) && takes(&m.name, i),
             };
             let input = world.items().filter(|i| fits(i)).max_by_key(|i| i.price);
@@ -251,6 +265,10 @@ impl Machines {
 }
 
 impl Task for Machines {
+    fn place(&self) -> Option<String> {
+        Some(self.location.clone())
+    }
+
     fn name(&self) -> String {
         format!("tend the machines in {}", self.location)
     }

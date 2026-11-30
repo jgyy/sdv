@@ -60,6 +60,10 @@ impl AtCounter {
 }
 
 impl Task for AtCounter {
+    fn place(&self) -> Option<String> {
+        Some(self.shop.location.to_string())
+    }
+
     fn shut_today(&self, clock: &crate::world::Clock) -> bool {
         !self.shop.opens_today(clock)
     }
@@ -122,25 +126,48 @@ pub struct TendAnimals {
     buildings: Vec<String>,
     goto: Option<GoTo>,
     fed: bool,
-    tries: std::collections::HashMap<Pos, i64>,
+    /// tries per animal (by name) and per thing lying on the floor (by tile): animals walk about, so a try counted by
+    /// tile never runs out
+    tries: std::collections::HashMap<String, i64>,
+    /// the job walked to or acted on last
+    target: Option<String>,
     open_doors: bool,
     doors_sent: bool,
+    /// when the farmer came into the building (game minutes)
+    entered: Option<i64>,
 }
+
+/// Tries at one animal or one egg before it is left for the day.
+const ANIMAL_TRIES: i64 = 3;
+/// Game minutes one building's round may take (on a wet day the animals mill about indoors all day).
+const BUILDING_MINUTES: i64 = 120;
 
 impl TendAnimals {
     pub fn new(buildings: Vec<String>, open_doors: bool) -> TendAnimals {
-        TendAnimals { buildings, goto: None, fed: false, tries: Default::default(), open_doors, doors_sent: false }
+        TendAnimals { buildings, goto: None, fed: false, tries: Default::default(), target: None, open_doors, doors_sent: false, entered: None }
     }
 
-    fn jobs(&self, w: &World) -> Vec<Pos> {
+    fn jobs(&self, w: &World) -> Vec<(Pos, String)> {
         let ready = |kind: &str| harvest_tool(kind).is_some_and(|t| w.slot_of(t).is_some());
-        let animals = w.here.animals.iter().filter(|a| !a.petted || a.produce && ready(&a.kind)).map(|a| (a.x, a.y));
-        let eggs = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| (o.x, o.y));
-        animals.chain(eggs).filter(|p| self.tries.get(p).copied().unwrap_or(0) < 3).collect()
+        let animals = w.here.animals.iter().filter(|a| !a.petted || a.produce && ready(&a.kind)).map(|a| ((a.x, a.y), format!("animal {}", a.name)));
+        let eggs = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| ((o.x, o.y), format!("lying {} {}", o.x, o.y)));
+        animals.chain(eggs).filter(|(_, k)| self.tries.get(k).copied().unwrap_or(0) < ANIMAL_TRIES).collect()
+    }
+
+    fn next_building(&mut self) {
+        self.buildings.remove(0);
+        self.fed = false;
+        self.tries.clear();
+        self.target = None;
+        self.entered = None;
     }
 }
 
 impl Task for TendAnimals {
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
     fn name(&self) -> String {
         "tend the animals".to_string()
     }
@@ -171,6 +198,12 @@ impl Task for TendAnimals {
             self.goto = Some(GoTo::location(&building));
             return Step::Wait(0.0);
         }
+        let now = crate::world::minutes_of(w.clock.time);
+        if now - *self.entered.get_or_insert(now) > BUILDING_MINUTES {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.animals"), "{building}: the round has taken {BUILDING_MINUTES} minutes; on to the next");
+            self.next_building();
+            return Step::Wait(0.0);
+        }
         if !self.fed && w.count(HAY) > 0 {
             self.fed = true;
             return Step::act("feed", json!({}));
@@ -181,14 +214,13 @@ impl Task for TendAnimals {
         };
         let jobs = self.jobs(w);
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
-        let Some((&at, _)) = dist.nearest_next_to(&jobs, |p| *p) else {
-            self.buildings.remove(0);
-            self.fed = false;
-            self.tries.clear();
+        let Some((&(at, ref key), _)) = dist.nearest_next_to(&jobs, |(p, _)| *p) else {
+            self.next_building();
             return Step::Wait(0.0);
         };
+        let key = key.clone();
         if distance(w.player.pos(), at) <= 1 {
-            *self.tries.entry(at).or_insert(0) += 1;
+            *self.tries.entry(key).or_insert(0) += 1;
             // a cow, goat or sheep already petted is milked or sheared
             let ripe = w.here.animals.iter().find(|a| (a.x, a.y) == at).filter(|a| a.petted && a.produce);
             if let Some(tool) = ripe.and_then(|a| harvest_tool(&a.kind)).and_then(|t| w.slot_of(t)) {
@@ -199,6 +231,12 @@ impl Task for TendAnimals {
             let tool = w.items().find(|i| i.tool.is_some()).map(|i| i.slot);
             ctx.maps.touch(&building);
             return interact(at, tool);
+        }
+        // (a walk to an animal counts as a try too: one that keeps walking off is not chased all day)
+        if self.target.as_ref() != Some(&key) {
+            self.target = Some(key.clone());
+        } else {
+            *self.tries.entry(key).or_insert(0) += 1;
         }
         self.goto = Some(GoTo::next_to(&building, at));
         Step::Wait(0.0)
@@ -215,7 +253,8 @@ mod tests {
             "animals": [{"name": "A", "x": 2, "y": 2, "petted": false}, {"name": "B", "x": 3, "y": 2, "petted": true}],
             "objects": [{"x": 4, "y": 4, "kind": "forage", "id": "(O)176"}]
         }}));
-        assert_eq!(TendAnimals::new(vec![], false).jobs(&w), vec![(2, 2), (4, 4)]);
+        let jobs: Vec<Pos> = TendAnimals::new(vec![], false).jobs(&w).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(jobs, vec![(2, 2), (4, 4)]);
         assert!(milkable("White Cow") && !milkable("White Chicken"));
     }
 }

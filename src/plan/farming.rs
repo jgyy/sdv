@@ -25,6 +25,8 @@ pub const RICH_PLOT: usize = 24;
 pub const MAX_PLOT: usize = 400;
 /// Tiles of a needed crop planted even when another crop pays better.
 pub const SAMPLE: i64 = 5;
+/// Crops on a trellis planted at most (for a bundle; they take corners of the plot).
+pub const TRELLIS_MOST: i64 = 2;
 
 /// How many plot tiles the farm should have now.
 pub fn plot_target(world: &World, knobs: &Knobs, sprinklers: bool) -> usize {
@@ -84,6 +86,10 @@ impl SeedRun {
 }
 
 impl Task for SeedRun {
+    fn place(&self) -> Option<String> {
+        Some("SeedShop".to_string())
+    }
+
     fn name(&self) -> String {
         "buy and plant seeds".to_string()
     }
@@ -149,15 +155,30 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
         return Vec::new();
     }
     let bundle_wants = bundles::wanted_items(&bundles::states(&data.bundles, &progress.center.bundles));
-    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest);
+    // (and what a dish still to cook is made with: kale, red cabbage, eggplant ...)
+    let dish_wants: Vec<String> = progress
+        .cooking
+        .missing
+        .iter()
+        .filter(|n| progress.known_cooking.contains(n))
+        .filter_map(|n| data.recipes.get(n, true))
+        .flat_map(|r| r.ingredients.iter().map(|(id, _)| id.clone()))
+        .filter(|id| world.count(id) == 0)
+        .collect();
+    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest);
     let mut out = Vec::new();
     let mut left = budget;
     // a few of each crop something still needs
     let holds = |seed: &str| world.items().any(|i| i.bare_id() == seed);
     // (bought even with the plot full: regrowing crops hold their tiles all season, and the plot is widened for these)
-    for (crop, _) in options.iter().filter(|(c, _)| needed(&c.harvest) && !c.trellis && !holds(&c.seed) && !growing.contains(&c.seed)) {
+    // (a crop on a trellis only for a bundle, and only a couple: it goes in a corner of the plot)
+    let bundle_trellis = |c: &crate::data::crops::CropInfo| c.trellis && bundle_wants.contains_key(&c.harvest);
+    for (crop, _) in options.iter().filter(|(c, _)| needed(&c.harvest) && (!c.trellis || bundle_trellis(c)) && !holds(&c.seed) && !growing.contains(&c.seed)) {
         let price = crop.shops.get(shop).copied().unwrap_or(0).max(1);
-        let n = SAMPLE.min(left / price);
+        // (as many as a bundle asks for: the fodder bundle's ten wheat)
+        let wanted = bundle_wants.get(&crop.harvest).map_or(0, |(n, _, _)| *n).max(SAMPLE);
+        let wanted = if crop.trellis { wanted.min(TRELLIS_MOST) } else { wanted };
+        let n = wanted.min(left / price);
         if n > 0 {
             out.push(Want::id(&format!("(O){}", crop.seed), n, n * price));
             free = (free - n).max(0);

@@ -52,10 +52,13 @@ pub const BUNDLE_FORAGE: f64 = 0.85;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Fish(String),
-    Mine { target: i64, want_ore: bool },
+    /// down to `target`, the elevator taking the farmer to `lift` first when given (else as deep as it goes)
+    Mine { target: i64, want_ore: bool, lift: Option<i64> },
     Social(Vec<Visit>),
     Forage(Vec<String>),
     Lumber,
+    /// a day in the desert: Sandy's gift, her seeds, the pond's fish wanted
+    Desert { gift: Option<String>, seeds: Vec<String>, fish: bool },
 }
 
 impl Kind {
@@ -66,6 +69,7 @@ impl Kind {
             Kind::Social(_) => "social",
             Kind::Forage(_) => "forage",
             Kind::Lumber => "lumber",
+            Kind::Desert { .. } => "desert",
         }
     }
 }
@@ -86,10 +90,12 @@ impl Activity {
     pub fn label(&self) -> String {
         match &self.kind {
             Kind::Fish(l) => format!("fish at {l}"),
+            Kind::Mine { target, lift: Some(lift), .. } => format!("hunt on floors {lift}-{target}"),
             Kind::Mine { target, .. } => format!("mine to floor {target}"),
             Kind::Social(v) => format!("visit {} villagers", v.len()),
             Kind::Forage(r) => format!("forage {}", r.join("/")),
             Kind::Lumber => "clear the farm".to_string(),
+            Kind::Desert { .. } => "a day in the desert".to_string(),
         }
     }
 }
@@ -109,6 +115,24 @@ pub fn mine_target(world: &World) -> i64 {
     // ten floors past the deepest on a good day, five on an unlucky one
     let step = if world.clock.luck > 0.0 { 10 } else { 5 };
     ((deepest + step) / 5 * 5).clamp(5, 120)
+}
+
+/// What an hour's hunt in the Mines is worth (before the `mine_bias` knob).
+pub const HUNT_VALUE: f64 = 1.2;
+
+/// Mines floors where each slayer goal's monsters keep, and about how many of them a floor gives: (goal, first floor,
+/// last floor, kills a floor). Skeletons come at the farmer in numbers; duggies hide in the dirt and are seldom hit.
+/// (Slimes are everywhere.)
+pub const HAUNTS: [(&str, i64, i64, f64); 7] =
+    [("Skeletons", 71, 79, 4.0), ("Duggy", 6, 29, 0.5), ("Crabs", 1, 29, 1.0), ("Insects", 1, 29, 3.0), ("Bats", 31, 79, 2.0), ("DustSpirits", 41, 79, 4.0), ("Shadows", 81, 119, 2.0)];
+
+/// The floors to hunt on: those of the slayer goal soonest finished at the rate its monsters are met (and that the
+/// elevator reaches), as (the floor the elevator goes to, the floor the trip ends on).
+pub fn hunt(world: &World, progress: &Progress) -> Option<(i64, i64)> {
+    let left = |key: &str| progress.monsters.iter().find(|m| m.key == key).map_or(0, |m| m.left());
+    let floors = |(k, _, _, rate): &(&str, i64, i64, f64)| left(k) as f64 / rate;
+    let (_, first, last, _) = HAUNTS.iter().filter(|(k, first, _, _)| *first <= world.player.deepest_mine && left(k) > 0).min_by(|a, b| floors(a).total_cmp(&floors(b)))?;
+    Some((first / 5 * 5, ((last + 5) / 5 * 5).min(120)))
 }
 
 /// Every activity worth considering today, best value first.
@@ -162,17 +186,24 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         let v = (deep + monsters + skills + museum + gold(250.0 + 60.0 * level.mining as f64, knobs)) * knobs.get("mine_bias");
         let dive = world.player.deepest_mine < DIVE_FLOORS && world.clock.time <= 1300 && world.clock.day % 2 == 0 && !world.clock.weather.wet();
         let (v, hours) = if dive { (v.max(DIVE_VALUE), DIVE_HOURS) } else { (v, 4.0) };
-        out.push(Activity { kind: Kind::Mine { target: mine_target(world), want_ore: world.player.deepest_mine >= 5 }, value: v, hours, from: 600, to: 2200 });
+        // the Mines all walked: a trip is a hunt on the floors of the slayer goal nearest done
+        // (each slayer goal finished is a twelfth of a tenth of Perfection, and the fights level combat, whose levels
+        // count and teach recipes: a hunt is worth more than the formula above gives it)
+        let (kind, v, hours) = match hunt(world, progress).filter(|_| world.player.deepest_mine >= 120) {
+            Some((lift, end)) => (Kind::Mine { target: end, want_ore: true, lift: Some(lift) }, v.max(HUNT_VALUE * knobs.get("mine_bias")), 4.0),
+            None => (Kind::Mine { target: mine_target(world), want_ore: world.player.deepest_mine >= 5, lift: None }, v, hours),
+        };
+        out.push(Activity { kind, value: v, hours, from: 600, to: 2200 });
     }
     // earth crystals and quartz lie on the upper floors: a short trip while a recipe wants one and none is by
     let crystal = progress.crafting.is_missing("Mayonnaise Machine") && world.count("86") == 0 && world.count("(BC)24") == 0;
     // (every fourth day: crystals come by chance, and the rest of the farm cannot wait on them)
     if crystal && world.clock.day % 4 == 0 && mines_open(world, progress) && world.player.deepest_mine >= 20 && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 2000 {
-        out.push(Activity { kind: Kind::Mine { target: CRYSTAL_FLOOR, want_ore: false }, value: per("shipped") + 0.7, hours: 3.0, from: 600, to: 2300 });
+        out.push(Activity { kind: Kind::Mine { target: CRYSTAL_FLOOR, want_ore: false, lift: Some(5) }, value: per("shipped") + 0.7, hours: 3.0, from: 600, to: 2300 });
     }
     // the stardrop in the chest on floor 100, if the elevator already goes there
     if mines_open(world, progress) && world.player.deepest_mine >= 100 && !progress.stardrop("CF_Mines") && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 2000 {
-        out.push(Activity { kind: Kind::Mine { target: 100, want_ore: false }, value: per("stardrops") + 1.0, hours: 3.0, from: 600, to: 2300 });
+        out.push(Activity { kind: Kind::Mine { target: 100, want_ore: false, lift: None }, value: per("stardrops") + 1.0, hours: 3.0, from: 600, to: 2300 });
     }
     // visiting villagers: talks and gifts that land today
     // more candidates than a round can see: the nearest are seen first, and many are behind shut doors
@@ -186,7 +217,9 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         }
         let villagers = progress.friends.iter().filter(|f| f.perfection).count().max(1) as f64;
         let v = points * 11.0 / villagers * SCARCE * knobs.get("social_bias") / 2.0;
-        out.push(Activity { kind: Kind::Social(visits.into_iter().map(|(v, _)| v).collect()), value: v, hours: 3.5, from: 900, to: 2000 });
+        // (a round of a dozen and more villagers walks for four hours and more, planned the shortest way round)
+        let hours = if visits.len() >= 10 { 5.0 } else { 3.5 };
+        out.push(Activity { kind: Kind::Social(visits.into_iter().map(|(v, _)| v).collect()), value: v, hours, from: 900, to: 2000 });
     }
     // foraging: the season's wild items the collection or a bundle still wants
     let forage_wanted = progress.shipped.missing.iter().filter(|id| data.objects.category(id) == category::FORAGE).count() as f64;
@@ -222,6 +255,38 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     out
 }
 
+/// What a day in the desert is worth while something there is still wanted.
+pub const DESERT_VALUE: f64 = 3.0;
+
+/// A day in the desert (the bus runs once the Vault is done): Sandy, the Oasis seeds, coconuts and cactus fruit,
+/// sandfish and scorpion carp. Every third day while any of it is still wanted; planned as the morning's main errand.
+pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &Keep) -> Option<Activity> {
+    use crate::tasks::bus::{BUS_FROM, OASIS_SEEDS, TICKET};
+    if !progress.has("ccVault") || world.clock.day % 3 != 0 || world.player.money < TICKET + 2000 || calendar::festival_at(&world.clock, "BusStop") {
+        return None;
+    }
+    let sandy = progress.friend("Sandy").is_some_and(|f| !f.maxed());
+    // (only a crop that can still ripen this season: planted tomorrow at the earliest)
+    let ripens = |crop: &str| data.crops.by_harvest(crop).is_some_and(|c| c.days_available(world.clock.season, world.clock.day + 1) > c.grow_days_with(0.0));
+    let seeds: Vec<String> = OASIS_SEEDS
+        .iter()
+        .filter(|(_, crop, season)| *season == world.clock.season && progress.shipped.is_missing(crop) && world.count(crop) == 0 && ripens(crop))
+        .map(|(seed, _, _)| seed.to_string())
+        .collect();
+    let forage = ["88", "90"].iter().any(|id| progress.shipped.is_missing(id));
+    let fish = ["164", "165"].iter().any(|id| progress.fish.is_missing(id)) && world.tool(Tool::FishingRod).is_some();
+    if !sandy && seeds.is_empty() && !forage && !fish {
+        return None;
+    }
+    let gift = if sandy {
+        best_gift(world, data, "Sandy", &|i| keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste("Sandy", &i.id, &data.objects) != Taste::Love || progress.museum.is_missing(&i.id))
+            .map(|(i, _)| i.bare_id().to_string())
+    } else {
+        None
+    };
+    Some(Activity { kind: Kind::Desert { gift, seeds, fish }, value: DESERT_VALUE, hours: 8.0, from: BUS_FROM, to: 2000 })
+}
+
 /// Can the player walk up to this villager at all yet?
 pub fn reachable(name: &str, world: &World, progress: &Progress) -> bool {
     if progress.unreachable.iter().any(|n| n == name) {
@@ -231,7 +296,8 @@ pub fn reachable(name: &str, world: &World, progress: &Progress) -> bool {
         "Krobus" => world.player.has("rusty_key"),
         // in the desert: the bus is not taken yet
         "Sandy" => false,
-        "Dwarf" => world.player.has("dwarvish") && mines_open(world, progress),
+        // (without the translation guide a talk is gibberish, but a gift still counts)
+        "Dwarf" => mines_open(world, progress),
         "Kent" => world.clock.year >= 2,
         "Wizard" => progress.center.can_read || progress.has("wizardJunimoNote"),
         // on Ginger Island
@@ -268,13 +334,17 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
             break;
         }
         let bday = birthday(&f.name);
-        let talk = if f.talked_today { 0.0 } else { 20.0 };
+        let talk = if f.talked_today || (f.name == "Dwarf" && !world.player.has("dwarvish")) { 0.0 } else { 20.0 };
         let gift = if f.giftable(bday) {
             best_gift(world, data, &f.name, &|i| {
                 // keep what is kept, and what was already promised to someone else today
                 keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(&f.name, &i.id, &data.objects) != Taste::Love
                     // what the museum still wants is not a present, however much it is loved
                     || progress.museum.is_missing(&i.id)
+                    // (and the rare things everyone loves wait for a birthday)
+                    || !bday && crate::tasks::social::BIRTHDAY_GIFTS.contains(&i.bare_id())
+                    // (nor the bars, ores and building materials the recipes are made of, loved or not)
+                    || crate::plan::keep::KEEP_IDS.contains(&i.bare_id())
                     || promised.get(i.bare_id()).copied().unwrap_or(0) >= i.stack
             })
         } else {
@@ -340,5 +410,19 @@ mod tests {
         w.clock.days_played = 5;
         assert!(mines_open(&w, &Progress::default()));
         assert_eq!(mine_target(&w), 15);
+    }
+
+    #[test]
+    fn hunts_go_where_the_nearest_goal_lives() {
+        let mut w = world();
+        w.player.deepest_mine = 120;
+        let p = Progress::parse(&json!({"monsters": [
+            {"key": "Skeletons", "killed": 10, "count": 50}, {"key": "Duggy", "killed": 0, "count": 30}, {"key": "Slimes", "killed": 0, "count": 1000}
+        ]}));
+        assert_eq!(hunt(&w, &p), Some((70, 80)), "forty skeletons, met four a floor, beat thirty hiding duggies");
+        w.player.deepest_mine = 30;
+        assert_eq!(hunt(&w, &p), Some((5, 30)), "the skeletons' floors not reached yet");
+        w.player.deepest_mine = 3;
+        assert_eq!(hunt(&w, &p), None, "no duggy floor reached yet");
     }
 }
