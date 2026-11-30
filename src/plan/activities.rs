@@ -33,13 +33,17 @@ pub const HOUSE_PRICE: i64 = 10_000;
 pub const HOUSE_WOOD: i64 = 450;
 /// While the Mines are shallower than this, every other dry morning is worth a long dive: the elevator remembers only
 /// every fifth floor, so short late visits never get any deeper.
-pub const DIVE_FLOORS: i64 = 40;
+pub const DIVE_FLOORS: i64 = 80;
 pub const DIVE_VALUE: f64 = 1.6;
 pub const DIVE_HOURS: f64 = 10.0;
+/// How far down a trip for earth crystals walks.
+pub const CRYSTAL_FLOOR: i64 = 20;
 /// Mines floors with a pool, and the fish only found there.
 pub const POOLS: [(i64, &[&str]); 3] = [(20, &["156", "158"]), (60, &["161"]), (100, &["162"])];
 /// Villagers a round of visits is given to choose from.
 pub const ROUND: usize = 16;
+/// A fishing block while a fish with a narrow window is biting.
+pub const FLEETING_FISH: f64 = 1.3;
 /// How long a fishing block lasts.
 pub const FISHING_MINUTES: i64 = 180;
 /// A forage round while a bundle waits for the season's wild things.
@@ -119,7 +123,7 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         let until = time_of((minutes_of(world.clock.time) + FISHING_MINUTES).min(minutes_of(2600)));
         let wanted = data.fish.today_by_location(&progress.fish.missing, &world.clock, level.fishing, until);
         for place in FISHING_PLACES {
-            if place == "Woods" && !progress.has("beenToWoods") {
+            if place == "Woods" && !progress.has("beenToWoods") || calendar::festival_at(&world.clock, place) {
                 continue;
             }
             let new = wanted.get(place).map_or(0, |f| f.len()) as f64;
@@ -128,6 +132,9 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
             // fish pay at once: while the first backpack is still to be bought, that counts for a lot
             let saving = if world.player.backpack <= 12 && world.player.money < BACKPACK_PRICE { 0.5 } else { 0.0 };
             let v = (new.min(3.0) * 0.5 * per("fish") * SCARCE + gold(300.0 + 80.0 * level.fishing as f64, knobs) + skill + saving) * rain * knobs.get("fish_bias");
+            // a missing fish with a narrow window, biting right now, is not left for another year
+            let now = wanted.get(place).is_some_and(|f| f.iter().any(|id| data.fish.get(id).is_some_and(|f| f.fleeting() && f.bites(place, &world.clock, level.fishing))));
+            let v = if now { v.max(FLEETING_FISH) } else { v };
             out.push(Activity { kind: Kind::Fish(place.to_string()), value: v, hours: 3.0, from: 600, to: 2400 });
         }
     }
@@ -157,6 +164,16 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         let (v, hours) = if dive { (v.max(DIVE_VALUE), DIVE_HOURS) } else { (v, 4.0) };
         out.push(Activity { kind: Kind::Mine { target: mine_target(world), want_ore: world.player.deepest_mine >= 5 }, value: v, hours, from: 600, to: 2200 });
     }
+    // earth crystals and quartz lie on the upper floors: a short trip while a recipe wants one and none is by
+    let crystal = progress.crafting.is_missing("Mayonnaise Machine") && world.count("86") == 0 && world.count("(BC)24") == 0;
+    // (every fourth day: crystals come by chance, and the rest of the farm cannot wait on them)
+    if crystal && world.clock.day % 4 == 0 && mines_open(world, progress) && world.player.deepest_mine >= 20 && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 2000 {
+        out.push(Activity { kind: Kind::Mine { target: CRYSTAL_FLOOR, want_ore: false }, value: per("shipped") + 0.7, hours: 3.0, from: 600, to: 2300 });
+    }
+    // the stardrop in the chest on floor 100, if the elevator already goes there
+    if mines_open(world, progress) && world.player.deepest_mine >= 100 && !progress.stardrop("CF_Mines") && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 2000 {
+        out.push(Activity { kind: Kind::Mine { target: 100, want_ore: false }, value: per("stardrops") + 1.0, hours: 3.0, from: 600, to: 2300 });
+    }
     // visiting villagers: talks and gifts that land today
     // more candidates than a round can see: the nearest are seen first, and many are behind shut doors
     let visits = plan_visits(world, data, progress, keep, ROUND);
@@ -176,7 +193,11 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let v = forage_wanted.min(6.0) * 0.1 * per("shipped") * SCARCE + gold(150.0, knobs) + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 };
     // an open bundle waiting for this season's wild things: worth a round while they are about
     let v = if bundle_forage(world, data, progress) { v.max(BUNDLE_FORAGE) } else { v };
-    let round: Vec<String> = FORAGE_ROUND.iter().filter(|l| !calendar::festival_at(&world.clock, l)).map(|s| s.to_string()).collect();
+    let mut round: Vec<String> = FORAGE_ROUND.iter().filter(|l| !calendar::festival_at(&world.clock, l)).map(|s| s.to_string()).collect();
+    // the Secret Woods' mushrooms and ferns, once the way is open
+    if progress.has("beenToWoods") {
+        round.insert(round.len().min(2), "Woods".to_string());
+    }
     out.push(Activity { kind: Kind::Forage(round), value: v, hours: 1.5, from: 600, to: 2000 });
     // clearing the farm: wood and stone for chests, the house, the boat
     let wood = world.count("388");
@@ -188,8 +209,15 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     } else {
         0.0
     };
-    let need = house + if wood < HOUSE_WOOD || stone < 200 { 0.06 } else { 0.01 };
-    out.push(Activity { kind: Kind::Lumber, value: need + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 }, hours: 1.5, from: 600, to: 1900 });
+    // a coop opens the eggs: a shipped egg, and the many dishes made with them
+    let wants_coop = crate::plan::milestones::next_housing(progress).is_some_and(|(_, gold, needed, _)| world.player.money >= gold && wood < needed);
+    let coop = if wants_coop { per("cooking") * 8.0 } else { 0.0 };
+    // a copper axe and little hardwood: the farm's stumps are worth going for
+    let hardwood = if world.tool(Tool::Axe).is_some_and(|a| a.level >= 1) && world.count("709") < 20 { per("crafting") * 3.0 } else { 0.0 };
+    let need = house + coop + hardwood + if wood < HOUSE_WOOD || stone < 200 { 0.06 } else { 0.01 };
+    // (the coop's hundreds of wood want long blocks: the walk to the trees takes a good part of a short one)
+    let (hours, to) = if wants_coop { (4.0, 2200) } else { (1.5, 1900) };
+    out.push(Activity { kind: Kind::Lumber, value: need + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 }, hours, from: 600, to });
     out.sort_by(|a, b| b.value.total_cmp(&a.value));
     out
 }
@@ -201,7 +229,8 @@ pub fn reachable(name: &str, world: &World, progress: &Progress) -> bool {
     }
     match name {
         "Krobus" => world.player.has("rusty_key"),
-        "Sandy" => progress.has("ccVault") || progress.has("jojaVault"),
+        // in the desert: the bus is not taken yet
+        "Sandy" => false,
         "Dwarf" => world.player.has("dwarvish") && mines_open(world, progress),
         "Kent" => world.clock.year >= 2,
         "Wizard" => progress.center.can_read || progress.has("wizardJunimoNote"),

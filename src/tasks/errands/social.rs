@@ -22,6 +22,8 @@ pub fn best_gift<'a>(world: &'a World, data: &GameData, npc: &str, kept: &dyn Fn
     world
         .items()
         .filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && !kept(i))
+        // (a book is no present)
+        .filter(|i| !i.bare_id().starts_with("Book"))
         .map(|i| (i, data.social.taste(npc, &i.id, &data.objects)))
         .filter(|(_, t)| *t >= Taste::Like)
         .max_by_key(|(i, t)| (*t, -i.price))
@@ -135,6 +137,7 @@ impl Task for Social {
                 return interact(at, tool);
             }
             self.gifts += 1;
+            crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "{}: giving {:?}", visit.npc, visit.gift);
             ctx.maps.forget_npcs();
             return interact(at, gift_slot);
         }

@@ -11,6 +11,8 @@ use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Pos, Thing, Tool, World};
 
+/// How far out of the way something lying on a floor is fetched from.
+const FIND_REACH: i64 = 14;
 /// Health share below which the bot eats (or leaves, with nothing to eat).
 pub const HURT: f64 = 0.5;
 pub const TIRED: f64 = 0.1;
@@ -39,6 +41,8 @@ pub struct Mining {
     pub target: i64,
     /// break ore nodes before plain stones
     pub want_ore: bool,
+    /// the lift is ridden no deeper than this (what lies on the floors above the target is wanted too)
+    pub lift_to: Option<i64>,
     phase: Phase,
     goto: Option<GoTo>,
     skip: HashSet<Pos>,
@@ -55,7 +59,7 @@ pub struct Mining {
 
 impl Mining {
     pub fn new(until: i64, target: i64, want_ore: bool) -> Mining {
-        Mining { until, target, want_ore, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0 }
+        Mining { until, target, want_ore, lift_to: None, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0 }
     }
 
     /// Turn back, saying why (once).
@@ -209,7 +213,7 @@ impl Task for Mining {
                 Ok(g) => g,
                 Err(e) => return Step::Fail(e.0),
             };
-            let floor = elevator_floor(w.player.deepest_mine, self.target);
+            let floor = elevator_floor(w.player.deepest_mine, self.lift_to.unwrap_or(self.target));
             if floor >= 5 {
                 if let Some(lift) = grid.spot("elevator") {
                     if distance(w.player.pos(), lift) <= 1 {
@@ -228,6 +232,27 @@ impl Task for Mining {
             return self.walk(ctx, GoTo::next_to("Mine", ladder));
         }
         let here = w.player.location.clone();
+        // a reward chest on floors 10, 20 ... (and the stardrop on 100): opened before anything else, the ladder and the
+        // way out included
+        if let Some(chest) = w.here.objects.iter().find(|o| o.kind == "chest" && !self.skip.contains(&(o.x, o.y))) {
+            let at = (chest.x, chest.y);
+            if distance(w.player.pos(), at) <= 1 {
+                self.skip.insert(at);
+                return interact(at, None);
+            }
+            return self.walk(ctx, GoTo::next_to(&here, at));
+        }
+        // quartz, crystals and mushrooms lying on the floor are picked up in passing
+        if w.free_slots() > 0 {
+            if let Some(find) = w.here.objects.iter().find(|o| o.kind == "forage" && !self.skip.contains(&(o.x, o.y)) && distance(w.player.pos(), (o.x, o.y)) <= FIND_REACH) {
+                let at = (find.x, find.y);
+                if distance(w.player.pos(), at) <= 1 {
+                    self.skip.insert(at);
+                    return interact(at, None);
+                }
+                return self.walk(ctx, GoTo::next_to(&here, at));
+            }
+        }
         let at_goal = level >= self.target && level % 5 == 0;
         let leaving = self.phase == Phase::Leave || at_goal;
         // leaving from a floor the elevator does not remember: one more ladder if it is in sight and it is safe
@@ -256,15 +281,6 @@ impl Task for Mining {
                 return interact(ladder, None);
             }
             return self.walk(ctx, GoTo::next_to(&here, ladder));
-        }
-        // a reward chest on floors 10, 20 ... (and the stardrop on 100)
-        if let Some(chest) = w.here.objects.iter().find(|o| o.kind == "chest" && !self.skip.contains(&(o.x, o.y))) {
-            let at = (chest.x, chest.y);
-            if distance(w.player.pos(), at) <= 1 {
-                self.skip.insert(at);
-                return interact(at, None);
-            }
-            return self.walk(ctx, GoTo::next_to(&here, at));
         }
         let grid = match ctx.here() {
             Ok(g) => g,

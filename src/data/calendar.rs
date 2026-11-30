@@ -45,7 +45,8 @@ pub fn big_festival(clock: &Clock) -> Option<&'static Festival> {
 /// Is `location` taken over by a festival? It is shut all morning while the festival is set up, and walking in while
 /// it runs starts it.
 pub fn festival_at(clock: &Clock, location: &str) -> bool {
-    festivals_on(clock.season, clock.day).any(|f| f.ends_day && f.location == location && clock.time < f.close)
+    // (during the Night Market the beach is another map all day: a walk to the Beach would go in and out for ever)
+    festivals_on(clock.season, clock.day).any(|f| (f.ends_day || f.name == "Night Market") && f.location == location && clock.time < f.close)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,7 +97,11 @@ impl Shop {
         if self.closed.contains(&clock.weekday()) || clock.time < self.open || clock.time >= self.close {
             return false;
         }
-        !(big_festival(clock).is_some() && !matches!(self.location, "Sewer" | "Mine" | "SandyHouse"))
+        // (Willy and Clint go off to the Desert Festival)
+        let away = matches!(self.location, "FishShop" | "Blacksmith") && festivals_on(clock.season, clock.day).any(|f| f.name == "Desert Festival");
+        // (and Willy's shop is behind the Night Market, which takes the beach)
+        let away = away || self.location == "FishShop" && festivals_on(clock.season, clock.day).any(|f| f.name == "Night Market");
+        !away && !(big_festival(clock).is_some() && !matches!(self.location, "Sewer" | "Mine" | "SandyHouse"))
     }
 
     /// Does it open at all on this day?
@@ -138,6 +143,12 @@ mod tests {
         let derby = Clock { season: Season::Summer, day: 20, ..Clock::default() };
         assert!(big_festival(&derby).is_none(), "the Trout Derby does not end the day");
         assert_eq!(festivals_on(Season::Winter, 16).next().unwrap().name, "Night Market");
+    }
+
+    #[test]
+    fn the_night_market_takes_the_beach_all_day() {
+        let day = Clock { season: Season::Winter, day: 15, time: 800, ..Clock::default() };
+        assert!(festival_at(&day, "Beach") && !festival_at(&day, "Town"));
     }
 
     #[test]

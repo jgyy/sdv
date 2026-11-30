@@ -7,11 +7,12 @@ It restarts the game when it crashes or freezes, and rebuilds its mod after a ga
 It is written in Rust and heuristic, not an LLM, so it costs nothing to run nonstop. The game runs a small SMAPI mod
 (`bridge/`) that only reports what the player can see and carries out simple actions; every decision is made in Rust.
 
-**Status (2026-11-29): playing, with much still to do.** It plays the real game (Stardew Valley 1.6.15, SMAPI 4):
-it farms, fishes, mines and fights, forages, shops, ships, crafts, smelts, donates, gives gifts and goes to bed. In its
-first in-game spring and summer it passed 8% Perfection. Live play found many faults the fake-game tests had missed,
-most of them silent (an empty watering can, a sword that never swung, a furnace never fed), now fixed. **It cannot yet
-reach 100% Perfection:** several parts are not automated at all. See [what it does today](#the-road-to-perfection).
+**Status (2026-11-30): playing, with much still to do.** It plays the real game (Stardew Valley 1.6.15, SMAPI 4):
+it farms, fishes, mines and fights, forages, shops, ships, cooks, crafts, keeps chickens and cows, runs processing
+machines, donates, gives gifts and goes to bed. By its fifth in-game year it had passed 30% Perfection. Most faults
+found in live play were silent (a full chest, grass on the plot, an upgraded watering can that never let go), so check
+the game's own state, not only the log. **It cannot yet reach 100% Perfection:** several parts are not automated at
+all. See [what it does today](#the-road-to-perfection).
 
 ## Quick start
 
@@ -74,16 +75,18 @@ Perfection (`Utility.percentGameComplete`) is eleven parts. What the bot does fo
 
 | Part (weight) | Automated now | Not yet |
 |---|---|---|
-| Produce & forage shipped (15) | crops from Pierre's chosen by profit with a bonus for crops the collection or a bundle needs, forage rounds (berry bushes too), fish and mining finds; everything not needed elsewhere is shipped, and one of each kept material (wood, coal, ore ...) once | animal products (no coop or barn yet), most artisan goods, desert and island items |
+| Produce & forage shipped (15) | crops from Pierre's chosen by profit with a bonus for crops the collection or a bundle needs (a few of each unshipped crop are bought even when the plot is full, and the plot widened for them), forage rounds (berry bushes too), fish and mining finds; everything not needed elsewhere is shipped, and one of each kept material (wood, coal, ore ...) once; mayonnaise machine, preserves jars, kegs, bee house, cheese press and tappers (oak, maple, pine) as materials allow; a coop and a barn, enlarged as money allows, with chickens, ducks, rabbits, cows, goats, sheep and pigs; with money to spare, Pierre's six fruit trees | void and dinosaur eggs, desert and island items |
 | Fish (10) | fishing blocks where today's missing fish bite; the minigame controller catches about 90% of legendary-difficulty fish in its tests; the pools on Mines floors 20, 60 and 100 (by elevator); rods bought and upgraded; bait on the rods that take it; crab pots made or bought, set, baited and emptied daily | legendary fish spots, the Night Market submarine, desert and island fish, tackle |
-| Cooking (10) | Queen of Sauce on Sundays and Wednesdays, recipes bought at the Saloon, each known recipe cooked once when the ingredients are at hand (after the kitchen upgrade, which it buys) | fetching missing ingredients on purpose |
-| Crafting (10) | each known recipe crafted once when the materials are at hand; chest, furnace (smelting twice a day) and scarecrow placed; Robin's recipes bought once there is money | fetching materials on purpose, placing sprinklers and most machines |
+| Cooking (10) | Queen of Sauce on Sundays and Wednesdays, recipes bought at the Saloon, each known recipe cooked once when the ingredients are at hand (after the kitchen upgrade, which it buys), buying flour, sugar, oil, vinegar and rice at Pierre's for it | fetching other missing ingredients on purpose |
+| Crafting (10) | each known recipe crafted once when the materials are at hand; chest, furnace (smelting twice a day, quartz too) and scarecrow placed; ore bought from Clint for a copper axe (whose stumps give hardwood) and, with money to spare, to keep a few bars in stock; with a steel axe the Secret Woods are opened and their stumps cut daily; weeds are cut for fiber when recipes wait on it; Robin's recipes bought once there is money | fetching materials on purpose, placing sprinklers and most machines |
 | Great friends (11) | daily visits: a talk and the best loved or liked gift carried or stored, birthdays first, two gifts a week; a few cheap, widely liked things are kept by for this | dating and marriage, villagers that need a key or a quest first |
 | Farmer level (5) | comes from all of the above | |
 | Stardrops (10) | Mines floor 100 (mining), Krobus's (bought once the Rusty Key is found), the museum's (everything donatable is donated, geodes broken at Clint's) | the Fair's star tokens, the spouse's, the Old Master Cannoli's, Master Angler's |
 | Monster Slayer Hero (10) | monsters fought while mining (long morning dives while the Mines are shallow) | Skull Cavern, the Volcano, hunting for one goal |
 | Golden Walnuts (5) | | Ginger Island |
 | Obelisks (4), Golden Clock (10) | gold is earned and kept | the Wizard's building menu (and the Magic Ink quest before it) |
+
+A crowded chest is cleared of things the bot never uses, and its surplus is shipped.
 
 The Community Center is filled from what is carried or stored (and the Vault's gold); its door and the Wizard's lesson
 in Junimo are visited when their letters arrive. Day-to-day plumbing (tools upgraded at Clint's, backpacks, the house

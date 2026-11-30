@@ -26,6 +26,9 @@ pub struct Recipe {
 impl Recipe {
     /// Is a category ingredient (negative id) met by an item of that category?
     pub fn matches(ingredient: &str, item_id: &str, category: i64) -> bool {
+        if ingredient.starts_with('(') && !ingredient.starts_with("(O)") {
+            return item_id == ingredient;
+        }
         match ingredient.parse::<i64>() {
             Ok(n) if n < 0 => category == n || (n == -777 && item_id_is_wild_seed(item_id)),
             // (an ingredient is an object: the Recycling Machine `(BC)20` is no Leek `20`)
@@ -79,7 +82,12 @@ fn parse_set(v: &Value, cooking: bool) -> HashMap<String, Recipe> {
                 name: name.clone(),
                 cooking,
                 ingredients: r["ingredients"].list().iter().filter_map(|i| match i.list() {
-                    [id, n, ..] => Some((bare(&id.text()).to_string(), n.int_or(1))),
+                    [id, n, ..] => {
+                        // (a machine as an ingredient keeps its prefix: `(BC)154` the Worm Bin is no `154` Sea Cucumber)
+                        let text = id.text();
+                        let id = if text.starts_with("(BC)") { text } else { bare(&text).to_string() };
+                        Some((id, n.int_or(1)))
+                    }
                     _ => None,
                 }).collect(),
                 yields: bare(&r["yields"].text()).to_string(),
@@ -130,6 +138,7 @@ mod tests {
         ]}));
         assert!(r.get("Fried Egg", true).unwrap().makeable(&world));
         assert!(!Recipe::matches("20", "(BC)20", -9), "a machine is not an object of the same number");
+        assert!(Recipe::matches("(BC)154", "(BC)154", -9) && !Recipe::matches("(BC)154", "(O)154", -4), "nor the other way about");
         let chest = r.get("Chest", false).unwrap();
         assert_eq!(chest.missing(&world), vec![("388".to_string(), 20)]);
         assert_eq!(chest.product(), "(BC)130");

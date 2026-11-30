@@ -49,6 +49,11 @@ impl std::fmt::Display for Target {
 pub const STUCK_REPLAN: i64 = 2; // walks that got nowhere before the map is read again and the blocked tile avoided
 pub const STUCK_GAME_PATH: i64 = 4; // ... before the game's own pathfinder is asked instead
 pub const STUCK_GIVE_UP: i64 = 7;
+/// The floor inside the Hospital's front door, and how often the game's walker is asked for it.
+const HOSPITAL_DOOR: Pos = (10, 19);
+const HOSPITAL_TRIES: i64 = 4;
+/// Walks after which a target is given up, however much ground each covered (a way in and out of the same place).
+pub const TOO_MANY_WALKS: i64 = 250;
 
 /// Seconds a walk may stand on one tile before it is given up and planned again (the game's path follower pushes on
 /// against whatever is in its way for good).
@@ -82,11 +87,13 @@ pub struct GoTo {
     around: Option<(String, String)>,
     /// times that was done
     rounds: i64,
+    /// the tiles kept out of were given up once already
+    forgave: bool,
 }
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0 }
+        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false }
     }
 
     pub fn tile(location: &str, at: Pos) -> GoTo {
@@ -196,6 +203,15 @@ impl GoTo {
     }
 }
 
+/// Do the tiles kept out of leave (next to) no room to move, where the map alone would?
+fn boxed_in(grid: &Grid, pos: Pos, avoid: &Avoid) -> bool {
+    let room = |a: &Avoid| nav::Distances::new(grid, pos, a).reachable().take(ROOM_TO_MOVE).count();
+    room(avoid) < ROOM_TO_MOVE && room(&Avoid::none()) >= ROOM_TO_MOVE
+}
+
+/// Tiles reachable that count as free to move.
+const ROOM_TO_MOVE: usize = 12;
+
 impl Task for GoTo {
     fn name(&self) -> String {
         format!("go to {}", self.target)
@@ -205,8 +221,26 @@ impl Task for GoTo {
         if ctx.world.player.walking && !self.jammed(ctx.world.player.pos()) {
             return Step::Wait(0.15);
         }
+        if self.walks >= TOO_MANY_WALKS {
+            return Step::Fail(format!("no way found to {} in {} walks", self.target, self.walks));
+        }
         if self.stuck >= STUCK_GIVE_UP {
-            return Step::Fail(format!("stuck at {} {:?}", ctx.world.player.location, ctx.world.player.pos()));
+            let here = ctx.world.player.location.clone();
+            // before giving up, once: the tiles kept out of may be what bars the way
+            if !self.forgave && !(ctx.maps.avoided(&here).is_empty() && self.avoid.0.is_empty()) {
+                self.forgave = true;
+                self.stuck = 0;
+                self.last = None;
+                self.around = None;
+                self.avoid = Avoid::none();
+                ctx.maps.forget_avoided(&here);
+                ctx.maps.touch(&here);
+                return Step::Wait(0.0);
+            }
+            let w = ctx.world;
+            let near: Vec<String> = w.here.npcs.iter().filter(|n| distance((n.x, n.y), w.player.pos()) <= 2).map(|n| format!("{} {:?}", n.name, (n.x, n.y))).collect();
+            let beasts: Vec<(i64, i64)> = w.here.animals.iter().map(|a| (a.x, a.y)).filter(|a| distance(*a, w.player.pos()) <= 2).collect();
+            return Step::Fail(format!("stuck at {} {:?} (path {:?}, near {near:?} {beasts:?})", here, w.player.pos(), self.path.iter().take(4).collect::<Vec<_>>()));
         }
         let (location, tile, beside) = match self.resolve(ctx) {
             Ok(Some(t)) => t,
@@ -229,6 +263,16 @@ impl Task for GoTo {
             self.avoid_at = here.clone();
         }
         self.avoid.0.extend(ctx.maps.avoided(&here));
+        // stuck walks mark tiles to keep out of; enough of them around the farmer leave no way anywhere
+        if !self.avoid.0.is_empty() {
+            if let Ok(grid) = ctx.grid(&here) {
+                if boxed_in(&grid, pos, &self.avoid) {
+                    crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "boxed in at {here} {pos:?} by tiles kept out of: they are tried again");
+                    ctx.maps.forget_avoided(&here);
+                    self.avoid = Avoid::none();
+                }
+            }
+        }
         // in the bed the farmer woke in, or other furniture: out of it first
         if here == "FarmHouse" {
             if let Ok(grid) = ctx.grid(&here) {
@@ -375,6 +419,12 @@ impl GoTo {
         let route = loop {
             let reaches_now = |location: &str, from: Pos, exit: Pos| reaches(location, from, exit) && !blocked.contains(&(location.to_string(), exit));
             let Some(route) = graph.route_within(here, pos, goal, clock.time, &reaches_now) else {
+                // knocked out in the Mines, the farmer wakes in a Hospital bed the tile map walls in: the game's own
+                // path follower finds the way to the front door
+                if here == "Hospital" && self.walks < HOSPITAL_TRIES {
+                    self.sent_from((here.to_string(), pos));
+                    return Step::act("walk_to", json!({"x": HOSPITAL_DOOR.0, "y": HOSPITAL_DOOR.1}));
+                }
                 return Step::Fail(format!("no route from {here} to {goal}"));
             };
             let Some(last) = route.last().cloned() else { break route };
@@ -411,10 +461,20 @@ impl GoTo {
             return match nav::path_next_to(&grid, pos, exit, &self.avoid) {
                 Some((path, _, _)) if !path.is_empty() => self.walk(path, ctx),
                 _ => {
+                    // weeds can grow up round a building's door
+                    if let Some(step) = self.clear_a_way(&grid, ctx, exit, true) {
+                        return step;
+                    }
                     self.stuck += 1;
+                    ctx.maps.touch(here);
                     Step::Wait(0.3)
                 }
             };
+        }
+        // stalled right beside the way out (the farm's cat sits in the doorway): through it from here
+        if distance(pos, exit) == 1 && self.stuck >= 2 && self.stuck < STUCK_GIVE_UP - 1 {
+            self.sent_from((here.to_string(), pos));
+            return Step::act("warp", json!({}));
         }
         if pos == exit {
             // on the warp tile and still here: step off and on again, or ask the bridge to check the warp. A passage
@@ -454,5 +514,18 @@ impl GoTo {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxed_in_by_avoided_tiles() {
+        let g = Grid::from_rows("Farm", &["#######", "#.....#", "#.....#", "#.....#", "#.....#", "#######"]);
+        assert!(!boxed_in(&g, (1, 1), &Avoid::none()));
+        let walls = Avoid(HashSet::from([(2, 1), (1, 2)]));
+        assert!(boxed_in(&g, (1, 1), &walls));
     }
 }

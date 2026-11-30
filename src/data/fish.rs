@@ -77,6 +77,12 @@ impl FishInfo {
         !self.trap && fishing_level >= self.min_level && self.bites_in(clock.weather) && self.haunts.iter().any(|h| self.haunt_season(h, clock.season))
     }
 
+    /// A catch with a narrow chance: only some hours or weather, and in one season.
+    pub fn fleeting(&self) -> bool {
+        let hours: i64 = self.times.iter().map(|(a, b)| b - a).sum();
+        self.seasons.len() == 1 && (self.weather != FishWeather::Both || !self.times.is_empty() && hours < 1200)
+    }
+
     /// Locations it bites in this season.
     pub fn places(&self, season: Season) -> Vec<&str> {
         self.haunts.iter().filter(|h| self.haunt_season(h, season)).map(|h| h.location.as_str()).collect()
@@ -179,6 +185,13 @@ mod tests {
         assert!(!t.get("715").unwrap().bites("Beach", &summer_noon, 0), "crab-pot fish are not caught with a rod");
         assert_eq!(t.get("128").unwrap().next_window(1700), None);
         assert_eq!(t.get("128").unwrap().next_window(900), Some((1200, 1600)));
+    }
+
+    #[test]
+    fn narrow_chances_are_fleeting() {
+        let t = table();
+        assert!(t.get("128").unwrap().fleeting(), "pufferfish: summer, sunny, afternoons");
+        assert!(!t.get("143").unwrap().fleeting(), "catfish bites two seasons");
     }
 
     #[test]

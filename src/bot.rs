@@ -274,8 +274,15 @@ impl Bot {
         log_debug!(LOG, "-> {action}");
         let answer = self.game.borrow_mut().act(action)?;
         if failed(&answer) {
-            self.failures_in_a_row += 1;
-            log_debug!(LOG, "   refused: {}", answer["error"].text());
+            // (junk the game will not take, or a player found not to be stuck after all, is no fault of the task)
+            self.failures_in_a_row += if matches!(action.name.as_str(), "trash" | "unstick") { 0 } else { 1 };
+            // a one-off order refused is worth a line: its task goes on as if done
+            let said = action.to_string();
+            if ["build", "upgrade_building", "place", "move_building", "buy ", "buy_animal", "craft", "bundle_deposit", "feed", "animal_doors"].iter().any(|a| said.starts_with(a)) {
+                log_info!(LOG, "refused: {said} -> {}", answer["error"].text());
+            } else {
+                log_debug!(LOG, "   refused: {}", answer["error"].text());
+            }
         } else {
             self.failures_in_a_row = 0;
         }

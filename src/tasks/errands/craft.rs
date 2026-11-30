@@ -89,6 +89,12 @@ impl Task for Craft {
     }
 }
 
+/// Swings of the scythe spent baring the ground for a sapling at most.
+const GRASS_CUTS: i64 = 20;
+
+/// Farm tiles the game would take nothing on.
+pub const BAD_SPOTS: &str = "bad_spots";
+
 /// Place the first item matching `id` on a tile of a location.
 pub struct Place {
     pub id: String,
@@ -96,13 +102,16 @@ pub struct Place {
     pub at: Pos,
     /// the name the bot remembers this place by, once the thing is there
     pub remember: Option<String>,
+    /// what is set down grows into a fruit tree
+    pub sapling: bool,
+    cuts: i64,
     goto: Option<GoTo>,
     tries: i64,
 }
 
 impl Place {
     pub fn new(id: &str, location: &str, at: Pos) -> Place {
-        Place { id: id.to_string(), location: location.to_string(), at, remember: None, goto: None, tries: 0 }
+        Place { id: id.to_string(), location: location.to_string(), at, remember: None, sapling: false, cuts: 0, goto: None, tries: 0 }
     }
 }
 
@@ -116,7 +125,10 @@ impl Task for Place {
             return wait;
         }
         let w = ctx.world;
-        if w.player.location == self.location && w.here.object_at(self.at.0, self.at.1).is_some_and(|o| crate::world::item::same(&o.id, &self.id)) {
+        // (a sapling stands as a tree once planted)
+        let there = w.here.object_at(self.at.0, self.at.1).is_some_and(|o| crate::world::item::same(&o.id, &self.id))
+            || self.sapling && w.here.trees.iter().any(|t| (t.x, t.y) == self.at && t.kind == "fruit");
+        if w.player.location == self.location && there {
             if let Some(key) = &self.remember {
                 ctx.mem.note(key, json!([self.at.0, self.at.1]));
                 ctx.mem.save();
@@ -124,9 +136,43 @@ impl Task for Place {
             return Step::Done;
         }
         let Some(slot) = w.slot_of(&self.id) else { return Step::Fail(format!("no {} carried", self.id)) };
+        // a sapling grows only with the ground about it bare: grass there (floor over soil) is cut first
+        if self.sapling && w.player.location == self.location && self.cuts < GRASS_CUTS {
+            let grid = match ctx.here() {
+                Ok(g) => g,
+                Err(e) => return Step::Fail(e.0),
+            };
+            let (x, y) = self.at;
+            let grass = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+                .find(|p| grid.at(p.0, p.1) == crate::world::map::Tile::Floor && grid.diggable(p.0, p.1));
+            if let (Some(tuft), Some(blade)) = (grass, crate::tasks::farm::scythe(w).map(|s| s.slot)) {
+                if distance(w.player.pos(), tuft) == 1 {
+                    self.cuts += 1;
+                    ctx.maps.touch(&self.location);
+                    return crate::tasks::use_tool(blade, tuft);
+                }
+                let location = self.location.clone();
+                let goto = self.goto.get_or_insert_with(|| GoTo::next_to(&location, tuft));
+                return match goto.step(ctx) {
+                    Step::Done => {
+                        self.goto = None;
+                        Step::Wait(0.0)
+                    }
+                    other => other,
+                };
+            }
+        }
         if w.player.location == self.location && distance(w.player.pos(), self.at) == 1 {
             self.tries += 1;
             if self.tries > 3 {
+                // the game takes nothing there: another spot next time
+                if self.location == "Farm" {
+                    let mut bad = crate::tasks::plot::from_json(ctx.mem.recall(BAD_SPOTS));
+                    bad.push(self.at);
+                    ctx.mem.note(BAD_SPOTS, crate::tasks::plot::to_json(&bad));
+                    ctx.mem.save();
+                }
                 return Step::Fail(format!("{} would not go down at {:?}", self.id, self.at));
             }
             ctx.maps.touch(&self.location);
@@ -180,7 +226,7 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
             }
             // the most valuable input it takes. (Ore is kept only to be smelted: a furnace gets it, five and a coal.)
             let fits = |i: &Item| match m.name.as_str() {
-                "Furnace" => matches!(i.bare_id(), "378" | "380" | "384" | "386") && i.stack >= 5 && world.count("382") > 0,
+                "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386") && i.stack >= 5 || i.bare_id() == "80") && world.count("382") > 0,
                 _ => !keep(i) && takes(&m.name, i),
             };
             let input = world.items().filter(|i| fits(i)).max_by_key(|i| i.price);

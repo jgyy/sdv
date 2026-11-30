@@ -184,6 +184,11 @@ namespace SdvBotBridge
         {
             switch (Game1.activeClickableMenu)
             {
+                // a newborn animal wants a name: any will do (the menu cannot be closed without one)
+                case NamingMenu nm:
+                    ModEntry.Instance.Helper.Reflection.GetField<TextBox>(nm, "textBox").GetValue().Text = $"Baby{Game1.ticks % 100000}";
+                    Click(nm, nm.doneNamingButton);
+                    return Util.Ok();
                 case ShippingMenu sm:
                     Click(sm, sm.okButton);
                     return Util.Ok();

@@ -12,7 +12,7 @@ pub mod menus;
 pub mod mine;
 pub mod plot;
 
-pub use errands::{crabpot, craft, donate, shop, social, tapper, upkeep};
+pub use errands::{crabpot, craft, donate, livestock, shop, social, tapper, upkeep};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -132,6 +132,8 @@ impl Maps {
     pub fn forget(&mut self) {
         self.stale.extend(self.grids.keys().cloned());
         self.npcs = None;
+        // (a building finished overnight adds its door)
+        self.graph = None;
         self.shut.clear();
         self.barred.clear();
         self.avoid.clear();
@@ -144,6 +146,11 @@ impl Maps {
     /// A tile walks keep out of for the rest of the day.
     pub fn avoid_tile(&mut self, location: &str, at: Pos) {
         self.avoid.insert((location.to_string(), at));
+    }
+
+    /// Give up what a location's walks learned to keep out of: so many tiles that no way is left.
+    pub fn forget_avoided(&mut self, location: &str) {
+        self.avoid.retain(|(l, _)| l != location);
     }
 
     /// The tiles of a location that walks keep out of today.

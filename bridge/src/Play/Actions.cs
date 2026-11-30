@@ -49,6 +49,12 @@ namespace SdvBotBridge
                 case "withdraw": return Withdraw(body);
                 case "trash": return Trash(body);
                 case "chest_trash": return ChestTrash(body);
+                case "build": return Livestock.Build(body);
+                case "move_building": return Livestock.Move();
+                case "upgrade_building": return Livestock.Upgrade(body);
+                case "buy_animal": return Livestock.Buy(body);
+                case "animal_doors": return Livestock.OpenDoors();
+                case "feed": return Livestock.Feed();
                 case "tv": return WatchTv();
                 case "attach": return Attach(Util.Int(body, "rod", -1), Util.Int(body, "slot", -1));
                 case "eat": return Eat(Util.Int(body, "slot", -1));
@@ -265,6 +271,12 @@ namespace SdvBotBridge
                 P.EndUsingTool();
                 swingEnds = Game1.ticks + SwingTicks;
             }
+            // an upgraded watering can or hoe charges while the button is held: let it go at once (one tile), or the
+            // farmer holds it for good
+            else if (P.CurrentTool is Tool held && held.UpgradeLevel > 0 && (held is WateringCan || held is Hoe))
+            {
+                P.EndUsingTool();
+            }
             return Util.Ok();
         }
 
@@ -295,7 +307,11 @@ namespace SdvBotBridge
                 return Util.Error($"({x}, {y}) is out of reach");
             P.faceDirection(Util.Facing(P.TilePoint, new Point(x, y)));
             bool placed = Utility.tryToPlaceItem(Game1.currentLocation, P.ActiveObject, x * 64 + 32, y * 64 + 32);
-            return placed ? Util.Ok() : Util.Error($"cannot place that at ({x}, {y})");
+            if (placed)
+                return Util.Ok();
+            var here = new Vector2(x, y);
+            return Util.Error($"cannot place that at ({x}, {y}): fits {P.ActiveObject.canBePlacedHere(Game1.currentLocation, here)}, "
+                + $"in reach {Utility.playerCanPlaceItemHere(Game1.currentLocation, P.ActiveObject, x * 64 + 32, y * 64 + 32, P)}");
         }
 
         private static JObject Ship(JObject body)

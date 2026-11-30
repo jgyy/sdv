@@ -74,11 +74,13 @@ pub struct Sleep {
     goto: Option<GoTo>,
     asked: i64,
     bed_unreachable: bool,
+    /// walks home that failed
+    lost: i64,
 }
 
 impl Sleep {
     pub fn new() -> Sleep {
-        Sleep { goto: None, asked: 0, bed_unreachable: false }
+        Sleep { goto: None, asked: 0, bed_unreachable: false, lost: 0 }
     }
 }
 
@@ -136,10 +138,19 @@ impl Task for Sleep {
                 self.goto = None;
                 Step::Wait(1.0)
             }
+            // a failed walk is tried again after a pause, not given up and planned anew at once
+            Some(Step::Fail(_)) if self.lost < 20 => {
+                self.lost += 1;
+                self.goto = None;
+                Step::Wait(1.0)
+            }
             other => other.unwrap_or(Step::Wait(0.0)),
         }
     }
 }
+
+/// Chests one fetch visits at most: one for every chest the farm may have, and one over.
+const FETCH_PASSES: i64 = 6;
 
 /// From here on (game time, hhmm) there is no point walking home: the farmer passes out before two.
 pub const LATE_ENOUGH_TO_PASS_OUT: i64 = 2400;
@@ -343,7 +354,7 @@ impl ClearChest {
         }
         let w = ctx.world;
         if w.player.location == "Farm" && distance(w.player.pos(), self.at) <= 1 {
-            let slots = ctx.game.chests().ok().and_then(|v| Storage::parse(&v)).map(|s| Keep::chest_junk(ctx.world, &s)).unwrap_or_default();
+            let slots = ctx.game.chests().ok().and_then(|v| Storage::parse(&v)).map(|s| Keep::chest_junk(ctx.world, &s, self.at)).unwrap_or_default();
             self.sent = true;
             if slots.is_empty() {
                 return Step::Done;
@@ -374,11 +385,19 @@ pub struct Tidy {
     free: i64,
     stored: bool,
     cleared: bool,
+    /// chests still to put things in: (chest, backpack slots)
+    stores: Vec<(Pos, Vec<i64>)>,
 }
 
 impl Tidy {
     pub fn new(keep: Keep, evening: bool) -> Tidy {
-        Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false, cleared: false }
+        Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false, cleared: false, stores: Vec::new() }
+    }
+}
+
+impl Tidy {
+    fn next_store(&mut self) {
+        self.stage = self.stores.pop().map(|(at, slots)| Stage::Store(Store::new(at, Box::new(move |_| slots.clone()))));
     }
 }
 
@@ -421,16 +440,17 @@ impl Task for Tidy {
             }
             let held = chest.and_then(|_| ctx.game.chests().ok()).and_then(|v| Storage::parse(&v));
             // a crowded chest is cleared out first, once
-            if let (Some(at), Some(storage), false) = (chest, held.as_ref(), self.cleared) {
+            if let (Some(_), Some(storage), false) = (chest, held.as_ref(), self.cleared) {
                 self.cleared = true;
-                if storage.items.len() >= CHEST_CROWDED && !Keep::chest_junk(ctx.world, storage).is_empty() {
+                let crowded = storage.chests.iter().copied().find(|c| storage.used(*c) >= CHEST_CROWDED && !Keep::chest_junk(ctx.world, storage, *c).is_empty());
+                if let Some(at) = crowded {
                     self.stage = Some(Stage::Clear(ClearChest { at, goto: None, sent: false }));
                     return Step::Wait(0.0);
                 }
             }
             let keep = self.keep.clone();
             // with no chest, or a full one, what can best be spared is sold
-            let spare = chest.is_none() || held.is_some_and(|s| s.items.len() >= CHEST_SLOTS);
+            let spare = chest.is_none() || held.is_some_and(|s| s.chests.iter().all(|c| s.used(*c) >= CHEST_SLOTS));
             self.stage = Some(Stage::Ship(Ship::new(Box::new(move |w| {
                 let mut out = keep.sell(w);
                 if spare {
@@ -452,10 +472,13 @@ impl Task for Tidy {
                 Step::Done => {
                     self.stage = None;
                     self.stored = true;
-                    if let Some(at) = chest {
+                    if let Some(first) = chest {
                         if ctx.world.free_slots() < room {
-                            let keep = self.keep.clone();
-                            self.stage = Some(Stage::Store(Store::new(at, Box::new(move |w| keep.store_slots(w, room)))));
+                            let slots = self.keep.store_slots(ctx.world, room);
+                            // each with its own kind, a chest at a time
+                            let storage = ctx.game.chests().ok().and_then(|v| Storage::parse(&v));
+                            self.stores = storage.map_or_else(|| vec![(first, slots.clone())], |s| s.put_away(ctx.world, &slots));
+                            self.next_store();
                         }
                     }
                     Step::Wait(0.0)
@@ -464,7 +487,7 @@ impl Task for Tidy {
             },
             Some(Stage::Store(store)) => match store.step(ctx) {
                 Step::Done => {
-                    self.stage = None;
+                    self.next_store();
                     Step::Wait(0.0)
                 }
                 other => other,
@@ -536,11 +559,19 @@ pub fn shortfall(world: &World, storage: &Storage, needs: &[(String, i64)]) -> V
 pub struct Fetch {
     needs: Vec<(String, i64)>,
     inner: Option<Withdraw>,
+    /// what follows goes ahead without it when there is no room
+    optional: bool,
+    passes: i64,
 }
 
 impl Fetch {
     pub fn new(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None }
+        Fetch { needs, inner: None, optional: false, passes: 0 }
+    }
+
+    /// A fetch the errand can do without.
+    pub fn optional(needs: Vec<(String, i64)>) -> Fetch {
+        Fetch { needs, inner: None, optional: true, passes: 0 }
     }
 }
 
@@ -560,6 +591,10 @@ impl Task for Fetch {
             // a full pack takes nothing that does not stack onto what it carries: the game refuses the withdrawal (and the
             // errand would walk to the chest, then on to its work, without the item)
             let stacks = take.iter().any(|(id, _)| ctx.world.items().any(|i| i.id == *id));
+            // (filled by an earlier chest's share: the errand goes on with what it has)
+            if ctx.world.free_slots() == 0 && !stacks && (self.optional || self.passes > 0) {
+                return Step::Done;
+            }
             if ctx.world.free_slots() == 0 && !stacks {
                 // remembered by id: the planner sets such a thing aside for a few days rather than fetch it every morning
                 let id = crate::world::item::bare(&take[0].0).to_string();
@@ -568,8 +603,18 @@ impl Task for Fetch {
                 ctx.mem.note("no_room", serde_json::Value::Object(full));
                 return Step::Fail(format!("no room in the backpack for {}", take[0].0));
             }
-            self.inner = Some(Withdraw::new(storage.at, take));
+            // one chest at a time: what the others hold is taken on the next pass
+            let at = storage.home_of(&take[0].0);
+            let here: Vec<(String, i64)> = take.into_iter().filter(|(id, _)| storage.home_of(id) == at).collect();
+            self.passes += 1;
+            self.inner = Some(Withdraw::new(at, here));
         }
-        self.inner.as_mut().map_or(Step::Done, |w| w.step(ctx))
+        match self.inner.as_mut().map_or(Step::Done, |w| w.step(ctx)) {
+            Step::Done if self.passes < FETCH_PASSES => {
+                self.inner = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
     }
 }

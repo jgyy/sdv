@@ -157,6 +157,8 @@ namespace SdvBotBridge
                     return Snapshot.State();
                 case "/chests":
                     return Snapshot.Chests();
+                case "/animals":
+                    return Context.IsWorldReady ? Livestock.State() : Util.Error("no save is loaded");
                 case "/events":
                     return Snapshot.Events(req.Query("location"));
                 case "/map":

@@ -433,18 +433,62 @@ impl Place {
     }
 }
 
-/// A storage chest on the farm and what it holds (`/chests`).
+/// The farm's storage: every chest standing there, their contents taken together.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Storage {
+    /// the first chest
     pub at: Pos,
     pub items: Vec<Item>,
+    /// the chest each of `items` is in
+    pub homes: Vec<Pos>,
+    /// every chest
+    pub chests: Vec<Pos>,
 }
 
 impl Storage {
-    /// The first chest standing on the farm.
     pub fn parse(v: &Value) -> Option<Storage> {
-        let chest = v["chests"].list().iter().find(|c| c["location"].s() == "Farm")?;
-        Some(Storage { at: (chest["x"].int(), chest["y"].int()), items: chest["items"].list().iter().filter_map(Item::parse).collect() })
+        let mut out = Storage::default();
+        for chest in v["chests"].list().iter().filter(|c| c["location"].s() == "Farm") {
+            let at = (chest["x"].int(), chest["y"].int());
+            for item in chest["items"].list().iter().filter_map(Item::parse) {
+                out.items.push(item);
+                out.homes.push(at);
+            }
+            out.chests.push(at);
+        }
+        out.at = *out.chests.first()?;
+        Some(out)
+    }
+
+    /// Slots taken in the chest at `at`.
+    pub fn used(&self, at: Pos) -> usize {
+        self.homes.iter().filter(|h| **h == at).count()
+    }
+
+    /// The chest with the most room.
+    pub fn roomiest(&self) -> Pos {
+        self.chests.iter().copied().min_by_key(|c| self.used(*c)).unwrap_or(self.at)
+    }
+
+    /// Where each of these backpack slots is best put away: with its own kind (so they stack), else in the chest with
+    /// the most room. One entry a chest: (chest, slots).
+    pub fn put_away(&self, world: &World, slots: &[i64]) -> Vec<(Pos, Vec<i64>)> {
+        let mut out: Vec<(Pos, Vec<i64>)> = Vec::new();
+        for &slot in slots {
+            let Some(item) = world.items().find(|i| i.slot == slot) else { continue };
+            let stacks = self.items.iter().zip(&self.homes).find(|(i, _)| i.id == item.id && i.quality == item.quality).map(|(_, h)| *h);
+            let at = stacks.unwrap_or_else(|| self.roomiest());
+            match out.iter_mut().find(|(c, _)| *c == at) {
+                Some((_, v)) => v.push(slot),
+                None => out.push((at, vec![slot])),
+            }
+        }
+        out
+    }
+
+    /// The chest holding an item.
+    pub fn home_of(&self, id: &str) -> Pos {
+        self.items.iter().position(|i| i.id == id).and_then(|i| self.homes.get(i).copied()).unwrap_or(self.at)
     }
 }
 
@@ -707,6 +751,25 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_chests_are_one_store() {
+        let v = serde_json::json!({"chests": [
+            {"location": "Farm", "x": 1, "y": 1, "items": [{"id": "(O)388", "type": "object", "stack": 5}]},
+            {"location": "FarmHouse", "x": 9, "y": 9, "items": [{"id": "(O)1", "type": "object", "stack": 1}]},
+            {"location": "Farm", "x": 3, "y": 1, "items": []},
+            {"location": "Farm", "x": 5, "y": 1, "items": [{"id": "(O)390", "type": "object", "stack": 2}]}
+        ]});
+        let s = super::Storage::parse(&v).unwrap();
+        assert_eq!((s.items.len(), s.chests.len()), (2, 3));
+        assert_eq!(s.home_of("(O)390"), (5, 1));
+        assert_eq!(s.roomiest(), (3, 1));
+        let w = super::World::parse(&serde_json::json!({"inventory": [
+            {"slot": 0, "id": "(O)390", "type": "object", "stack": 1},
+            {"slot": 1, "id": "(O)771", "type": "object", "stack": 1}
+        ]}));
+        assert_eq!(s.put_away(&w, &[0, 1]), vec![((5, 1), vec![0]), ((3, 1), vec![1])], "stone with the stone");
+    }
+
     use super::*;
     use serde_json::json;
 

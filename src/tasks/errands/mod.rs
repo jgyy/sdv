@@ -4,6 +4,7 @@
 pub mod crabpot;
 pub mod craft;
 pub mod donate;
+pub mod livestock;
 pub mod shop;
 pub mod social;
 pub mod tapper;

@@ -152,8 +152,25 @@ pub struct Progress {
     pub money: i64,
     pub earned: i64,
     pub flags: Vec<String>,
+    /// the farm's animal buildings
+    pub housing: Vec<Housing>,
+    /// the kind of every animal on the farm
+    pub animals: Vec<String>,
     /// villagers the farmer could not get to lately (shut in a room): not visited for a few days
     pub unreachable: Vec<String>,
+}
+
+/// A coop or barn on the farm.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Housing {
+    pub kind: String,
+    /// the name of its inside
+    pub location: String,
+    /// days of building still to go
+    pub days_left: i64,
+    pub animals: i64,
+    /// another building stands on its doorstep
+    pub blocked: bool,
 }
 
 impl Progress {
@@ -202,6 +219,12 @@ impl Progress {
             money: v["money"].int(),
             earned: v["earned"].int(),
             flags: v["flags"].strings(),
+            housing: v["livestock"]["buildings"]
+                .list()
+                .iter()
+                .map(|b| Housing { kind: b["type"].text(), location: b["location"].text(), days_left: b["days_left"].int(), animals: b["animals"].int(), blocked: b["blocked"].flag() })
+                .collect(),
+            animals: v["livestock"]["animals"].list().iter().map(|a| a["type"].text()).collect(),
             unreachable: Vec::new(),
         }
     }

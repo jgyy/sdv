@@ -106,6 +106,7 @@ namespace SdvBotBridge
             return new JObject
             {
                 ["percent"] = Utility.percentGameComplete(),
+                ["livestock"] = Livestock.State(),
                 ["shipped"] = Collection(shipDone, shipMissing),
                 ["fish"] = Collection(fishDone, fishMissing),
                 ["cooking"] = new JObject { ["done"] = new JArray(cookDone), ["missing"] = new JArray(cookMissing), ["known"] = new JArray(p.cookingRecipes.Keys) },

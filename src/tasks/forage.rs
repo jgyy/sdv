@@ -111,16 +111,23 @@ pub struct Lumber {
     hits: i64,
     skip: HashSet<Pos>,
     pub swings: i64,
+    /// wood is short and there is stone enough: only trees and twigs
+    pub wood_only: bool,
+    /// fiber is short: only weeds are cut, here and then in the wild woods
+    pub fiber_only: bool,
 }
 
+/// Steps a stump counts as nearer than it is.
+const STUMP_PULL: i64 = 20;
+
 /// Where wood is cut once the farm has no tree left to fell, in the order visited. A house upgrade needs 450 wood.
-pub const WILD_WOODS: [&str; 3] = ["Forest", "Backwoods", "Mountain"];
+pub const WILD_WOODS: [&str; 3] = ["Forest", "Mountain", "Backwoods"];
 
 impl Lumber {
     pub fn new(location: &str, until: i64, reserve: f64) -> Lumber {
         // the woods still to cut after this place: the wild ones other than it, last to first
         let wild = WILD_WOODS.iter().rev().filter(|s| **s != location).map(|s| s.to_string()).collect();
-        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0 }
+        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0, wood_only: false, fiber_only: false }
     }
 
     /// Nothing left to cut here: the next wild wood, if any.
@@ -157,8 +164,13 @@ impl Task for Lumber {
             match goto.step(ctx) {
                 Step::Done => self.goto = None,
                 Step::Fail(why) => {
+                    // a wood that cannot be got to is passed over for the next
                     if ctx.world.player.location != self.location {
-                        return Step::Fail(why);
+                        self.goto = None;
+                        return match self.next_wood() {
+                            Step::Done => Step::Fail(why),
+                            other => other,
+                        };
                     }
                     if let Some((p, _)) = self.target.take() {
                         self.skip.insert(p);
@@ -184,7 +196,7 @@ impl Task for Lumber {
         };
         // the target in hand: keep hitting it while it stands
         if let Some((at, tool)) = self.target {
-            let standing = matches!(grid.at(at.0, at.1), Tile::Tree | Tile::Weed | Tile::Stone | Tile::Twig) || w.here.trees.iter().any(|t| (t.x, t.y) == at);
+            let standing = matches!(grid.at(at.0, at.1), Tile::Tree | Tile::Weed | Tile::Stone | Tile::Twig | Tile::Clump) || w.here.trees.iter().any(|t| (t.x, t.y) == at);
             if standing && distance(w.player.pos(), at) == 1 && self.hits < 30 {
                 if let Some(slot) = tool_slot(w, tool) {
                     self.hits += 1;
@@ -198,7 +210,7 @@ impl Task for Lumber {
         }
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         // until the scarecrow is up, weeds (its fiber) come first
-        let want_fiber = ctx.mem.recall("scarecrow").is_null();
+        let want_fiber = self.fiber_only || ctx.mem.recall("scarecrow").is_null();
         let mut best: Option<(i64, Pos, Tool)> = None;
         for y in 0..grid.h {
             for x in 0..grid.w {
@@ -213,7 +225,7 @@ impl Task for Lumber {
                     Tile::Weed if self.location == "Farm" || want_fiber => Tool::Weapon,
                     _ => continue,
                 };
-                if tool_slot(w, tool).is_none() {
+                if (self.wood_only && tool != Tool::Axe) || (self.fiber_only && tool != Tool::Weapon) || tool_slot(w, tool).is_none() {
                     continue;
                 }
                 if let Some(d) = dist.next_to((x, y)) {
@@ -226,6 +238,16 @@ impl Task for Lumber {
                 }
             }
         }
+        // the big stumps, once the axe breaks them: hardwood
+        if !self.fiber_only && w.tool(Tool::Axe).is_some_and(|a| a.level >= 1) {
+            for c in w.here.clumps.iter().filter(|c| c.kind == "stump" && !self.skip.contains(&(c.x, c.y))) {
+                if let Some(d) = dist.next_to((c.x, c.y)) {
+                    if best.is_none_or(|(b, _, _)| d - STUMP_PULL < b) {
+                        best = Some((d - STUMP_PULL, (c.x, c.y), Tool::Axe));
+                    }
+                }
+            }
+        }
         let Some((_, at, tool)) = best else { return self.next_wood() };
         self.target = Some((at, tool));
         self.hits = 0;
@@ -233,6 +255,56 @@ impl Task for Lumber {
             self.goto = Some(GoTo::next_to(&self.location, at));
         }
         Step::Wait(0.0)
+    }
+}
+
+/// The big log across the way into the Secret Woods (a steel axe breaks it), then a first look inside.
+#[derive(Default)]
+pub struct OpenWoods {
+    goto: Option<GoTo>,
+    hits: i64,
+}
+
+impl Task for OpenWoods {
+    fn name(&self) -> String {
+        "open the Secret Woods".to_string()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        if w.player.location == "Woods" {
+            return Step::Done;
+        }
+        if w.player.location != "Forest" {
+            self.goto = Some(GoTo::location("Forest"));
+            return Step::Wait(0.0);
+        }
+        // the log stands at the western edge
+        let Some(log) = w.here.clumps.iter().find(|c| c.kind == "log" && c.x < 8) else {
+            self.goto = Some(GoTo::location("Woods"));
+            return Step::Wait(0.0);
+        };
+        let at = (log.x + log.w - 1, log.y);
+        if distance(w.player.pos(), at) != 1 {
+            self.goto = Some(GoTo::next_to("Forest", at));
+            return Step::Wait(0.0);
+        }
+        self.hits += 1;
+        let Some(axe) = w.tool(Tool::Axe).filter(|a| a.level >= 2).map(|a| a.slot) else { return Step::Fail("no steel axe".to_string()) };
+        if self.hits > 40 {
+            return Step::Fail("the log does not give".to_string());
+        }
+        ctx.maps.touch("Forest");
+        use_tool(axe, at)
     }
 }
 

@@ -287,6 +287,83 @@ impl Task for Service {
     }
 }
 
+/// Take back an upgraded tool: the action button at Clint's counter hands it over.
+pub struct Collect {
+    shop: &'static Shop,
+    goto: Option<GoTo>,
+    tries: i64,
+}
+
+impl Collect {
+    pub fn new() -> Option<Collect> {
+        Some(Collect { shop: calendar::shop("ClintUpgrade")?, goto: None, tries: 0 })
+    }
+}
+
+impl Task for Collect {
+    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
+        !self.shop.opens_today(clock)
+    }
+
+    fn name(&self) -> String {
+        "collect the tool from Clint".to_string()
+    }
+
+    fn not_before(&self) -> Option<i64> {
+        Some(self.shop.open)
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        Some(self.shop.close)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        if w.player.upgrading.is_none() {
+            return Step::Done;
+        }
+        // the door is locked until Clint opens
+        if w.clock.time < self.shop.open {
+            return Step::Wait(1.0);
+        }
+        if self.tries > 4 {
+            return Step::Fail("Clint did not hand the tool over".to_string());
+        }
+        if w.player.location == self.shop.location {
+            let grid = match ctx.here() {
+                Ok(g) => g,
+                Err(e) => return Step::Fail(e.0),
+            };
+            let counter = grid.actions.iter().find(|(_, _, a)| self.shop.is_counter(a)).map(|(x, y, _)| (*x, *y));
+            let Some(counter) = counter else { return Step::Fail("no counter at Clint's".to_string()) };
+            let front = counter_front(&grid, counter);
+            if at_counter(w.player.pos(), counter, front) {
+                self.tries += 1;
+                return interact(counter, None);
+            }
+            let goto = self.goto.get_or_insert_with(|| walk_to_counter(self.shop.location, counter, front));
+            return match goto.step(ctx) {
+                Step::Done => {
+                    self.goto = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            };
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::location(self.shop.location));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

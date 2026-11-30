@@ -75,6 +75,8 @@ pub fn handle(world: &World) -> Step {
             }
         }
         "ShippingMenu" => Step::act("menu_ok", json!({})),
+        // a newborn animal's name
+        "NamingMenu" => Step::act("menu_ok", json!({})),
         "SaveGameMenu" => Step::Wait(0.5),
         "ItemGrabMenu" if menu.raw["items"].list().iter().any(|i| !i.is_null()) && world.free_slots() > 0 => Step::act("grab_all", json!({})),
         "LetterViewerMenu" | "ItemGrabMenu" => Step::act("menu_close", json!({})),
@@ -113,6 +115,7 @@ mod tests {
     fn other_menus() {
         assert_eq!(handle(&menu(json!({"type": "LevelUpMenu", "professions": [6, 7]}))), Step::act("level_up", json!({"profession": 6})));
         assert_eq!(handle(&menu(json!({"type": "ShippingMenu"}))), Step::act("menu_ok", json!({})));
+        assert_eq!(handle(&menu(json!({"type": "NamingMenu"}))), Step::act("menu_ok", json!({})));
         assert_eq!(handle(&menu(json!({"type": "ItemGrabMenu", "items": [{"id": "(O)24"}]}))), Step::act("grab_all", json!({})));
         assert_eq!(handle(&menu(json!({"type": "ItemGrabMenu", "items": []}))), Step::act("menu_close", json!({})));
         assert_eq!(handle(&menu(json!({"type": "GameMenu"}))), Step::act("menu_close", json!({})));

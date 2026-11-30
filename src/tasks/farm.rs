@@ -79,6 +79,16 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
     let energy = world.player.energy();
     let rain = world.clock.weather.wet() || !world.here.outdoors;
     let can = world.tool(Tool::WateringCan);
+    // what lies on the farm: the pigs' truffles, and wild things sprung up
+    if world.here.farm {
+        for o in world.here.objects.iter().filter(|o| o.kind == "forage" && !skip.contains(&(o.x, o.y))) {
+            out.push((Job::Harvest, (o.x, o.y)));
+        }
+    }
+    // fruit hanging on the orchard's trees
+    for t in world.here.trees.iter().filter(|t| t.kind == "fruit" && t.fruit > 0 && !skip.contains(&(t.x, t.y))) {
+        out.push((Job::Harvest, (t.x, t.y)));
+    }
     for d in &world.here.dirt {
         let at = (d.x, d.y);
         if skip.contains(&at) {
@@ -259,6 +269,10 @@ impl Task for Chores {
             if self.location == "Farm" {
                 let free = crate::plan::farming::free_tiles(world, &plot_tiles);
                 ctx.mem.note(FREE_TILES, serde_json::json!([ctx.mem.day, free]));
+                let mut growing: Vec<&str> = world.here.dirt.iter().filter_map(|d| d.crop.as_ref().filter(|c| !c.dead).map(|c| c.seed.as_str())).collect();
+                growing.sort_unstable();
+                growing.dedup();
+                ctx.mem.note(crate::plan::farming::GROWING, serde_json::json!(growing));
             }
             return Step::Done;
         };
@@ -346,6 +360,13 @@ mod tests {
         let w = world(270.0, "rain");
         let j = jobs(&w, &g, &[(4, 4)], w.items().find(|i| i.is_seed()), &HashSet::new());
         assert!(j.contains(&(Job::Clear(Tool::Weapon), (4, 4))));
+    }
+
+    #[test]
+    fn truffles_on_the_farm_are_picked_up() {
+        let mut w = world(270.0, "rain");
+        w.here.objects = World::parse(&json!({"here": {"objects": [{"x": 3, "y": 3, "kind": "forage", "id": "(O)430"}]}})).here.objects;
+        assert!(jobs(&w, &grid(), &[], None, &HashSet::new()).contains(&(Job::Harvest, (3, 3))));
     }
 
     #[test]

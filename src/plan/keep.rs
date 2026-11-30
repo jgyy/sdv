@@ -12,19 +12,20 @@ use crate::data::perfection::Progress;
 use crate::data::social::Taste;
 use crate::data::GameData;
 use crate::world::item::{bare, category};
-use crate::world::{Item, ItemKind, Season, Storage, Tool, World};
+use crate::world::{Item, ItemKind, Pos, Season, Storage, Tool, World};
 
-/// Categories never sold: they build, craft, fish or grow something.
-pub const KEEP_CATEGORIES: [i64; 9] =
-    [category::SEEDS, category::FERTILIZER, category::BAIT, category::TACKLE, category::METAL, category::BUILDING, category::CRAFTING, category::MONSTER_LOOT, category::EQUIPMENT];
+/// Categories never sold: they build, craft, fish or grow something. (Fertilizers and tackle are not among them: the
+/// bot puts neither to use, and each crowds a slot.)
+pub const KEEP_CATEGORIES: [i64; 7] =
+    [category::SEEDS, category::BAIT, category::METAL, category::BUILDING, category::CRAFTING, category::MONSTER_LOOT, category::EQUIPMENT];
 
 /// Materials kept whatever their category: wood, stone, hardwood, fiber, coal, clay, sap, ores, bars, refined quartz,
 /// battery packs, quartz, earth crystal, frozen tear, fire quartz, coral, clam, cactus fruit, coconut, banana and
 /// dragon tooth (obelisks), sweet gem berry and rare seed (a stardrop), and crab pots waiting to be set (they have no
 /// category of their own, and one went out with the shipping the day it was bought).
 /// And Pierre's pantry goods, bought for dishes still to be cooked: two dishes may want one each.
-pub const KEEP_IDS: [&str; 33] = [
-    "245", "246", "247", "419", "423", "388", "390", "709", "771", "382", "330", "92", "378", "380", "384", "386", "334", "335", "336", "337", "338", "787", "80", "86", "84", "82",
+pub const KEEP_IDS: [&str; 34] = [
+    "178", "245", "246", "247", "419", "423", "388", "390", "709", "771", "382", "330", "92", "378", "380", "384", "386", "334", "335", "336", "337", "338", "787", "80", "86", "84", "82",
     "393", "372", "90", "88", "417", "347", "710",
 ];
 
@@ -35,9 +36,14 @@ pub const JUNK_IDS: [&str; 24] = [
     "(O)411", "(O)415", "(O)463", "(O)464", "(BC)146", "(BC)37", "(BC)38",
 ];
 
-/// Crafted once for the collection and never placed or used by the bot: braziers, the charcoal kiln, recycling machine,
-/// cherry bomb.
-const UNUSED_IDS: [&str; 6] = ["(BC)143", "(BC)144", "(BC)114", "(BC)20", "(BC)71", "(O)286"];
+/// Never used by the bot though not big craftables: cherry bombs.
+const UNUSED_IDS: [&str; 1] = ["(O)286"];
+/// The big craftables the bot places: chest, furnace, scarecrow, preserves jar, keg, bee house, cheese press,
+/// mayonnaise machine, tapper. Any other (braziers, lamp posts, the charcoal kiln ...) is made once for the crafting
+/// collection and then thrown out of a crowded chest.
+const PLACED_IDS: [&str; 11] = ["(BC)130", "(BC)13", "(BC)8", "(BC)15", "(BC)12", "(BC)10", "(BC)16", "(BC)24", "(BC)105", "(BC)17", "(BC)19"];
+/// The sword Marlon gives away.
+const STARTER_SWORD: &str = "(W)0";
 /// Fishing rods, worst first.
 const ROD_IDS: [&str; 5] = ["(T)TrainingRod", "(T)BambooPole", "(T)FiberglassRod", "(T)IridiumRod", "(T)AdvancedIridiumRod"];
 /// What a chest holds, and how full it may get before it is cleared out.
@@ -58,9 +64,9 @@ pub const FOOD: i64 = 10;
 /// Loved gifts kept of each kind.
 pub const GIFTS: i64 = 3;
 /// Cheap items many villagers like, kept by to give (so many in all, and of one kind), if worth no more than this.
-const STOCK: i64 = 8;
-const STOCK_KIND: i64 = 4;
-const STOCK_PRICE: i64 = 100;
+const STOCK: i64 = 40;
+const STOCK_KIND: i64 = 10;
+const STOCK_PRICE: i64 = 200;
 const STOCK_LIKERS: usize = 6;
 /// Backpack slots a day of gathering wants free.
 pub const ROOM: i64 = 4;
@@ -83,7 +89,7 @@ pub struct Keep {
 
 /// Thrown away: crafted junk and the trash fished up.
 /// Items the game will not throw away (the trash can refuses them): never junk, so they are shipped or kept.
-pub const CANNOT_TRASH: [&str; 1] = ["(O)463"];
+pub const CANNOT_TRASH: [&str; 2] = ["(O)463", "(O)464"];
 
 pub fn junk(item: &Item) -> bool {
     if CANNOT_TRASH.contains(&item.id.as_str()) {
@@ -118,7 +124,7 @@ impl Keep {
         for name in progress.cooking.missing.iter().filter(|n| !tight && progress.known_cooking.contains(n)) {
             if let Some(r) = data.recipes.get(name, true) {
                 for (id, n) in &r.ingredients {
-                    if !id.starts_with('-') {
+                    if !id.starts_with('-') && !id.starts_with("(BC)") {
                         want(id, *n);
                     }
                 }
@@ -127,10 +133,25 @@ impl Keep {
         for name in progress.crafting.missing.iter().filter(|n| !tight && progress.known_crafting.contains(n)) {
             if let Some(r) = data.recipes.get(name, false) {
                 for (id, n) in &r.ingredients {
-                    if !id.starts_with('-') {
+                    if !id.starts_with('-') && !id.starts_with("(BC)") {
                         want(id, *n);
                     }
                 }
+            }
+        }
+        // "any egg", "any milk" ...: a few of whatever is carried of that sort, for the dishes still to cook
+        let mut sorts: HashMap<i64, i64> = HashMap::new();
+        for name in progress.cooking.missing.iter().filter(|n| !tight && progress.known_cooking.contains(n)) {
+            for (id, n) in data.recipes.get(name, true).iter().flat_map(|r| &r.ingredients) {
+                if let Ok(sort @ (category::EGG | category::MILK)) = id.parse::<i64>() {
+                    let e = sorts.entry(sort).or_insert(0);
+                    *e = (*e).max(*n);
+                }
+            }
+        }
+        for item in world.items() {
+            if let Some(n) = sorts.get(&item.category) {
+                want(&item.id, *n + 1);
             }
         }
         // loved gifts for those not yet at their maximum
@@ -142,7 +163,9 @@ impl Keep {
         }
         // food for the Mines (once they are open): the most energy per gold
         let mines_open = progress.has("landslideDone") || world.clock.days_played >= 5;
-        let mut edible: Vec<&Item> = world.items().filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && i.category != category::SEEDS).collect();
+        // (never what a recipe or bundle waits for: a meal would eat the loaf a dish needs)
+        let spoken: Vec<String> = counts.keys().cloned().collect();
+        let mut edible: Vec<&Item> = world.items().filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && i.category != category::SEEDS && !spoken.contains(&i.bare_id().to_string())).collect();
         edible.sort_by_key(|i| -(i.edibility * 100 / i.price.max(1)));
         let mut left = if mines_open { FOOD } else { 0 };
         let mut food = Vec::new();
@@ -151,7 +174,8 @@ impl Keep {
                 break;
             }
             let n = i.stack.min(left);
-            want(&i.id, n);
+            let e = counts.entry(i.bare_id().to_string()).or_insert(0);
+            *e = (*e).max(n);
             food.push(i.bare_id().to_string());
             left -= n;
             if tight {
@@ -237,8 +261,13 @@ impl Keep {
             // (a gift someone still to be befriended loves stays)
             let loved = || progress.friends_to_max().any(|f| data.social.taste(&f.name, &item.id, &data.objects) == Taste::Love);
             let unwanted = !Keep::always(item) && !self.counts.contains_key(id) && !loved();
-            if (stale || unwanted) && !out.iter().any(|(o, _)| o == id) {
-                out.push((id.to_string(), storage.items.iter().filter(|i| i.id == item.id).map(|i| i.stack).sum()));
+            // what many like is kept by to give, so many of a kind
+            let likers = || progress.friends_to_max().filter(|f| data.social.taste(&f.name, &item.id, &data.objects) >= Taste::Like).count();
+            let held: i64 = storage.items.iter().filter(|i| i.id == item.id).map(|i| i.stack).sum();
+            let giftable = unwanted && !stale && item.price <= STOCK_PRICE && likers() >= STOCK_LIKERS;
+            let take = if giftable { (held - STOCK_KIND).max(0) } else { held };
+            if (stale || unwanted) && take > 0 && !out.iter().any(|(o, _)| o == id) {
+                out.push((id.to_string(), take));
             }
         }
         out
@@ -254,7 +283,8 @@ impl Keep {
             if junk(item) || !item.sellable() {
                 continue;
             }
-            if item.is_seed() && self.off_season.iter().any(|s| s == item.bare_id()) {
+            // (a skill book picked up is sold: nothing reads it)
+            if item.bare_id().starts_with("Book") || item.bare_id().starts_with("SkillBook") || item.is_seed() && self.off_season.iter().any(|s| s == item.bare_id()) {
                 out.push((item.slot, item.stack));
                 continue;
             }
@@ -267,8 +297,14 @@ impl Keep {
                 continue;
             }
             let k = left.entry(item.bare_id().to_string()).or_insert(0);
-            let kept = (*k).min(item.stack).max(0);
+            let mut kept = (*k).min(item.stack).max(0);
             *k -= kept;
+            // one of what the collection lacks goes out even when kept by, so long as one stays
+            let id = item.bare_id();
+            if kept == item.stack && kept >= 2 && self.first_of_its_kind(&item.id) && !firsts.contains(&id) {
+                firsts.push(id);
+                kept -= 1;
+            }
             if item.stack > kept {
                 out.push((item.slot, item.stack - kept));
             }
@@ -288,13 +324,16 @@ impl Keep {
 
     /// Chest slots to throw away when it is all but full: junk, things made once for the collection that the bot never
     /// uses, and rods a better one has replaced.
-    pub fn chest_junk(world: &World, storage: &Storage) -> Vec<i64> {
+    pub fn chest_junk(world: &World, storage: &Storage, at: Pos) -> Vec<i64> {
         let rank = |id: &str| ROD_IDS.iter().position(|r| *r == id);
         let best = world.items().filter_map(|i| rank(&i.id)).max();
         storage
             .items
             .iter()
-            .filter(|i| junk(i) || i.kind == ItemKind::Furniture || UNUSED_IDS.contains(&i.id.as_str()) || rank(&i.id).is_some_and(|r| best.is_some_and(|b| r <= b)))
+            .enumerate()
+            .filter(|(n, _)| storage.homes.get(*n).map_or(storage.at, |h| *h) == at)
+            .map(|(_, i)| i)
+            .filter(|i| junk(i) || i.id == STARTER_SWORD && world.items().any(|w| w.name == "Claymore") || i.kind == ItemKind::Furniture || i.kind == ItemKind::BigCraftable && !PLACED_IDS.contains(&i.id.as_str()) || UNUSED_IDS.contains(&i.id.as_str()) || rank(&i.id).is_some_and(|r| best.is_some_and(|b| r <= b)))
             .map(|i| i.slot)
             .collect()
     }
@@ -331,6 +370,15 @@ impl Keep {
         items.sort_unstable();
         let need = (room - world.free_slots()).max(0) as usize;
         let mut out: Vec<i64> = items.into_iter().take(need).map(|(_, s)| s).collect();
+        // the first sword, once there is a better one
+        if world.items().any(|w| w.name == "Claymore") {
+            out.extend(world.items().filter(|i| i.id == STARTER_SWORD).map(|i| i.slot).filter(|s| !out.contains(s)).collect::<Vec<_>>());
+        }
+        // as does any weapon besides the best one (the Scythe is a tool of the farm)
+        let blade = world.weapon().map(|w| w.slot);
+        if blade.is_some() {
+            out.extend(world.items().filter(|i| i.tool == Some(Tool::Weapon) && !i.name.contains("Scythe") && Some(i.slot) != blade).map(|i| i.slot).filter(|s| !out.contains(s)).collect::<Vec<_>>());
+        }
         // a rod left over from before a better one was bought goes in whatever
         let best = world.tool(Tool::FishingRod).map(|r| r.slot);
         out.extend(world.items().filter(|i| i.tool == Some(Tool::FishingRod) && Some(i.slot) != best).map(|i| i.slot));
@@ -396,7 +444,7 @@ mod tests {
         let w = World::parse(&json!({"player": {"backpack": 12}, "inventory": [{"slot": 0, "id": "(O)24", "name": "Parsnip", "type": "object", "price": 35, "stack": 9, "category": -75}]}));
         let keep = Keep::build(&w, &data, &progress, true);
         assert_eq!(keep.stock, vec!["24".to_string()]);
-        assert_eq!(keep.sell(&w), vec![(0, 9 - STOCK_KIND)]);
+        assert_eq!(keep.sell(&w), vec![(0, 9 - STOCK_KIND.min(8))], "all but the first to ship are kept by");
         assert!(Keep::build(&w, &data, &progress, false).stock.is_empty(), "nowhere to put them by");
     }
 
@@ -410,7 +458,7 @@ mod tests {
         let mut keep = Keep::build(&w, &GameData::default(), &progress, true);
         assert_eq!(keep.sell(&w), vec![(0, 1)], "one of the wood, no stone: that was shipped before");
         let coal = Item::parse(&json!({"id": "(O)382", "name": "Coal", "type": "object", "price": 15, "stack": 4, "category": -15})).unwrap();
-        let chest = Storage { at: (1, 1), items: vec![coal] };
+        let chest = Storage { at: (1, 1), items: vec![coal], ..Default::default() };
         assert_eq!(keep.samples(&w, &chest), vec![("382".to_string(), 1)]);
         keep.counts.insert("382".to_string(), 4);
         assert_eq!(keep.samples(&w, &chest), vec![("382".to_string(), 1)], "wanted or not, one goes");
@@ -422,16 +470,25 @@ mod tests {
         let chest = Storage {
             at: (1, 1),
             items: vec![item("(BC)20", "big", 0), item("(T)BambooPole", "tool", 1), item("(O)390", "object", 2), item("(BC)130", "big", 3), item("(T)FiberglassRod", "tool", 4)],
+            ..Default::default()
         };
         let w = World::parse(&json!({"inventory": [{"slot": 0, "id": "(T)IridiumRod", "type": "tool", "tool": "FishingRod"}]}));
-        assert_eq!(Keep::chest_junk(&w, &chest), vec![0, 1, 4]);
-        assert_eq!(Keep::chest_junk(&World::default(), &chest), vec![0], "no rod carried: the rods stay");
+        assert_eq!(Keep::chest_junk(&w, &chest, (1, 1)), vec![0, 1, 4]);
+        assert_eq!(Keep::chest_junk(&World::default(), &chest, (1, 1)), vec![0], "no rod carried: the rods stay");
+    }
+
+    #[test]
+    fn milk_is_kept_for_a_dish_still_to_cook() {
+        let data = GameData { recipes: crate::data::recipes::Recipes::parse(&json!({"Soup": {"ingredients": [["-6", 1]], "yields": "199"}}), &json!({})), ..GameData::default() };
+        let progress = Progress::parse(&json!({"cooking": {"done": [], "missing": ["Soup"], "known": ["Soup"]}}));
+        let w = World::parse(&json!({"player": {"backpack": 36}, "inventory": [{"slot": 0, "id": "(O)184", "type": "object", "category": -6, "price": 125, "stack": 5}]}));
+        assert_eq!(Keep::build(&w, &data, &progress, true).counts.get("184"), Some(&2));
     }
 
     #[test]
     fn the_chest_gives_back_its_surplus() {
         let item = |id: &str, category: i64| Item::parse(&json!({"id": id, "type": "object", "stack": 3, "price": 50, "category": category})).unwrap();
-        let chest = Storage { at: (1, 1), items: vec![item("(O)228", -7), item("(O)390", -16), item("(O)262", -75)] };
+        let chest = Storage { at: (1, 1), items: vec![item("(O)228", -7), item("(O)390", -16), item("(O)262", -75)], ..Default::default() };
         let mut keep = Keep::default();
         keep.counts.insert("262".to_string(), 1);
         assert_eq!(keep.surplus(&GameData::default(), &Progress::default(), Season::Summer, &chest), vec![("228".to_string(), 3)], "stone and wanted wheat stay");
