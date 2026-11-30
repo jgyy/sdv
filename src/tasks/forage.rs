@@ -115,7 +115,14 @@ pub struct Lumber {
     pub wood_only: bool,
     /// fiber is short: only weeds are cut, here and then in the wild woods
     pub fiber_only: bool,
+    /// clearing the farm: debris first (logs and boulders too), trees last, and no wild woods after
+    pub clean: bool,
+    /// for hardwood: only the big stumps and logs, here alone
+    pub hardwood_only: bool,
 }
+
+/// Game minutes a clearing elsewhere must have left before the walk there is started.
+const LATEST_WALK: i64 = 90;
 
 /// Steps a stump counts as nearer than it is.
 const STUMP_PULL: i64 = 20;
@@ -127,7 +134,23 @@ impl Lumber {
     pub fn new(location: &str, until: i64, reserve: f64) -> Lumber {
         // the woods still to cut after this place: the wild ones other than it, last to first
         let wild = WILD_WOODS.iter().rev().filter(|s| **s != location).map(|s| s.to_string()).collect();
-        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0, wood_only: false, fiber_only: false }
+        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0, wood_only: false, fiber_only: false, clean: false, hardwood_only: false }
+    }
+
+    /// Only the big stumps and logs of one place (the Secret Woods' grow back every day), for their hardwood.
+    pub fn hardwood(location: &str, until: i64, reserve: f64) -> Lumber {
+        let mut cut = Lumber::new(location, until, reserve);
+        cut.hardwood_only = true;
+        cut.wild.clear();
+        cut
+    }
+
+    /// Clear the farm's debris: weeds, stones, twigs, stumps, logs and boulders, nearest first, before any tree.
+    pub fn clean(location: &str, until: i64, reserve: f64) -> Lumber {
+        let mut cut = Lumber::new(location, until, reserve);
+        cut.clean = true;
+        cut.wild.clear();
+        cut
     }
 
     /// Only weeds, for their fiber: the farm's, then the town's (weeds grow along its paths), then the wild woods'.
@@ -159,6 +182,12 @@ impl Task for Lumber {
     }
 
     fn name(&self) -> String {
+        if self.clean {
+            return format!("clear the debris off the {}", self.location);
+        }
+        if self.hardwood_only {
+            return format!("cut hardwood in the {}", self.location);
+        }
         format!("clear the {} for wood and stone", self.location)
     }
 
@@ -201,6 +230,13 @@ impl Task for Lumber {
             return Step::Done;
         }
         if w.player.location != self.location {
+            // too late to be worth the walk there: the time would all go on getting there
+            let left = crate::world::minutes_of(self.until) - crate::world::minutes_of(w.clock.time);
+            // (the farm is on the way home whatever happens: never too far to clear)
+            if left < LATEST_WALK && self.swings == 0 && self.location != "Farm" {
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "{}: only {left} minutes left, not worth the walk", self.location);
+                return Step::Done;
+            }
             self.goto = Some(GoTo::location(&self.location));
             return Step::Wait(0.0);
         }
@@ -239,13 +275,14 @@ impl Task for Lumber {
                     Tile::Weed if self.location == "Farm" || want_fiber => Tool::Weapon,
                     _ => continue,
                 };
-                if (self.wood_only && tool != Tool::Axe) || (self.fiber_only && tool != Tool::Weapon) || tool_slot(w, tool).is_none() {
+                if self.hardwood_only || (self.wood_only && tool != Tool::Axe) || (self.fiber_only && tool != Tool::Weapon) || tool_slot(w, tool).is_none() {
                     continue;
                 }
                 if let Some(d) = dist.next_to((x, y)) {
                     // trees give the most wood per step walked
                     let favoured = (tool == Tool::Axe && grid.at(x, y) == Tile::Tree) || (tool == Tool::Weapon && want_fiber);
-                    let cost = d - if favoured { 8 } else { 0 };
+                    // (clearing the farm: the debris first, a tree only once none is in reach)
+                    let cost = if self.clean { d + if grid.at(x, y) == Tile::Tree { 1000 } else { 0 } } else { d - if favoured { 8 } else { 0 } };
                     if best.is_none_or(|(c, _, _)| cost < c) {
                         best = Some((cost, (x, y), tool));
                     }
@@ -258,6 +295,23 @@ impl Task for Lumber {
                 if let Some(d) = dist.next_to((c.x, c.y)) {
                     if best.is_none_or(|(b, _, _)| d - STUMP_PULL < b) {
                         best = Some((d - STUMP_PULL, (c.x, c.y), Tool::Axe));
+                    }
+                }
+            }
+        }
+        // clearing the farm: the big logs (a steel axe) and boulders (a steel pickaxe) too; for hardwood, the logs
+        if self.clean || self.hardwood_only {
+            let axe = w.tool(Tool::Axe).is_some_and(|a| a.level >= 2);
+            let pick = w.tool(Tool::Pickaxe).is_some_and(|a| a.level >= 2);
+            for c in w.here.clumps.iter().filter(|c| !self.skip.contains(&(c.x, c.y))) {
+                let tool = match c.kind.as_str() {
+                    "log" if axe => Tool::Axe,
+                    "boulder" | "rock" if pick && !self.hardwood_only => Tool::Pickaxe,
+                    _ => continue,
+                };
+                if let Some(d) = dist.next_to((c.x, c.y)) {
+                    if best.is_none_or(|(b, _, _)| d - STUMP_PULL < b) {
+                        best = Some((d - STUMP_PULL, (c.x, c.y), tool));
                     }
                 }
             }

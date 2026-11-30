@@ -158,6 +158,10 @@ pub struct Progress {
     pub animals: Vec<String>,
     /// villagers the farmer could not get to lately (shut in a room): not visited for a few days
     pub unreachable: Vec<String>,
+    /// the journal
+    pub quests: crate::data::quests::QuestLog,
+    /// the stable: days of building left (0: standing), if there is one
+    pub stable: Option<i64>,
 }
 
 /// A coop or barn on the farm.
@@ -226,6 +230,8 @@ impl Progress {
                 .collect(),
             animals: v["livestock"]["animals"].list().iter().map(|a| a["type"].text()).collect(),
             unreachable: Vec::new(),
+            quests: crate::data::quests::QuestLog::parse(&v["quests"]),
+            stable: v["livestock"]["stable"].as_i64(),
         }
     }
 

@@ -11,6 +11,7 @@ pub mod goto;
 pub mod menus;
 pub mod mine;
 pub mod plot;
+pub mod quest;
 
 pub use errands::{bus, crabpot, craft, donate, livestock, shop, social, tapper, upkeep};
 
@@ -136,11 +137,12 @@ impl Maps {
                 return Err(GameUnavailable(format!("no map of {name}: {}", v["error"].text())));
             }
             let mut grid = Grid::parse(&v);
-            // a private room's door is walked through by a friend of its owners
+            // a private room's door is walked through by a friend of its owners, a plain door by anyone
             let doors: Vec<(i64, i64)> = grid
                 .actions
                 .iter()
-                .filter(|(_, _, a)| a.strip_prefix("Door ").is_some_and(|names| names.split_whitespace().any(|n| self.friends.get(n).is_some_and(|p| *p >= ROOM_FRIENDS))))
+                // (a plain "Door", no names on it, opens for anyone: the hallway behind Pierre's shop)
+                .filter(|(_, _, a)| a == "Door" || a.strip_prefix("Door ").is_some_and(|names| names.split_whitespace().any(|n| self.friends.get(n).is_some_and(|p| *p >= ROOM_FRIENDS))))
                 .map(|(x, y, _)| (*x, *y))
                 .collect();
             for (x, y) in doors {

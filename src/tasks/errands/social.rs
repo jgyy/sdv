@@ -16,6 +16,27 @@ pub struct Visit {
     pub npc: String,
     /// the bare id of the gift to give, if any
     pub gift: Option<String>,
+    /// the quest this visit is for (a delivery, a lost item carried back): done once the journal says so, whatever
+    /// the day's talks and gifts
+    pub quest: Option<String>,
+}
+
+impl Visit {
+    pub fn new(npc: &str, gift: Option<String>) -> Visit {
+        Visit { npc: npc.to_string(), gift, quest: None }
+    }
+
+    pub fn quest(npc: &str, item: Option<String>, id: &str) -> Visit {
+        Visit { npc: npc.to_string(), gift: item, quest: Some(id.to_string()) }
+    }
+}
+
+/// Is this quest still open in the journal? (Asked of the game: a delivery leaves no trace in `/npcs`.)
+pub fn quest_open(ctx: &mut Ctx, id: &str) -> bool {
+    match ctx.game.get("/quests") {
+        Ok(v) => crate::data::quests::QuestLog::parse(&v).has(id),
+        Err(_) => true,
+    }
 }
 
 /// The best gift for `npc` among the items carried that are not `kept`: (item, taste). Loved and liked gifts only;
@@ -117,10 +138,26 @@ impl Task for Social {
         };
         let me = npcs["npcs"].list().iter().find(|n| n["name"].s() == visit.npc).cloned().unwrap_or_default();
         // (the Dwarf's talk is gibberish without the translation guide: only the gift counts)
-        let talked = me["talked_today"].flag() || (visit.npc == "Dwarf" && !ctx.world.player.has("dwarvish"));
+        // (but a first talk is what meets him, and nothing counts before that)
+        let met = ctx.progress.friend(&visit.npc).is_some_and(|f| f.met);
+        let talked = me["talked_today"].flag() || (visit.npc == "Dwarf" && met && !ctx.world.player.has("dwarvish"));
         let gift_slot = visit.gift.as_ref().and_then(|g| ctx.world.slot_of(g));
         let gift_due = gift_slot.is_some() && !me["gifted_today"].flag() && (me["gifts_week"].int() < 2 || me["birthday"].flag());
-        if talked && !gift_due {
+        if let Some(id) = visit.quest.clone() {
+            // (asked at the start and after each try, not on the way)
+            if self.goto.is_none() && !quest_open(ctx, &id) {
+                self.next_visit("quest done", ctx.world);
+                return Step::Wait(0.0);
+            }
+            // a delivery wants the whole count carried (it may have been sold or eaten since the morning)
+            let need = ctx.progress.quests.quests.iter().find(|q| q.id == id).and_then(|q| q.wants()).map_or(1, |(_, n)| n);
+            if let Some(item) = &visit.gift {
+                if ctx.world.count(item) < need {
+                    self.next_visit(&format!("{need} of {item} not carried"), ctx.world);
+                    return Step::Wait(0.0);
+                }
+            }
+        } else if talked && !gift_due {
             self.next_visit("seen", ctx.world);
             return Step::Wait(0.0);
         }
@@ -141,6 +178,18 @@ impl Task for Social {
             if ctx.grid(&location).is_ok_and(|g| g.actions.iter().any(|(x, y, a)| (*x, *y) == at && a.starts_with("Door "))) {
                 ctx.maps.forget_npcs();
                 return Step::Wait(1.0);
+            }
+            // a quest: hand the item over (a delivery); a lost item is given back by a talk while it is carried, and
+            // handed over if the talk did not do it
+            if let Some(id) = &visit.quest {
+                let lost = ctx.progress.quests.quests.iter().any(|q| q.id == *id && q.ask == crate::data::quests::Ask::Lost);
+                ctx.maps.forget_npcs();
+                crate::log_info!(crate::logging::Logger::new("sdvbot.quests"), "{}: quest {id}, try {} ({:?})", visit.npc, self.tries, visit.gift);
+                if lost && self.tries % 2 == 1 || gift_slot.is_none() {
+                    let tool = w.items().find(|i| i.tool.is_some()).map(|i| i.slot);
+                    return interact(at, tool);
+                }
+                return interact(at, gift_slot);
             }
             // the talk first, with a tool in hand (holding an object would give it); then the gift
             if !talked {
@@ -210,12 +259,13 @@ pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfect
                     || progress.museum.is_missing(&i.id)
                     || !bday && BIRTHDAY_GIFTS.contains(&i.bare_id())
                     || crate::plan::keep::KEEP_IDS.contains(&i.bare_id())
+                    || keep.for_quest(i)
             })
             .map(|(i, _)| i.bare_id().to_string())
         } else {
             None
         };
-        return Some(Visit { npc: b.name.clone(), gift });
+        return Some(Visit::new(&b.name, gift));
     }
     None
 }

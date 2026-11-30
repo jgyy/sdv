@@ -165,14 +165,19 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
         .flat_map(|r| r.ingredients.iter().map(|(id, _)| id.clone()))
         .filter(|id| world.count(id) == 0)
         .collect();
-    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest);
+    // (and what a quest asks for: Jodi's cauliflower, Demetrius's melon; hops for Pam's pale ale)
+    let mut quest_wants: Vec<String> = progress.quests.kept().into_iter().filter(|(id, n)| world.count(id) < *n).map(|(id, _)| id).collect();
+    if quest_wants.iter().any(|id| id == "303") {
+        quest_wants.push("304".to_string());
+    }
+    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest) || quest_wants.iter().any(|q| q == harvest);
     let mut out = Vec::new();
     let mut left = budget;
     // a few of each crop something still needs
     let holds = |seed: &str| world.items().any(|i| i.bare_id() == seed);
     // (bought even with the plot full: regrowing crops hold their tiles all season, and the plot is widened for these)
     // (a crop on a trellis only for a bundle, and only a couple: it goes in a corner of the plot)
-    let bundle_trellis = |c: &crate::data::crops::CropInfo| c.trellis && bundle_wants.contains_key(&c.harvest);
+    let bundle_trellis = |c: &crate::data::crops::CropInfo| c.trellis && (bundle_wants.contains_key(&c.harvest) || quest_wants.contains(&c.harvest));
     for (crop, _) in options.iter().filter(|(c, _)| needed(&c.harvest) && (!c.trellis || bundle_trellis(c)) && !holds(&c.seed) && !growing.contains(&c.seed)) {
         let price = crop.shops.get(shop).copied().unwrap_or(0).max(1);
         // (as many as a bundle asks for: the fodder bundle's ten wheat)

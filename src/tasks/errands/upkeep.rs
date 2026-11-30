@@ -411,11 +411,20 @@ pub struct Tidy {
     cleared: bool,
     /// chests still to put things in: (chest, backpack slots)
     stores: Vec<(Pos, Vec<i64>)>,
+    /// slots to leave free, when more than usual are wanted (the animal round: a slot for each kind of produce)
+    room: Option<i64>,
 }
 
 impl Tidy {
     pub fn new(keep: Keep, evening: bool) -> Tidy {
-        Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false, cleared: false, stores: Vec::new() }
+        Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false, cleared: false, stores: Vec::new(), room: None }
+    }
+
+    /// Room for `room` slots made, not the usual few.
+    pub fn with_room(keep: Keep, room: i64) -> Tidy {
+        let mut t = Tidy::new(keep, false);
+        t.room = Some(room);
+        t
     }
 }
 
@@ -461,7 +470,7 @@ impl Task for Tidy {
                 c
             }
         };
-        let room = if self.evening { ROOM + 2 } else { ROOM };
+        let room = self.room.unwrap_or(if self.evening { ROOM + 2 } else { ROOM });
         if self.stage.is_none() && !self.stored {
             if !self.evening && ctx.world.free_slots() >= room {
                 return Step::Done;
@@ -622,6 +631,9 @@ impl Task for Fetch {
             let Some(storage) = storage else { return Step::Done };
             let take = shortfall(ctx.world, &storage, &self.needs);
             if take.is_empty() {
+                if self.passes == 0 {
+                    crate::log_debug!(crate::logging::Logger::new("sdvbot.fetch"), "nothing to fetch for {:?}", self.needs);
+                }
                 return Step::Done;
             }
             // a full pack takes nothing that does not stack onto what it carries: the game refuses the withdrawal (and the
@@ -641,7 +653,8 @@ impl Task for Fetch {
             }
             // one chest at a time: what the others hold is taken on the next pass
             let at = storage.home_of(&take[0].0);
-            let here: Vec<(String, i64)> = take.into_iter().filter(|(id, _)| storage.home_of(id) == at).collect();
+            let here: Vec<(String, i64)> = take.iter().filter(|(id, _)| storage.home_of(id) == at).cloned().collect();
+            crate::log_info!(crate::logging::Logger::new("sdvbot.fetch"), "pass {}: {here:?} from the chest at {at:?} ({} free; still short {:?})", self.passes + 1, ctx.world.free_slots(), take);
             self.passes += 1;
             self.inner = Some(Withdraw::new(at, here));
         }

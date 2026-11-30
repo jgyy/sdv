@@ -4,10 +4,14 @@
 //! look at the game, so a block that ends early or a full backpack changes the next choice.
 
 pub mod activities;
+pub mod economy;
 pub mod farming;
+pub mod herd;
 pub mod irrigation;
 pub mod keep;
 pub mod milestones;
+pub mod quests;
+pub mod speed;
 
 use std::collections::{HashMap, HashSet};
 
@@ -66,6 +70,40 @@ pub struct DayLog {
     pub stayed_full: i64,
     /// blocks run today by kind
     pub kinds: HashMap<&'static str, i64>,
+    /// the farm's debris: (when first counted, this morning)
+    pub junk: (i64, i64),
+}
+
+/// The morning's clearing of a cluttered farm ends by then (hhmm).
+pub const CLEAN_MORNING_UNTIL: i64 = 1000;
+/// The farm is cleared until no more than this share of the debris first counted is left.
+pub const CLEAN_TO: f64 = 0.4;
+/// What a block of clearing the farm is worth while it is cluttered: ahead of most else (the second block of the day
+/// is worth `REPEAT` of it).
+pub const CLEAN_VALUE: f64 = 3.0;
+
+/// The farm's debris: weeds, stones, twigs, and the big stumps, logs and boulders (four tiles each).
+pub fn farm_junk(farm: &Grid) -> i64 {
+    use crate::world::map::Tile;
+    let mut n = 0;
+    let mut clumps = 0;
+    for y in 0..farm.h {
+        for x in 0..farm.w {
+            match farm.at(x, y) {
+                Tile::Weed | Tile::Stone | Tile::Twig => n += 1,
+                Tile::Clump => clumps += 1,
+                _ => {}
+            }
+        }
+    }
+    n + clumps / 4
+}
+
+impl DayLog {
+    /// Is the farm still cluttered (more than [`CLEAN_TO`] of its first count left)?
+    pub fn cluttered(&self) -> bool {
+        self.junk.0 > 0 && self.junk.1 as f64 > self.junk.0 as f64 * CLEAN_TO
+    }
 }
 
 /// A block that ends this soon (game minutes) found nothing to do: it is not tried again today.
@@ -102,6 +140,14 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     if calendar::queen_of_sauce(&w.clock) && i.progress.known_cooking.len() < i.progress.cooking.total() as usize {
         out.push(Box::new(WatchTv::new()));
     }
+    // the farm's debris, counted every morning against the first count
+    if let Some(farm) = farm {
+        let junk = farm_junk(farm);
+        if mem.recall("farm_junk_start").is_null() {
+            mem.note("farm_junk_start", serde_json::json!(junk));
+        }
+        mem.note("farm_junk", serde_json::json!(junk));
+    }
     // the plot: as big as the money and the watering allow
     if let Some(farm) = farm {
         // (the tiles the sprinklers water come first and on top: the hand-watered part stays as big as before)
@@ -110,6 +156,11 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         farming::ensure_plot(mem, farm, target);
     }
     out.push(Box::new(Chores::new(CHORES_BY)));
+    // a cluttered farm: the morning on it after the chores goes on clearing (the farmer is there anyway)
+    let junk = (mem.recall("farm_junk_start").as_i64().unwrap_or(0), mem.recall("farm_junk").as_i64().unwrap_or(0));
+    if (DayLog { junk, ..DayLog::default() }).cluttered() && w.clock.time < CLEAN_MORNING_UNTIL {
+        out.push(Box::new(Lumber::clean("Farm", CLEAN_MORNING_UNTIL, 0.5)));
+    }
     // a lost fishing rod is bought again before any seeds
     let mut spent = 0;
     if let Some(rod) = milestones::rod_to_buy(w, i.progress) {
@@ -141,9 +192,9 @@ pub fn activity_task(a: &Activity, until: i64, w: &World) -> Box<dyn Task> {
             Box::new(mining)
         }
         Kind::Social(visits) => Box::new(Social::new(visits.clone(), until)),
-        Kind::Desert { gift, seeds, fish } => {
+        Kind::Desert { gift, seeds, fish, skull, dive } => {
             let wants = seeds.iter().map(|s| crate::tasks::shop::Want::named(s, crate::tasks::bus::SEED_SAMPLE, 3000)).collect();
-            Box::new(crate::tasks::bus::DesertTrip::new(None, gift.clone(), wants, until.max(crate::tasks::bus::TRIP_UNTIL), *fish))
+            Box::new(crate::tasks::bus::DesertTrip::new(None, gift.clone(), wants, until.max(crate::tasks::bus::TRIP_UNTIL), *fish).skull(*skull).dive(*dive, 0))
         }
         Kind::Forage(round) => Box::new(Forage::new(round.clone(), until)),
         Kind::Lumber => {
@@ -186,10 +237,10 @@ fn with_gifts(a: &Activity, w: &World, storage: Option<&Storage>, keep: &Keep, t
 }
 
 /// What to take from the chest to smelt a bar: five of the best ore there is enough of, and a coal.
-fn smelting(w: &World, storage: Option<&Storage>) -> Vec<(String, i64)> {
-    // copper first while the axe waits for its bars
+fn smelting(w: &World, storage: Option<&Storage>, smelting_quest: bool) -> Vec<(String, i64)> {
+    // copper first while the axe waits for its bars, or the journal's smelting quest is open (copper is what it asks for)
     let all = w.with_stored(storage);
-    let copper = all.count("334") < 5 && all.tool(Tool::Axe).is_some_and(|a| a.level == 0);
+    let copper = smelting_quest || all.count("334") < 5 && all.tool(Tool::Axe).is_some_and(|a| a.level == 0);
     let order = if copper { ["378", "386", "384", "380"] } else { ["386", "384", "380", "378"] };
     for ore in order {
         let needs = vec![(ore.to_string(), 5), ("382".to_string(), 1)];
@@ -252,7 +303,11 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
         let visits = repeats == 0 && matches!(a.kind, Kind::Social(_));
         let short = (log.want_scarecrow && all.count("771") < SCARECROW_FIBER) || (log.want_furnace && all.count("390") < FURNACE_STONE);
         let materials = short && a.kind == Kind::Lumber && repeats == 0;
-        let floor = if chest_wood {
+        // a cluttered farm: a block a day goes to clearing it
+        let clean = log.cluttered() && a.kind == Kind::Lumber && repeats < 2;
+        let floor = if clean {
+            CLEAN_VALUE
+        } else if chest_wood {
             CHEST_VALUE
         } else if materials {
             SCARECROW_VALUE
@@ -273,7 +328,12 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
     *log.kinds.entry(a.kind.name()).or_insert(0) += 1;
     let label = a.label();
     log.last = label.clone();
-    let task = activity_task(&a, until, &all);
+    let task = if a.kind == Kind::Lumber && log.cluttered() {
+        crate::log_info!(crate::logging::Logger::new("sdvbot"), "the farm is cluttered: {} of {} pieces of debris left", log.junk.1, log.junk.0);
+        Box::new(Lumber::clean("Farm", until, if w.player.energy() > 0.5 { 0.25 } else { 0.12 }))
+    } else {
+        activity_task(&a, until, &all)
+    };
     Some((with_gifts(&a, w, i.storage, &room_keep, task), label))
 }
 
@@ -287,7 +347,7 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
     // (a stack beyond what is kept by goes into a machine: one kept egg does not hold back the other nine)
     let machines = Box::new(Machines::new("Farm", Box::new(move |item| Keep::always(item) || keep.counts.get(item.bare_id()).is_some_and(|n| *n >= item.stack))));
     let mut tasks: Vec<Box<dyn Task>> = Vec::new();
-    let needs = smelting(i.world, i.storage);
+    let needs = smelting(i.world, i.storage, i.progress.quests.has(crate::data::quests::SMELTING));
     if !needs.is_empty() {
         tasks.push(Box::new(Fetch::new(needs)));
     }
@@ -399,9 +459,9 @@ mod tests {
         let w = World::parse(&json!({"player": {"backpack": 12}, "inventory": [{"slot": 0, "id": "(T)Hoe", "type": "tool", "tool": "Hoe"}]}));
         let stored = |id: &str, n: i64| crate::world::Item::parse(&json!({"id": id, "type": "object", "stack": n})).unwrap();
         let chest = Storage { at: (1, 1), items: vec![stored("(O)378", 12), stored("(O)382", 3), stored("(O)66", 2)], ..Default::default() };
-        assert_eq!(smelting(&w, Some(&chest)), vec![("378".to_string(), 5), ("382".to_string(), 1)]);
-        assert!(smelting(&w, None).is_empty());
-        let visits = vec![crate::tasks::social::Visit { npc: "Abigail".to_string(), gift: Some("66".to_string()) }];
+        assert_eq!(smelting(&w, Some(&chest), false), vec![("378".to_string(), 5), ("382".to_string(), 1)]);
+        assert!(smelting(&w, None, false).is_empty());
+        let visits = vec![crate::tasks::social::Visit::new("Abigail", Some("66".to_string()))];
         let a = Activity { kind: Kind::Social(visits), value: 1.0, hours: 2.0, from: 900, to: 2000 };
         let task = with_gifts(&a, &w, Some(&chest), &Keep::default(), activity_task(&a, 1200, &w));
         assert_eq!(task.name(), "visit Abigail");

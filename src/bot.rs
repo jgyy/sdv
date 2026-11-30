@@ -131,7 +131,7 @@ impl Default for BotArgs {
             stuck_timeout: 240.0,
             freeze_timeout: 90.0,
             unstick_after: 10.0,
-            speed: 10.0,
+            speed: 2.0,
             save: None,
             farmer: "Rusty".to_string(),
             farm: "Ferris".to_string(),
@@ -204,6 +204,8 @@ pub struct Bot {
     watchdog: Watchdog,
     /// since when (by the bot's clock) the player has looked frozen
     frozen_since: Option<f64>,
+    /// dead time and repeated actions, for the log
+    stalls: crate::stalls::Stalls,
     /// where a walk was last seen, and since when
     walk_at: Option<(Pos, f64)>,
     /// the menu on screen, and since when
@@ -251,6 +253,7 @@ impl Bot {
             failures_in_a_row: 0,
             watchdog: Watchdog::default(),
             frozen_since: None,
+            stalls: Default::default(),
             walk_at: None,
             menu_since: None,
             closed: None,
@@ -279,6 +282,7 @@ impl Bot {
         self.actions += 1;
         log_debug!(LOG, "-> {action}");
         let answer = self.game.borrow_mut().act(action)?;
+        self.stalls.sent(action, &answer);
         if failed(&answer) {
             // (junk the game will not take, or a player found not to be stuck after all, is no fault of the task)
             self.failures_in_a_row += if matches!(action.name.as_str(), "trash" | "unstick") { 0 } else { 1 };
@@ -325,6 +329,9 @@ impl Bot {
     pub fn step(&mut self, mut world: World) -> Result<f64, BotError> {
         loop {
             self.watch(&world)?;
+            let task = self.current.as_ref().map_or_else(String::new, |t| t.name());
+            self.stalls.look(self.now(), &world, &task);
+            self.stalls.watch_items(&world, &self.progress.quests.kept().into_iter().map(|(id, _)| id).collect::<Vec<_>>());
             if world.title || !world.ready {
                 return self.title(&world);
             }
@@ -505,6 +512,7 @@ impl Bot {
         let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
         let tasks = plan::morning(&inputs, &mut self.mem, farm.as_deref());
         self.daylog.want_chest = self.mem.recall("chest").is_null();
+        self.daylog.junk = (self.mem.recall("farm_junk_start").as_i64().unwrap_or(0), self.mem.recall("farm_junk").as_i64().unwrap_or(0));
         let knows = |name: &str| self.progress.known_crafting.iter().any(|r| r == name);
         self.daylog.want_scarecrow = self.mem.recall("scarecrow").is_null() && knows("Scarecrow");
         self.daylog.want_furnace = self.mem.recall("furnace").is_null() && knows("Furnace");
@@ -788,14 +796,15 @@ impl Bot {
 
     /// A walk that stays on one tile is up against something: end it (the task sends another, round the tile ahead).
     fn jammed_walk(&mut self, world: &World) -> Option<Step> {
-        if !world.player.walking {
+        if !world.player.walking || !world.player.can_move {
             self.walk_at = None;
             return None;
         }
         let (now, pos) = (self.now(), world.player.pos());
         match self.walk_at {
             Some((at, since)) if at == pos => {
-                if now - since < WALK_PATIENCE {
+                // (a backstop for walks no GoTo watches: a GoTo's own check comes first, and goes round what is in the way)
+                if now - since < WALK_PATIENCE * 3.0 {
                     return None;
                 }
             }

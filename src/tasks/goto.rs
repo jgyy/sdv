@@ -57,8 +57,9 @@ const HOSPITAL_TRIES: i64 = 4;
 pub const TOO_MANY_WALKS: i64 = 250;
 
 /// Seconds a walk may stand on one tile before it is given up and planned again (the game's path follower pushes on
-/// against whatever is in its way for good).
-pub const WALK_PATIENCE: f64 = 1.5;
+/// against whatever is in its way for good). A running farmer crosses a tile in a tenth of a second at twice the
+/// normal speed, a fifth at normal speed.
+pub const WALK_PATIENCE: f64 = 0.6;
 /// The most tool swings spent clearing a way in one walk.
 pub const CLEAR_SWINGS: i64 = 40;
 /// Steps a piece of debris counts as when weighing a shortcut through it (a swing or two, and the walk on), and how
@@ -102,11 +103,23 @@ pub struct GoTo {
     /// the location the walk was last in, and the one before it (no turning straight back into it)
     seen: Option<String>,
     came_from: Option<String>,
+    /// the horse: looked at for this walk (in this location), and tries at getting on
+    ride_checked: Option<String>,
+    ride_tries: i64,
 }
+
+/// Walks at least this long are worth a speed buff first.
+pub const BOOST_STEPS: usize = 20;
+/// Ways at least this many steps long are ridden when the horse stands near.
+pub const RIDE_STEPS: i64 = 60;
+/// The horse is walked to when it stands no further than this many steps.
+pub const HORSE_NEAR: usize = 15;
+/// Where a horse goes: the outdoors (a building's door is taken on foot, the horse waits outside).
+pub const RIDEABLE: [&str; 11] = ["Farm", "Town", "Forest", "Mountain", "Beach", "BusStop", "Backwoods", "Railroad", "Woods", "Desert", "Summit"];
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false, planned: None, exit: None, seen: None, came_from: None }
+        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false, planned: None, exit: None, seen: None, came_from: None, ride_checked: None, ride_tries: 0 }
     }
 
     pub fn tile(location: &str, at: Pos) -> GoTo {
@@ -228,7 +241,60 @@ impl GoTo {
     }
 
     /// There: how the walk measured up against its plan goes to the log (cross-location walks only).
+    /// A long way outdoors with the horse standing near: walk to it and get on. Riding, a jam or the way into a
+    /// building has the farmer get off (the horse stays where it was left, for the next long way from there).
+    fn ride(&mut self, ctx: &mut Ctx, here: &str, pos: Pos, location: &str, tile: Option<Pos>, beside: bool) -> Option<Step> {
+        let w = ctx.world;
+        if w.player.riding {
+            let indoors = !RIDEABLE.contains(&here);
+            let next_indoors = self.exit.as_ref().is_some_and(|(l, e)| l == here && distance(pos, *e) <= 2) && ctx.graph().ok().is_some_and(|g| {
+                g.links.get(here).into_iter().flatten().any(|l| self.exit.as_ref().is_some_and(|(_, e)| l.exit() == *e) && !RIDEABLE.contains(&l.to.as_str()))
+            });
+            if indoors || next_indoors || self.stuck >= 1 {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.ride"), "off the horse at {here} {pos:?} (indoors next: {next_indoors}, stuck: {})", self.stuck);
+                return Some(Step::act("dismount", json!({})));
+            }
+            return None;
+        }
+        if self.ride_tries >= 3 || !RIDEABLE.contains(&here) || self.ride_checked.as_deref() == Some(here) {
+            return None;
+        }
+        let (horse_at, horse, _) = w.player.horse.clone()?;
+        if horse_at != here {
+            return None;
+        }
+        // worth it: a long way (looked at once in each location)
+        self.ride_checked = Some(here.to_string());
+        let goal = match tile {
+            Some(t) => Goal::tile(location, t, beside),
+            None => Goal::location(location),
+        };
+        let steps = ctx.way_to(&goal).ok().flatten().map_or(0, |way| way.steps);
+        if steps < RIDE_STEPS {
+            return None;
+        }
+        if distance(pos, horse) <= 1 {
+            self.ride_tries += 1;
+            self.ride_checked = None;
+            crate::log_info!(crate::logging::Logger::new("sdvbot.ride"), "on the horse at {here} {pos:?} for {steps} steps to {}", self.target);
+            return Some(Step::act("mount", json!({})));
+        }
+        let grid = ctx.grid(here).ok()?;
+        let (path, _, _) = nav::path_next_to(&grid, pos, horse, &self.avoid)?;
+        if path.len() > HORSE_NEAR {
+            return None;
+        }
+        // (back here when next to it)
+        self.ride_checked = None;
+        self.ride_tries += 1;
+        Some(self.walk(path, ctx))
+    }
+
     fn arrived(&mut self, ctx: &mut Ctx) -> Step {
+        // (off the horse on arrival: a tool, a talk, a shop's counter all want the farmer on foot)
+        if ctx.world.player.riding {
+            return Step::act("dismount", json!({}));
+        }
         if let Some((steps, at)) = self.planned.take() {
             let took = crate::world::minutes_of(ctx.world.clock.time) - crate::world::minutes_of(at);
             crate::log_info!(crate::logging::Logger::new("sdvbot.walk"), "to {}: {} steps planned (~{} min), took {took} min, {} walks, {} cuts", self.target, steps, nav::travel::minutes(steps), self.walks, self.swings);
@@ -237,6 +303,13 @@ impl GoTo {
     }
 
     fn walk(&mut self, path: Vec<Pos>, ctx: &mut Ctx) -> Step {
+        // a long walk ahead: a drink or dish for speed first, if one is carried and none is on (never in the middle of
+        // something else, where a meal can break it: the bus boarding)
+        if path.len() >= BOOST_STEPS {
+            if let Some(step) = crate::plan::speed::boost_step(ctx.world) {
+                return step;
+            }
+        }
         let here = (ctx.world.player.location.clone(), ctx.world.player.pos());
         self.sent_from(here.clone());
         if self.stuck >= STUCK_REPLAN {
@@ -305,8 +378,22 @@ impl Task for GoTo {
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
+        // a villager walked up to on the way: there already, the rest of the walk is stopped (it would push into them)
+        if ctx.world.player.walking {
+            if let Target::Npc(name) = &self.target {
+                if ctx.world.here.npc(name).is_some_and(|n| distance(ctx.world.player.pos(), (n.x, n.y)) <= 1) {
+                    self.standing = None;
+                    return Step::act("unstick", json!({}));
+                }
+            }
+        }
+        // (a farmer who cannot move is in a warp's fade or an animation, not in anything's way)
+        if ctx.world.player.walking && !ctx.world.player.can_move {
+            self.standing = None;
+            return Step::Wait(0.1);
+        }
         if ctx.world.player.walking && !self.jammed(ctx.world.player.pos()) {
-            return Step::Wait(0.15);
+            return Step::Wait(0.1);
         }
         if self.walks >= TOO_MANY_WALKS {
             return Step::Fail(format!("no way found to {} in {} walks", self.target, self.walks));
@@ -389,6 +476,9 @@ impl Task for GoTo {
                     return self.walk(path, ctx);
                 }
             }
+        }
+        if let Some(step) = self.ride(ctx, &here, pos, &location, tile, beside) {
+            return step;
         }
         if here != location {
             // a floor of the Mines is reached by the elevator at their entrance
@@ -571,6 +661,10 @@ impl GoTo {
                 }
                 self.knock = Some((door, now, tries + 1));
                 self.sent_from((here.to_string(), pos));
+                // the desert's bus home asks its question when stepped on, not when clicked
+                if here == "Desert" && exit == crate::tasks::bus::DESERT_BUS_DOOR {
+                    return Step::act("walk", json!({ "path": [[exit.0, exit.1]] }));
+                }
                 return interact(exit, None);
             }
             if let Some(step) = self.shortcut(&grid, ctx, exit, true) {

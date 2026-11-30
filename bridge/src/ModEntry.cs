@@ -169,6 +169,8 @@ namespace SdvBotBridge
                     return Progress.Npcs();
                 case "/progress":
                     return Progress.Report();
+                case "/quests":
+                    return Context.IsWorldReady ? Quests.Report() : Util.Error("no save is loaded");
                 case "/data":
                     return DataExport.Set(req.Query("name"));
                 default:

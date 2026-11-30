@@ -201,6 +201,12 @@ namespace SdvBotBridge
                 ["eating"] = p.isEating,
                 ["using_tool"] = p.UsingTool,
                 ["walking"] = p.controller != null,
+                ["running"] = p.running,
+                // what makes the farmer faster: the buffs' speed, a horse under them, and which buffs are on (food, drink)
+                ["buff_speed"] = p.buffs.Speed,
+                ["riding"] = p.isRidingHorse(),
+                ["horse"] = Livestock.HorseInfo(),
+                ["buffs"] = new JArray(p.buffs.AppliedBuffs.Keys),
                 ["skills"] = new JObject
                 {
                     ["farming"] = p.FarmingLevel,

@@ -21,6 +21,10 @@ pub const BUS_FROM: i64 = 1000;
 pub const BUS_UNTIL: i64 = 1700;
 /// The desert bus's door (asked from the tile below it), and looks at the game while the bus drives.
 pub const DESERT_BUS_DOOR: crate::world::Pos = (18, 26);
+/// A dive in the Skull Cavern turns back by then (hhmm): the bus home and the walk to bed come after.
+pub const DIVE_UNTIL: i64 = 2200;
+/// A day in the desert is not set out on after this (hhmm).
+pub const TRIP_LATEST_START: i64 = 1300;
 const RIDE_LOOKS: i64 = 40;
 /// A day in the desert starts by this (hhmm): it is the day's main errand.
 pub const TRIP_START_BY: i64 = 1200;
@@ -150,6 +154,13 @@ impl Task for TakeBus {
         if self.asked > TRIES {
             return Step::Fail("no ticket (is Pam at the bus?)".to_string());
         }
+        // the desert's bus asks its question when the farmer steps onto its door, not when the door is clicked: onto it
+        // (off it and back on, when the farmer stands there already)
+        if from == "Desert" {
+            let off = (bus.0, bus.1 + 1);
+            let path = if w.player.pos() == bus { vec![[off.0, off.1], [bus.0, bus.1]] } else { vec![[bus.0, bus.1]] };
+            return Step::act("walk", json!({ "path": path }));
+        }
         // (a tool in hand: an object held would be offered to the machine)
         let tool = w.items().find(|i| i.tool.is_some()).map(|i| i.slot);
         interact(bus, tool)
@@ -180,7 +191,7 @@ impl DesertTrip {
             steps.push((Box::new(Fetch::optional(vec![(g, 1)])), None));
         }
         steps.push((Box::new(TakeBus::new(true)), Some(BUS_UNTIL)));
-        steps.push((Box::new(Social::new(vec![Visit { npc: "Sandy".to_string(), gift }], until)), Some(until)));
+        steps.push((Box::new(Social::new(vec![Visit::new("Sandy", gift)], until)), Some(until)));
         if let Some(shop) = Shopping::new("Sandy", seeds).filter(|s| !s.wants.is_empty()) {
             steps.push((Box::new(shop), Some(until)));
         }
@@ -191,6 +202,32 @@ impl DesertTrip {
         }
         steps.push((Box::new(TakeBus::new(false)), None));
         DesertTrip { steps, gave_up: false }
+    }
+
+    /// And a dive in the Skull Cavern down to `target` (a mine floor: 145 is its 25th) before the bus home, with
+    /// `staircases` crafted first from the chest's stone.
+    pub fn dive(mut self, target: Option<i64>, staircases: i64) -> DesertTrip {
+        let Some(target) = target else { return self };
+        if staircases > 0 {
+            let craft = crate::plan::milestones::fetching(vec![("390".to_string(), staircases * 99)], Box::new(crate::tasks::craft::Craft::new("Staircase", false, staircases)));
+            self.steps.insert(0, (craft, None));
+        }
+        let mut mining = crate::tasks::mine::Mining::new(DIVE_UNTIL, target, true);
+        mining.skull = true;
+        // (right after Sandy: the dive is the day, the shopping and foraging fit round it or not at all)
+        let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).map_or(self.steps.len() - 1, |i| i + 1);
+        self.steps.insert(at, (Box::new(mining), Some(DIVE_UNTIL + 100)));
+        self
+    }
+
+    /// And the Skull Cavern's door opened before the bus home (the Skull Key's quest is done by unlocking it).
+    pub fn skull(mut self, go: bool) -> DesertTrip {
+        if go {
+            let at = self.steps.len() - 1;
+            let (cave, door) = crate::tasks::quest::SKULL_DOOR;
+            self.steps.insert(at, (Box::new(crate::tasks::quest::Touch::new("open the Skull Cavern's door", cave, door)), Some(TRIP_UNTIL)));
+        }
+        self
     }
 }
 
@@ -222,6 +259,11 @@ impl Task for DesertTrip {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         let now = ctx.world.clock.time;
         let in_desert = matches!(ctx.world.player.location.as_str(), "Desert" | "SandyHouse" | "SkullCave");
+        // not left yet and the afternoon come (a restart replanned the day, an errand ran long): too late to be worth it
+        if !in_desert && now >= TRIP_LATEST_START && self.steps.iter().any(|(t, _)| t.name().contains("to the desert")) {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "too late in the day for the desert");
+            return Step::Done;
+        }
         loop {
             let left = self.steps.len();
             let Some((task, until)) = self.steps.first_mut() else { break };

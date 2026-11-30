@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.Xna.Framework;
 using Newtonsoft.Json.Linq;
 using StardewValley;
+using StardewValley.Characters;
 using StardewValley.Buildings;
 
 namespace SdvBotBridge
@@ -43,7 +44,9 @@ namespace SdvBotBridge
                 ["adult"] = a.isAdult(),
                 ["produce"] = !string.IsNullOrEmpty(a.currentProduce.Value),
             }));
-            return new JObject { ["buildings"] = buildings, ["animals"] = animals };
+            // the stable: days of building left (0: standing), or none
+            var stable = farm.buildings.FirstOrDefault(b => b.buildingType.Value == "Stable");
+            return new JObject { ["buildings"] = buildings, ["animals"] = animals, ["stable"] = stable == null ? null : System.Math.Max(stable.daysOfConstructionLeft.Value, 0) };
         }
 
         /// <summary>The building standing on another's doorstep, if one does.</summary>
@@ -52,6 +55,104 @@ namespace SdvBotBridge
             var at = new Vector2(b.tileX.Value + b.humanDoor.X, b.tileY.Value + b.humanDoor.Y + 1);
             var other = farm.getBuildingAt(at);
             return other == b ? null : other;
+        }
+
+        /// <summary>Pet the animal at (or next to) a tile within the farmer's reach, as a click on it does. A click's
+        /// tile misses the small coop animals whenever they stand between tiles; the animal itself does not.</summary>
+        public static JObject Pet(JObject body)
+        {
+            var p = Game1.player;
+            var loc = Game1.currentLocation;
+            var at = new Point(Util.Int(body, "x"), Util.Int(body, "y"));
+            var animal = loc?.animals.Values
+                .Where(a => !a.wasPet.Value && Util.Distance(a.TilePoint, at) <= 1 && Util.Distance(a.TilePoint, p.TilePoint) <= 2)
+                .OrderBy(a => Util.Distance(a.TilePoint, at))
+                .FirstOrDefault();
+            if (animal == null)
+                return Util.Error($"no animal to pet at ({at.X}, {at.Y})");
+            p.faceDirection(Util.Facing(p.TilePoint, animal.TilePoint));
+            animal.pet(p);
+            return new JObject { ["status"] = "ok", ["petted"] = animal.wasPet.Value, ["name"] = animal.displayName };
+        }
+
+        /// <summary>The farmer's horse wherever it is (one from a stable, not yet named, counts too).</summary>
+        public static Horse FindHorse()
+        {
+            var p = Game1.player;
+            if (p.mount != null)
+                return p.mount;
+            bool mine(Character c) => c is Horse h && (h.ownerId.Value == p.UniqueMultiplayerID || h.ownerId.Value == 0) && h.rider == null;
+            // where it usually is: by the farmer, or at its stable; anywhere else is looked for once in a while
+            foreach (var loc in new[] { Game1.currentLocation, Game1.getFarm() })
+            {
+                var here = loc?.characters.FirstOrDefault(mine);
+                if (here != null)
+                    return (Horse)here;
+            }
+            if (Game1.ticks - searchedAt < 120)
+                return lastFound?.currentLocation != null ? lastFound : null;
+            searchedAt = Game1.ticks;
+            Horse found = null;
+            Utility.ForEachLocation(loc =>
+            {
+                foreach (var c in loc.characters)
+                {
+                    if (c is Horse h && (h.ownerId.Value == p.UniqueMultiplayerID || h.ownerId.Value == 0) && h.rider == null)
+                    {
+                        found = h;
+                        return false;
+                    }
+                }
+                return true;
+            }, true, false);
+            lastFound = found;
+            return found;
+        }
+
+        private static int searchedAt = -1000;
+        private static Horse lastFound;
+
+        public static JObject HorseInfo()
+        {
+            var h = FindHorse();
+            if (h == null)
+                return null;
+            return new JObject
+            {
+                ["location"] = h.currentLocation?.NameOrUniqueName ?? "",
+                ["x"] = h.TilePoint.X,
+                ["y"] = h.TilePoint.Y,
+                ["named"] = !string.IsNullOrEmpty(h.Name),
+            };
+        }
+
+        /// <summary>Get on the horse standing next to the farmer, as a click on it does (an unnamed one asks for a
+        /// name first).</summary>
+        public static JObject Mount()
+        {
+            var p = Game1.player;
+            if (p.mount != null)
+                return Util.Error("already riding");
+            var h = FindHorse();
+            if (h == null || h.currentLocation != Game1.currentLocation)
+                return Util.Error("no horse here");
+            if (Util.Distance(h.TilePoint, p.TilePoint) > 2)
+                return Util.Error($"the horse is at ({h.TilePoint.X}, {h.TilePoint.Y}), out of reach");
+            p.controller = null;
+            p.Halt();
+            bool did = h.checkAction(p, Game1.currentLocation);
+            return new JObject { ["status"] = "ok", ["did"] = did, ["riding"] = p.mount != null };
+        }
+
+        public static JObject Dismount()
+        {
+            var p = Game1.player;
+            if (p.mount == null)
+                return Util.Error("not riding");
+            p.controller = null;
+            p.Halt();
+            p.mount.dismount();
+            return Util.Ok();
         }
 
         /// <summary>Have Robin move the building that stands on another's doorstep (moving costs nothing).</summary>

@@ -58,7 +58,9 @@ pub enum Kind {
     Forage(Vec<String>),
     Lumber,
     /// a day in the desert: Sandy's gift, her seeds, the pond's fish wanted
-    Desert { gift: Option<String>, seeds: Vec<String>, fish: bool },
+    /// `skull`: a look into the Skull Cavern (the Skull Key's quest is done by walking in)
+    /// `dive`: a mine floor to dive to in the Skull Cavern (Qi's challenge asks for its 25th, floor 145)
+    Desert { gift: Option<String>, seeds: Vec<String>, fish: bool, skull: bool, dive: Option<i64> },
 }
 
 impl Kind {
@@ -145,7 +147,10 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     if world.tool(Tool::FishingRod).is_some() {
         // fish that can bite while a block from now lasts (a night fish is no reason to go in the morning)
         let until = time_of((minutes_of(world.clock.time) + FISHING_MINUTES).min(minutes_of(2600)));
-        let wanted = data.fish.today_by_location(&progress.fish.missing, &world.clock, level.fishing, until);
+        // (and the fish a quest asks for, until one is at hand)
+        let mut targets = progress.fish.missing.clone();
+        targets.extend(progress.quests.kept().into_iter().filter(|(id, n)| data.fish.get(id).is_some() && world.count(id) < *n).map(|(id, _)| id));
+        let wanted = data.fish.today_by_location(&targets, &world.clock, level.fishing, until);
         for place in FISHING_PLACES {
             if place == "Woods" && !progress.has("beenToWoods") || calendar::festival_at(&world.clock, place) {
                 continue;
@@ -243,13 +248,14 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         0.0
     };
     // a coop opens the eggs: a shipped egg, and the many dishes made with them
-    let wants_coop = crate::plan::milestones::next_housing(progress).is_some_and(|(_, gold, needed, _)| world.player.money >= gold && wood < needed);
+    let wants_coop = crate::plan::herd::next_housing(progress).is_some_and(|(_, gold, needed, _)| world.player.money >= gold && wood < needed);
     let coop = if wants_coop { per("cooking") * 8.0 } else { 0.0 };
     // a copper axe and little hardwood: the farm's stumps are worth going for
     let hardwood = if world.tool(Tool::Axe).is_some_and(|a| a.level >= 1) && world.count("709") < 20 { per("crafting") * 3.0 } else { 0.0 };
     let need = house + coop + hardwood + if wood < HOUSE_WOOD || stone < 200 { 0.06 } else { 0.01 };
     // (the coop's hundreds of wood want long blocks: the walk to the trees takes a good part of a short one)
-    let (hours, to) = if wants_coop { (4.0, 2200) } else { (1.5, 1900) };
+    // (a block on the farm's debris may run into the evening: the farmer is home by then)
+    let (hours, to) = if wants_coop { (4.0, 2200) } else { (1.5, 2100) };
     out.push(Activity { kind: Kind::Lumber, value: need + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 }, hours, from: 600, to });
     out.sort_by(|a, b| b.value.total_cmp(&a.value));
     out
@@ -260,31 +266,42 @@ pub const DESERT_VALUE: f64 = 3.0;
 
 /// A day in the desert (the bus runs once the Vault is done): Sandy, the Oasis seeds, coconuts and cactus fruit,
 /// sandfish and scorpion carp. Every third day while any of it is still wanted; planned as the morning's main errand.
+/// Qi's challenge floor (the Skull Cavern's 25th), and the least weapon damage a dive goes with.
+pub const QI_FLOOR: i64 = 145;
+pub const DIVE_DAMAGE: i64 = 30;
+/// Staircases taken on a dive at most.
+pub const DIVE_STAIRCASES: i64 = 8;
+
 pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &Keep) -> Option<Activity> {
     use crate::tasks::bus::{BUS_FROM, OASIS_SEEDS, TICKET};
     if !progress.has("ccVault") || world.clock.day % 3 != 0 || world.player.money < TICKET + 2000 || calendar::festival_at(&world.clock, "BusStop") {
         return None;
     }
     let sandy = progress.friend("Sandy").is_some_and(|f| !f.maxed());
+    // (a quest's crop: Kent's starfruit)
+    let quest_wants = |crop: &str| progress.quests.kept().iter().any(|(id, _)| id == crop);
+    let skull = progress.quests.has(crate::data::quests::SKULL_KEY) && world.player.has("skull_key");
+    // Qi's challenge: the Skull Cavern's 25th floor (healthy and with a weapon that bites)
+    let dive = (progress.quests.has(crate::data::quests::QI_CHALLENGE) && world.player.has("skull_key") && world.weapon().is_some_and(|w| w.damage >= crate::plan::activities::DIVE_DAMAGE)).then_some(QI_FLOOR);
     // (only a crop that can still ripen this season: planted tomorrow at the earliest)
     let ripens = |crop: &str| data.crops.by_harvest(crop).is_some_and(|c| c.days_available(world.clock.season, world.clock.day + 1) > c.grow_days_with(0.0));
     let seeds: Vec<String> = OASIS_SEEDS
         .iter()
-        .filter(|(_, crop, season)| *season == world.clock.season && progress.shipped.is_missing(crop) && world.count(crop) == 0 && ripens(crop))
+        .filter(|(_, crop, season)| *season == world.clock.season && (progress.shipped.is_missing(crop) || quest_wants(crop)) && world.count(crop) == 0 && ripens(crop))
         .map(|(seed, _, _)| seed.to_string())
         .collect();
     let forage = ["88", "90"].iter().any(|id| progress.shipped.is_missing(id));
     let fish = ["164", "165"].iter().any(|id| progress.fish.is_missing(id)) && world.tool(Tool::FishingRod).is_some();
-    if !sandy && seeds.is_empty() && !forage && !fish {
+    if !sandy && seeds.is_empty() && !forage && !fish && !skull && dive.is_none() {
         return None;
     }
     let gift = if sandy {
-        best_gift(world, data, "Sandy", &|i| keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste("Sandy", &i.id, &data.objects) != Taste::Love || progress.museum.is_missing(&i.id))
+        best_gift(world, data, "Sandy", &|i| keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste("Sandy", &i.id, &data.objects) != Taste::Love || progress.museum.is_missing(&i.id) || keep.for_quest(i))
             .map(|(i, _)| i.bare_id().to_string())
     } else {
         None
     };
-    Some(Activity { kind: Kind::Desert { gift, seeds, fish }, value: DESERT_VALUE, hours: 8.0, from: BUS_FROM, to: 2000 })
+    Some(Activity { kind: Kind::Desert { gift, seeds, fish, skull, dive }, value: DESERT_VALUE, hours: 8.0, from: BUS_FROM, to: 2000 })
 }
 
 /// Can the player walk up to this villager at all yet?
@@ -334,7 +351,9 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
             break;
         }
         let bday = birthday(&f.name);
-        let talk = if f.talked_today || (f.name == "Dwarf" && !world.player.has("dwarvish")) { 0.0 } else { 20.0 };
+        // (the Dwarf's talk is gibberish without the translation guide, but a first one is what meets him: no gift counts
+        // before that)
+        let talk = if f.talked_today || (f.name == "Dwarf" && f.met && !world.player.has("dwarvish")) { 0.0 } else { 20.0 };
         let gift = if f.giftable(bday) {
             best_gift(world, data, &f.name, &|i| {
                 // keep what is kept, and what was already promised to someone else today
@@ -345,6 +364,7 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
                     || !bday && crate::tasks::social::BIRTHDAY_GIFTS.contains(&i.bare_id())
                     // (nor the bars, ores and building materials the recipes are made of, loved or not)
                     || crate::plan::keep::KEEP_IDS.contains(&i.bare_id())
+                    || keep.for_quest(i)
                     || promised.get(i.bare_id()).copied().unwrap_or(0) >= i.stack
             })
         } else {
@@ -357,7 +377,7 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
         if let Some((item, _)) = gift {
             *promised.entry(item.bare_id().to_string()).or_insert(0) += 1;
         }
-        out.push((Visit { npc: f.name.clone(), gift: gift.map(|(i, _)| i.bare_id().to_string()) }, talk + gift_points));
+        out.push((Visit::new(&f.name, gift.map(|(i, _)| i.bare_id().to_string())), talk + gift_points));
     }
     out.sort_by(|a, b| b.1.total_cmp(&a.1));
     out
@@ -398,7 +418,7 @@ mod tests {
         assert!(acts.windows(2).all(|w| w[0].value >= w[1].value));
         // her birthday and a loved gift: the visit gives 20 + 80 x 8
         let visits = plan_visits(&world(), &data, &progress, &keep, 5);
-        assert_eq!(visits[0].0, Visit { npc: "Abigail".to_string(), gift: Some("66".to_string()) });
+        assert_eq!(visits[0].0, Visit::new("Abigail", Some("66".to_string())));
         assert_eq!(visits[0].1, 660.0);
     }
 

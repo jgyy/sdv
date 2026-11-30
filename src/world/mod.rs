@@ -209,6 +209,14 @@ pub struct Player {
     pub eating: bool,
     /// walking a path the bridge was given
     pub walking: bool,
+    /// on a horse
+    pub riding: bool,
+    /// where the horse is: (location, tile, named)
+    pub horse: Option<(String, Pos, bool)>,
+    /// the buffs on: "food", "drink" ...
+    pub buffs: Vec<String>,
+    /// the speed the buffs add
+    pub buff_speed: f64,
     pub skills: Skills,
     /// 0 the cabin, 1 kitchen, 2 nursery, 3 cellar
     pub house: i64,
@@ -568,6 +576,10 @@ impl World {
                 using_tool: p["using_tool"].flag(),
                 eating: p["eating"].flag(),
                 walking: p["walking"].flag(),
+                riding: p["riding"].flag(),
+                horse: p["horse"].is_object().then(|| (p["horse"]["location"].text(), (p["horse"]["x"].int(), p["horse"]["y"].int()), p["horse"]["named"].flag())),
+                buffs: p["buffs"].strings(),
+                buff_speed: p["buff_speed"].float(),
                 skills: Skills {
                     farming: s["farming"].int(),
                     fishing: s["fishing"].int(),

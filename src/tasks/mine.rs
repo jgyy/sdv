@@ -40,6 +40,10 @@ const FLOOR_WAITS: i64 = 30;
 /// A trip given back its walk ends by this (hhmm) at the latest.
 const TRIP_LATEST: i64 = 2200;
 
+/// A staircase, and the game minutes on a Skull Cavern floor before one is used.
+pub const STAIRCASE: &str = "(BC)71";
+pub const STAIRCASE_AFTER: i64 = 20;
+
 pub struct Mining {
     pub until: i64,
     /// the floor to reach (the bot goes no deeper today)
@@ -48,6 +52,8 @@ pub struct Mining {
     pub want_ore: bool,
     /// the lift is ridden no deeper than this (what lies on the floors above the target is wanted too)
     pub lift_to: Option<i64>,
+    /// the Skull Cavern: in by the door in the cave behind the desert's skull (floor 121 on), staircases when no ladder
+    pub skull: bool,
     phase: Phase,
     goto: Option<GoTo>,
     skip: HashSet<Pos>,
@@ -72,7 +78,24 @@ pub struct Mining {
 
 impl Mining {
     pub fn new(until: i64, target: i64, want_ore: bool) -> Mining {
-        Mining { until, target, want_ore, lift_to: None, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0 }
+        Mining { until, target, want_ore, lift_to: None, skull: false, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0 }
+    }
+
+    /// A staircase set down beside the farmer (it is a ladder down the moment it lands), if one is carried.
+    fn staircase(&mut self, w: &World) -> Option<Step> {
+        let item = w.items().find(|i| i.id == STAIRCASE)?;
+        let pos = w.player.pos();
+        let open: Vec<Pos> = [(0, 1), (1, 0), (0, -1), (-1, 0)].iter().map(|(dx, dy)| (pos.0 + dx, pos.1 + dy)).filter(|p| !self.skip.contains(p)).collect();
+        let at = *open.first()?;
+        // (a tile that will not take it is not tried again on this floor)
+        self.skip.insert(at);
+        crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a staircase down from floor {} at {at:?}", w.here.mine_level);
+        Some(crate::tasks::place(item.slot, at))
+    }
+
+    /// Game minutes spent on this floor so far.
+    fn floor_minutes(&self, w: &World) -> i64 {
+        crate::world::minutes_of(w.clock.time) - self.since
     }
 
     /// Turn back, saying why (once).
@@ -175,6 +198,9 @@ fn next_stone<'a>(w: &'a World, dist: &Distances, want_ore: bool, skip: &HashSet
 
 impl Task for Mining {
     fn name(&self) -> String {
+        if self.skull {
+            return format!("dive in the Skull Cavern to floor {}", self.target - 120);
+        }
         format!("mine down to floor {}", self.target)
     }
 
@@ -238,6 +264,17 @@ impl Task for Mining {
         if level == 0 {
             if self.phase == Phase::Leave {
                 return Step::Done;
+            }
+            // the Skull Cavern: its door (the key unlocked it) leads to its first floor
+            if self.skull {
+                let (cave, door) = crate::tasks::quest::SKULL_DOOR;
+                if w.player.location != cave {
+                    return self.walk(ctx, GoTo::location(cave));
+                }
+                if distance(w.player.pos(), door) <= 1 {
+                    return interact(door, w.items().find(|i| i.tool.is_some()).map(|i| i.slot));
+                }
+                return self.walk(ctx, GoTo::next_to(cave, door));
             }
             if w.player.location != "Mine" {
                 return self.walk(ctx, GoTo::location("Mine"));
@@ -325,6 +362,12 @@ impl Task for Mining {
         };
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         let Some(pick) = w.tool(Tool::Pickaxe) else { return Step::Fail("no pickaxe".to_string()) };
+        // the Skull Cavern's floors are wide and its ladders scarce: a staircase carried goes down at once
+        if self.skull && self.floor_minutes(w) >= STAIRCASE_AFTER {
+            if let Some(step) = self.staircase(w) {
+                return step;
+            }
+        }
         if let Some(stone) = next_stone(w, &dist, self.want_ore, &self.skip) {
             let at = (stone.x, stone.y);
             if distance(w.player.pos(), at) == 1 {
@@ -334,7 +377,10 @@ impl Task for Mining {
             }
             return self.walk(ctx, GoTo::next_to(&here, at));
         }
-        // nothing left to break and no ladder: a shaft if there is one, else leave
+        // nothing left to break and no ladder: a staircase in the Skull Cavern, a shaft if there is one, else leave
+        if let Some(step) = self.staircase(w) {
+            return step;
+        }
         if let Some(shaft) = w.here.shafts.first().copied().filter(|_| health > 0.6) {
             if distance(w.player.pos(), shaft) <= 1 {
                 return interact(shaft, None);

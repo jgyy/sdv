@@ -24,6 +24,7 @@ pub mod host;
 pub mod learn;
 pub mod nav;
 pub mod plan;
+pub mod stalls;
 pub mod tasks;
 pub mod world;
 

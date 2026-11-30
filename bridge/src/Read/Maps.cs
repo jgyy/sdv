@@ -36,6 +36,9 @@ namespace SdvBotBridge
                 return 'W';
             if (obj.IsBreakableStone())
                 return 'S';
+            // the boulder that walls off the Dwarf at the Mines' entrance breaks to a steel pickaxe: a stone to the walks
+            if (obj.Name == "Boulder" && (Game1.player.getToolFromName("Pickaxe")?.UpgradeLevel ?? 0) >= 2)
+                return 'S';
             if (obj.IsTwig())
                 return 't';
             return 'O';
@@ -180,6 +183,11 @@ namespace SdvBotBridge
                         door["close"] = close;
                     }
                     exits.Add(door);
+                }
+                // Caroline's sunroom, behind Pierre's shop: its door lets a friend of hers through (two hearts)
+                else if (w.Length >= 1 && w[0] == "Warp_Sunroom_Door" && Game1.player.getFriendshipHeartLevelForNPC("Caroline") >= 2)
+                {
+                    exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = "Sunroom", ["tx"] = 5, ["ty"] = 13, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
                 }
                 else if (w.Length >= 1 && w[0] == "WarpCommunityCenter")
                 {

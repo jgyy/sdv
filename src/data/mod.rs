@@ -17,6 +17,7 @@ pub mod calendar;
 pub mod crops;
 pub mod fish;
 pub mod perfection;
+pub mod quests;
 pub mod recipes;
 pub mod social;
 

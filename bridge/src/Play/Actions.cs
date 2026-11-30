@@ -55,10 +55,13 @@ namespace SdvBotBridge
                 case "buy_animal": return Livestock.Buy(body);
                 case "animal_doors": return Livestock.OpenDoors();
                 case "feed": return Livestock.Feed();
+                case "pet": return Livestock.Pet(body);
+                case "mount": return Livestock.Mount();
+                case "dismount": return Livestock.Dismount();
                 case "tv": return WatchTv();
                 case "attach": return Attach(Util.Int(body, "rod", -1), Util.Int(body, "slot", -1));
                 case "eat": return Eat(Util.Int(body, "slot", -1));
-                case "craft": return Craft(Util.Str(body, "name"), Util.Bool(body, "cooking"), Math.Max(1, Util.Int(body, "count", 1)));
+                case "craft": return CraftProtected(body);
                 case "cast": return Fishing.Cast(Util.Int(body, "slot", -1), Util.Int(body, "dir", -1), (float)(body["power"]?.ToObject<double>() ?? 1.0));
                 case "hook": return Fishing.Hook();
                 case "fish_hold": return Fishing.SetHold(Util.Bool(body, "hold"));
@@ -80,6 +83,10 @@ namespace SdvBotBridge
                 case "museum_rewards": return MuseumRewards();
                 case "crack_geode": return Menus.CrackGeode(Util.Int(body, "slot", -1));
                 case "bundle_deposit": return BundleDeposit();
+                case "quest_rewards": return Quests.ClaimRewards();
+                case "accept_daily": return Quests.AcceptDaily();
+                case "accept_order": return Quests.AcceptOrder(Util.Str(body, "key"));
+                case "cc_restore": return Quests.RestoreAreas();
                 default: return Util.Error($"unknown action {action}");
             }
         }
@@ -128,6 +135,7 @@ namespace SdvBotBridge
             var stack = new Stack<Point>();
             for (int i = points.Count - 1; i >= 0; i--)
                 stack.Push(points[i]);
+            Run();
             P.controller = new PathFindController(stack, Game1.currentLocation, P, points[points.Count - 1]);
             return Util.Ok($"walking {points.Count} tiles");
         }
@@ -139,8 +147,15 @@ namespace SdvBotBridge
             var ctrl = new PathFindController(P, Game1.currentLocation, new Point(x, y), -1);
             if (ctrl.pathToEndPoint == null || ctrl.pathToEndPoint.Count == 0)
                 return Util.Error("the game finds no path there");
+            Run();
             P.controller = ctrl;
             return Util.Ok();
+        }
+
+        /// <summary>Every walk at a run: the walk controller keeps whatever pace the player last had.</summary>
+        private static void Run()
+        {
+            P.setRunning(true, true);
         }
 
         private static JObject StepTo(int dir)
@@ -150,6 +165,7 @@ namespace SdvBotBridge
             var target = Util.Step(P.TilePoint, dir);
             var stack = new Stack<Point>();
             stack.Push(target);
+            Run();
             P.controller = new PathFindController(stack, Game1.currentLocation, P, target);
             return Util.Ok();
         }
@@ -494,6 +510,37 @@ namespace SdvBotBridge
             return Util.Ok();
         }
 
+        /// <summary>Craft, with the items named in "protect" (bare or qualified ids) held aside meanwhile: a recipe that
+        /// takes "any fish" would otherwise eat the fish a quest waits for.</summary>
+        private static JObject CraftProtected(JObject body)
+        {
+            var protect = new HashSet<string>((body["protect"] as JArray ?? new JArray()).Select(t => (string)t));
+            var aside = new List<(int slot, Item item)>();
+            var items = P.Items;
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i] != null && (protect.Contains(items[i].QualifiedItemId) || protect.Contains(items[i].ItemId)))
+                {
+                    aside.Add((i, items[i]));
+                    items[i] = null;
+                }
+            }
+            try
+            {
+                return Craft(Util.Str(body, "name"), Util.Bool(body, "cooking"), Math.Max(1, Util.Int(body, "count", 1)));
+            }
+            finally
+            {
+                foreach (var (slot, item) in aside)
+                {
+                    if (items[slot] == null)
+                        items[slot] = item;
+                    else if (!P.addItemToInventoryBool(item))
+                        Game1.createItemDebris(item, P.getStandingPosition(), P.FacingDirection);
+                }
+            }
+        }
+
         private static JObject Craft(string name, bool cooking, int count)
         {
             var p = P;
@@ -533,6 +580,8 @@ namespace SdvBotBridge
                     p.craftingRecipes[name] += recipe.numberProducedPerCraft;
                     Game1.stats.checkForCraftingAchievements();
                 }
+                // (as the crafting page does: a quest to make this one is done)
+                p.NotifyQuests(q => q.OnRecipeCrafted(recipe, item));
                 made++;
             }
             return made > 0 ? new JObject { ["status"] = "ok", ["made"] = made } : Util.Error($"not enough ingredients for {name}");
@@ -622,6 +671,9 @@ namespace SdvBotBridge
             if (donated == 0)
                 return Util.Error("nothing the museum wants");
             Game1.stats.checkForArchaeologyAchievements();
+            // (Gunther's quest to donate something, as the donation menu completes it)
+            if (P.hasQuest("24"))
+                P.completeQuest("24");
             Game1.playSound("newArtifact");
             return new JObject { ["status"] = "ok", ["donated"] = donated };
         }
@@ -677,6 +729,18 @@ namespace SdvBotBridge
                 }
                 if (jm.specificBundlePage)
                     jm.takeDownBundleSpecificPage();
+            }
+            // two bundles finished in one visit: the note checks the other's completion before it lands, and the area
+            // is never restored; the area's restoration runs as the note closes
+            if (deposited > 0 && Game1.getLocationFromName("CommunityCenter") is CommunityCenter cc)
+            {
+                foreach (int area in Quests.FinishedAreas(cc).Where(a => !cc.areasComplete[a]))
+                {
+                    cc.markAreaAsComplete(area);
+                    cc.areaCompleteReward(area);
+                    int restore = area;
+                    jm.exitFunction = () => cc.restoreAreaCutscene(restore);
+                }
             }
             return deposited > 0 ? new JObject { ["status"] = "ok", ["deposited"] = deposited } : Util.Error("nothing to put in these bundles");
         }

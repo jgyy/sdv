@@ -134,6 +134,7 @@ namespace SdvBotBridge
                 ["money"] = p.Money,
                 ["earned"] = (long)p.totalMoneyEarned,
                 ["flags"] = flags,
+                ["quests"] = Quests.Report(),
             };
         }
 

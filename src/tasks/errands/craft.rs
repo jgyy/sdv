@@ -94,7 +94,9 @@ impl Task for Craft {
         }
         self.sent = true;
         self.before = ctx.data.recipes.get(&self.recipe, self.cooking).map(|r| (r.product(), ctx.world.count(&r.product())));
-        Step::act("craft", json!({"name": self.recipe, "cooking": self.cooking, "count": self.count}))
+        // (what the journal's quests wait for is held aside: a recipe for "any fish" would take the quest's fish)
+        let protect: Vec<String> = ctx.progress.quests.kept().into_iter().map(|(id, _)| id).filter(|id| !ctx.data.recipes.get(&self.recipe, self.cooking).is_some_and(|r| r.ingredients.iter().any(|(i, _)| crate::world::item::bare(i) == id))).collect();
+        Step::act("craft", json!({"name": self.recipe, "cooking": self.cooking, "count": self.count, "protect": protect}))
     }
 }
 

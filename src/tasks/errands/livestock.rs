@@ -24,6 +24,8 @@ pub const COW_PRICE: i64 = 1500;
 pub const PAIL: &str = "(T)MilkPail";
 pub const PAIL_PRICE: i64 = 1000;
 pub const SHEARS: &str = "(T)Shears";
+/// What a pig digs up out on the farm.
+pub const TRUFFLE: &str = "(O)430";
 pub const SHEARS_PRICE: i64 = 1000;
 
 /// The tool that takes this animal's produce, for the ones that do not leave it lying.
@@ -150,7 +152,9 @@ impl TendAnimals {
     fn jobs(&self, w: &World) -> Vec<(Pos, String)> {
         let ready = |kind: &str| harvest_tool(kind).is_some_and(|t| w.slot_of(t).is_some());
         let animals = w.here.animals.iter().filter(|a| !a.petted || a.produce && ready(&a.kind)).map(|a| ((a.x, a.y), format!("animal {}", a.name)));
-        let eggs = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| ((o.x, o.y), format!("lying {} {}", o.x, o.y)));
+        // (out on the farm only the truffles the pigs dig up: the farm's wild forage is not this round's)
+        let outside = w.player.location == "Farm";
+        let eggs = w.here.objects.iter().filter(|o| o.kind == "forage" && (!outside || o.id == TRUFFLE)).map(|o| ((o.x, o.y), format!("lying {} {}", o.x, o.y)));
         animals.chain(eggs).filter(|(_, k)| self.tries.get(k).copied().unwrap_or(0) < ANIMAL_TRIES).collect()
     }
 
@@ -204,7 +208,7 @@ impl Task for TendAnimals {
             self.next_building();
             return Step::Wait(0.0);
         }
-        if !self.fed && w.count(HAY) > 0 {
+        if !self.fed && w.count(HAY) > 0 && building != "Farm" {
             self.fed = true;
             return Step::act("feed", json!({}));
         }
@@ -226,6 +230,11 @@ impl Task for TendAnimals {
             if let Some(tool) = ripe.and_then(|a| harvest_tool(&a.kind)).and_then(|t| w.slot_of(t)) {
                 ctx.maps.touch(&building);
                 return crate::tasks::use_tool(tool, at);
+            }
+            // an animal not yet petted: petted (a click on its tile misses a chicken standing between tiles)
+            if w.here.animals.iter().any(|a| (a.x, a.y) == at && !a.petted) {
+                ctx.maps.touch(&building);
+                return Step::act("pet", json!({"x": at.0, "y": at.1}));
             }
             // empty-handed or with a tool: an object held would be offered instead
             let tool = w.items().find(|i| i.tool.is_some()).map(|i| i.slot);

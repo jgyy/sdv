@@ -68,8 +68,8 @@ const STOCK: i64 = 60;
 const STOCK_KIND: i64 = 15;
 const STOCK_PRICE: i64 = 250;
 const STOCK_LIKERS: usize = 6;
-/// Backpack slots a day of gathering wants free.
-pub const ROOM: i64 = 4;
+/// Backpack slots a day of gathering wants free (the morning's harvest alone takes four or five).
+pub const ROOM: i64 = 6;
 /// Below this priority an item is shipped rather than carried when there is no chest to put it in.
 const SPARE: i64 = 40;
 
@@ -85,6 +85,8 @@ pub struct Keep {
     pub stock: Vec<String>,
     /// bare ids of seeds that grow neither this season nor the next: the first to be put away or sold for room
     pub off_season: Vec<String>,
+    /// bare ids a quest asks for: never a present for anyone but the quest's own villager
+    pub quest: Vec<String>,
 }
 
 /// Thrown away: crafted junk and the trash fished up.
@@ -119,6 +121,17 @@ impl Keep {
         // the museum
         for id in &progress.museum.missing {
             want(id, 1);
+        }
+        // drinks and dishes that make the farmer faster
+        for id in crate::plan::speed::DRINKS {
+            want(id, crate::plan::speed::COFFEE_STOCK);
+        }
+        for id in crate::plan::speed::FOODS {
+            want(id, 5);
+        }
+        // what the journal's quests ask for
+        for (id, n) in progress.quests.kept() {
+            want(&id, n);
         }
         // recipes known but not yet made
         for name in progress.cooking.missing.iter().filter(|n| !tight && progress.known_cooking.contains(n)) {
@@ -214,7 +227,8 @@ impl Keep {
             .filter(|i| i.is_seed() && data.crops.by_seed(i.bare_id()).is_some_and(|c| !c.grows_in(season) && !c.grows_in(season.next())))
             .map(|i| i.bare_id().to_string())
             .collect();
-        Keep { counts, food, unshipped, stock, off_season }
+        let quest = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
+        Keep { counts, food, unshipped, stock, off_season, quest }
     }
 
     /// What the chest holds need not be carried as well.
@@ -318,6 +332,11 @@ impl Keep {
     }
 
     /// Is this item one to keep (as a whole stack)?
+    /// Asked for by a quest (not to be given away).
+    pub fn for_quest(&self, item: &Item) -> bool {
+        self.quest.iter().any(|q| q == item.bare_id())
+    }
+
     pub fn keeps(&self, item: &Item) -> bool {
         Keep::always(item) || self.counts.get(item.bare_id()).is_some_and(|n| *n > 0)
     }
@@ -352,13 +371,17 @@ impl Keep {
             category::BAIT => 85,
             category::TACKLE => 75,
             _ if item.kind != ItemKind::Object => 20,
-            _ if self.food.iter().any(|f| f == item.bare_id()) || PANTRY_IDS.contains(&item.bare_id()) => 80,
+            // (and what makes the farmer faster: it is taken on the way)
+            _ if self.food.iter().any(|f| f == item.bare_id()) || PANTRY_IDS.contains(&item.bare_id()) || crate::plan::speed::DRINKS.contains(&item.bare_id()) || crate::plan::speed::FOODS.contains(&item.bare_id()) => 80,
             category::METAL => 50,
             _ if matches!(item.bare_id(), "388" | "709" | "382") => 45,
             // stone is everywhere on the farm: the first material to go
             _ if item.bare_id() == "390" => 39,
             category::FERTILIZER => 42,
-            _ if wanted => 35,
+            // carried for a quest (today's deliveries fetched it): stays until it is handed over
+            _ if self.quest.iter().any(|q| q == item.bare_id()) => 70,
+            // (what a bundle or recipe waits for goes to the chest after the stone, not before it)
+            _ if wanted => 40,
             category::CRAFTING | category::BUILDING | category::MONSTER_LOOT => 30,
             _ => 10,
         })

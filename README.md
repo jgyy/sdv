@@ -38,7 +38,7 @@ Things that trip people up:
   folders, before every launch by renaming the folder to `.NAME.disabled` (SMAPI skips folders starting with a dot;
   rename it back to undo). A game found running with one is restarted without it. A player that still ends up frozen
   is freed after 10 seconds (the bridge's `unstick`).
-- **The game runs 10 times faster** than normal while the bot plays (`--speed 1` for normal speed). Fishing, and
+- **The game runs twice as fast** as normal while the bot plays (`--speed 1` for normal speed). Fishing, and
   fights with a monster near, always run at normal speed: the bot reacts to those frame by frame.
 - **The machine stays awake** while the bot runs, however it was started (`systemd-inhibit`, and on KDE also
   `kde-inhibit` so the screen stays on: on Wayland, a game on a dark screen stops drawing and freezes). Closing a
@@ -145,7 +145,7 @@ process is not enough to stop it: the unit restarts it.
 | `--game-dir DIR` | `$SDV_GAME_DIR`, else Steam's folder | where the game is |
 | `--no-tuning` | off | always play the planner's default settings |
 | `--stuck-timeout S` | `240` | seconds without any change before the bot counts as stuck (it drops the task, then goes to bed, then restarts the game) |
-| `--speed N` | `10` | how many times faster than normal the game runs (1 to 20; fishing and fights near monsters always at 1) |
+| `--speed N` | `2` | how many times faster than normal the game runs (1 to 20; fishing and fights near monsters always at 1) |
 | `--host`, `--port` | `127.0.0.1`, `15540` | where the bridge listens (also set in the mod's `config.json`) |
 | `--log-dir DIR` | `~/.local/state/sdvbot` | logs and what is learned |
 | `-v` | off | log every action |

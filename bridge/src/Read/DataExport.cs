@@ -31,6 +31,9 @@ namespace SdvBotBridge
                 "tastes" => new JObject { ["value"] = JObject.FromObject(DataLoader.NpcGiftTastes(Game1.content)) },
                 "monsters" => Monsters(),
                 "museum" => Museum(),
+                // (raw game data, for looking things up: what each shop sells, what each special order asks)
+                "shops" => Wrap(JObject.FromObject(DataLoader.Shops(Game1.content))),
+                "special_orders" => Wrap(JObject.FromObject(DataLoader.SpecialOrders(Game1.content))),
                 _ => Util.Error($"no data set called {name}"),
             };
         }

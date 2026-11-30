@@ -28,6 +28,7 @@ usage:
   sdvbot status             show Perfection, part by part, from the running game
   sdvbot install-mod        build the bridge mod and install it into the game's Mods folder
   sdvbot service ACTION     install | status | start | stop | enable | disable (systemd user service)
+  sdvbot keep               what the backpack rules make of the running game's pack (sell, store, trash)
   sdvbot route [A B | order A B C ...]
                             simulate walks on the running game's maps (old routes against true-cost ones)
 
@@ -42,7 +43,7 @@ options:
   --game-dir DIR            the game's folder (default: $SDV_GAME_DIR or Steam's)
   --no-tuning               always play the planner's default settings
   --stuck-timeout SECONDS   seconds without any change before the bot counts as stuck (default: 240)
-  --speed N                 run the game N times faster than normal (default: 10; 1 is normal speed; fishing and
+  --speed N                 run the game N times faster than normal (default: 2; 1 is normal speed; fishing and
                             fights near monsters always run at normal speed)
   --host HOST, --port PORT  where the bridge listens (default: 127.0.0.1:15540)
   --log-dir DIR             logs and what is learned (default: ~/.local/state/sdvbot)
@@ -86,7 +87,7 @@ impl Default for Args {
             game_dir: supervisor::default_game_dir(),
             tune: true,
             stuck_timeout: 240.0,
-            speed: 10.0,
+            speed: 2.0,
             host: "127.0.0.1".to_string(),
             port: DEFAULT_PORT,
             log_dir: base::default_state_dir(),
@@ -140,7 +141,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--log-dir" => a.log_dir = PathBuf::from(value("--log-dir")?),
             "-v" | "--verbose" => a.verbose = true,
             f if f.starts_with('-') && !command_seen => return Err(format!("unknown option {f}\n\n{HELP}")),
-            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route") => {
+            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep") => {
                 a.command = word.to_string();
                 command_seen = true;
                 if word == "service" || word == "route" {
@@ -184,6 +185,39 @@ fn status(a: &Args) -> i32 {
         }
         Err(e) => {
             eprintln!("the bridge is not answering on {}:{} ({e}); is the game running with SMAPI?", a.host, a.port);
+            1
+        }
+    }
+}
+
+/// What the backpack's rules make of the live game's pack: each item's priority, and what a tidy would sell, store
+/// and throw away.
+fn keep(a: &Args) -> i32 {
+    let mut game = Client::new(&a.host, a.port, 15.0);
+    let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
+        let world = crate::world::World::parse(&game.state()?);
+        let storage = crate::world::Storage::parse(&game.chests()?);
+        let progress = Progress::parse(&game.progress()?);
+        let data = crate::data::GameData::load(game, None)?;
+        let keep = crate::plan::keep::Keep::build(&world, &data, &progress, storage.is_some());
+        println!("{} of {} slots free", world.free_slots(), world.player.backpack);
+        for i in world.items() {
+            println!("  {:>2} {:28} x{:<4} priority {:?} keep {:?}", i.slot, i.name, i.stack, keep.priority(i), keep.counts.get(i.bare_id()));
+        }
+        println!("sell {:?}", keep.sell(&world));
+        println!("trash {:?}", keep.trash(&world));
+        println!("store {:?}", keep.store_slots(&world, crate::plan::keep::ROOM));
+        if let Some(s) = &storage {
+            for c in &s.chests {
+                println!("chest {c:?}: {} slots used", s.used(*c));
+            }
+        }
+        Ok(())
+    };
+    match run(&mut game) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("the bridge is not answering: {e}");
             1
         }
     }
@@ -251,6 +285,7 @@ pub fn main(argv: Vec<String>) -> i32 {
             let mut game = Client::new(&a.host, a.port, 15.0);
             crate::nav::sim::main(&mut game, &a.rest)
         }
+        "keep" => keep(&a),
         _ => play(&a),
     }
 }
@@ -267,7 +302,7 @@ mod tests {
     fn reads_options() {
         let a = parse(&words("--days 3 --no-launch --port=15999 -v --save Rusty_123 --stuck-timeout 60 --speed 4")).unwrap();
         assert_eq!(a.speed, 4.0);
-        assert_eq!(parse(&words("run")).unwrap().speed, 10.0, "ten times faster unless told otherwise");
+        assert_eq!(parse(&words("run")).unwrap().speed, 2.0, "twice as fast unless told otherwise");
         assert!(parse(&words("--speed 50")).unwrap_err().contains("between 1 and 20"));
         assert_eq!(a.days, Some(3));
         assert!(!a.launch && a.verbose);
