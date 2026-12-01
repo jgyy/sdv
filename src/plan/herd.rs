@@ -10,28 +10,34 @@ use crate::tasks::upkeep::{Fetch, Tidy};
 use crate::tasks::{Sequence, Task};
 use crate::world::{Storage, World};
 
+/// Days of hay bought at a time, and the days' worth left in store when more is bought.
+const HAY_DAYS: i64 = 7;
+const HAY_DAYS_LEFT: i64 = 3;
+
 /// Backpack slots the animal round wants free: a kind of produce each (eggs, wool, feet, milk, truffles ...).
 const ANIMAL_ROOM: i64 = 12;
 
-/// Robin's animal buildings in the order wanted: (type, gold, wood, stone, an upgrade of one standing).
+/// Robin's animal buildings in the order wanted: (type, gold, wood, stone, an upgrade of one standing). The barn
+/// is made deluxe before the coop: pigs live there, and a truffle a pig a day is what the farm's gold comes from.
 const HOUSES: [(&str, i64, i64, i64, bool); 6] = [
     ("Coop", COOP_GOLD, COOP_WOOD, COOP_STONE, false),
     ("Barn", BARN_GOLD, BARN_WOOD, BARN_STONE, false),
     ("Big Coop", 10_000, 400, 150, true),
     ("Big Barn", 12_000, 450, 200, true),
-    ("Deluxe Coop", 20_000, 500, 200, true),
     ("Deluxe Barn", 25_000, 550, 300, true),
+    ("Deluxe Coop", 20_000, 500, 200, true),
 ];
-/// The animals wanted: (kind, the smallest building that takes it, how many, price).
+/// The animals wanted: (kind, the smallest building that takes it, how many, Marnie's price). (The prices stood at
+/// double for the dearer kinds: a goat was not bought with less than eight thousand gold to spare.)
 const HERD: [(&str, &str, usize, i64); 8] = [
     ("White Chicken", "Coop", 4, CHICKEN_PRICE),
     ("White Cow", "Barn", 4, COW_PRICE),
     ("Brown Chicken", "Big Coop", 2, CHICKEN_PRICE),
-    ("Duck", "Big Coop", 2, 2400),
-    ("Goat", "Big Barn", 2, 8000),
-    ("Rabbit", "Deluxe Coop", 2, 16_000),
-    ("Sheep", "Deluxe Barn", 2, 16_000),
-    ("Pig", "Deluxe Barn", 2, 32_000),
+    ("Duck", "Big Coop", 2, 1200),
+    ("Goat", "Big Barn", 2, 4000),
+    ("Pig", "Deluxe Barn", 5, 16_000),
+    ("Sheep", "Deluxe Barn", 1, 8000),
+    ("Rabbit", "Deluxe Coop", 2, 8000),
 ];
 
 /// Is a building of type `have` at least a `want` (the same kind, as big or bigger)?
@@ -47,8 +53,31 @@ pub fn next_housing(progress: &Progress) -> Option<(&'static str, i64, i64, i64)
 }
 
 fn next_house(progress: &Progress) -> Option<(&'static str, i64, i64, i64, bool)> {
-    HOUSES.iter().copied().find(|h| !progress.housing.iter().any(|b| at_least(&b.kind, h.0)))
+    if let Some(next) = HOUSES.iter().copied().find(|h| !progress.housing.iter().any(|b| at_least(&b.kind, h.0))) {
+        return Some(next);
+    }
+    // every kind stands: more barns, for pigs (a pig's truffle a day is worth more than anything else the farm does
+    // with an hour). A barn begun is made deluxe before another is; another is built once every barn is full.
+    let barns: Vec<&crate::data::perfection::Housing> = progress.housing.iter().filter(|b| b.kind.ends_with("Barn")).collect();
+    if barns.iter().any(|b| b.kind == "Barn") {
+        return HOUSES.iter().copied().find(|h| h.0 == "Big Barn");
+    }
+    if barns.iter().any(|b| b.kind == "Big Barn") {
+        return HOUSES.iter().copied().find(|h| h.0 == "Deluxe Barn");
+    }
+    let full = barns.iter().all(|b| b.days_left <= 0 && b.capacity > 0 && b.animals >= b.capacity);
+    (full && barns.len() < PIG_BARNS).then(|| HOUSES[1])
 }
+
+/// Robin's counter is set out for by this hour (hhmm).
+const ROBIN_BY: i64 = 1000;
+/// Barns kept in all.
+const PIG_BARNS: usize = 3;
+/// What Robin asks for wood and stone from the second year on (five times the first year's), and the gold kept by
+/// beside a building's price and its materials when they are bought.
+const WOOD_PRICE: i64 = 50;
+const STONE_PRICE: i64 = 100;
+const MATERIALS_SPARE: i64 = 15_000;
 
 /// The coops and barns, their animals and the daily round.
 pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, keep: Keep, purse: i64, out: &mut Vec<Box<dyn Task>>) {
@@ -60,12 +89,25 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
     }
     if let Some((kind, gold, wood, stone, upgrade)) = next_house(progress) {
         let needs = vec![("388".to_string(), wood), ("390".to_string(), stone)];
+        // short of its wood or stone with gold to spare: bought at Robin's counter today, built tomorrow. (A coop
+        // waited on two hundred stone, forty-four of it in the chests, with a hundred thousand gold in the purse.)
+        let all = world.with_stored(storage);
+        let (short_wood, short_stone) = ((wood - all.count("388")).max(0), (stone - all.count("390")).max(0));
+        let cost = short_wood * WOOD_PRICE + short_stone * STONE_PRICE;
+        if cost > 0 && money >= gold + cost + MATERIALS_SPARE && world.player.house_upgrade_days < 0 {
+            let wants: Vec<Want> = [("(O)388", short_wood, WOOD_PRICE), ("(O)390", short_stone, STONE_PRICE)].into_iter().filter(|(_, n, _)| *n > 0).map(|(id, n, price)| Want::id(id, n, n * price)).collect();
+            if let Some(shop) = Shopping::new("Carpenter", wants) {
+                // (begun by ten: left to its turn among the day's errands, Robin had gone from her counter twice
+                // running when it came)
+                out.push(crate::tasks::town::Pressing::new(Box::new(Sequence { label: shop.name(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 3)), Box::new(shop)] }), ROBIN_BY));
+            }
+        }
         if money >= gold + CUSHION && world.player.house_upgrade_days < 0 && from_chest(world, storage, &needs).is_some() {
             let action = if upgrade { "upgrade_building" } else { "build" };
             if let Some(order) = AtCounter::new("Carpenter", &format!("have Robin build a {}", kind.to_lowercase()), action, serde_json::json!({"building": kind}), 1).map(|o| o.costing(gold)) {
                 // (the wood and stone want slots)
                 let trip = fetching(needs, Box::new(order));
-                out.push(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep.clone(), false)), trip] }));
+                out.push(crate::tasks::town::Pressing::new(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(crate::tasks::town::Afford(gold)), Box::new(Tidy::new(keep.clone(), false)), trip] }), ROBIN_BY));
             }
         }
     }
@@ -92,10 +134,14 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         }
         tasks.push(round);
         out.push(Box::new(Sequence { label: "tend the animals".to_string(), tasks }));
-        // winter, or a store of hay run out: more from Marnie
-        if world.clock.season == crate::world::Season::Winter && hay < animals && world.player.money >= CUSHION {
+        // the store of hay run out: more from Marnie, in any season. (Bought in winter only, on a farm cleared of
+        // its last blade of grass: from spring to fall the troughs stood empty, the animals went hungry, and a
+        // hungry animal gives nothing. A week's worth: Marnie's counter is shut two days of seven)
+        let stored = world.with_stored(storage).count(HAY);
+        if stored < animals * HAY_DAYS_LEFT && world.player.money >= CUSHION {
             // (first thing: the round of a full barn ends past Marnie's hours)
-            if let Some(shop) = Shopping::new("AnimalShop", vec![Want::id(HAY, animals * 5, 50 * animals * 5)]) {
+            let n = animals * HAY_DAYS - stored;
+            if let Some(shop) = Shopping::new("AnimalShop", vec![Want::id(HAY, n, 50 * n)]) {
                 out.insert(0, Box::new(shop));
             }
         }
@@ -113,7 +159,10 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
     for (kind, home, most, price) in HERD {
         let have = progress.animals.iter().filter(|a| a.as_str() == kind).count();
         let housed = ready.iter().any(|b| at_least(&b.kind, home));
-        let wanted = (most.saturating_sub(have) as i64).min(purse / price);
+        // (of pigs as many as the deluxe barns have room for: every free stall is a truffle a day)
+        let room: i64 = ready.iter().filter(|b| at_least(&b.kind, home)).map(|b| (b.capacity - b.animals).max(0)).sum();
+        let most = if kind == "Pig" { have + room.max(0) as usize } else { most };
+        let wanted = (most.saturating_sub(have) as i64).min(purse / price).min(room.max(0));
         if housed && wanted > 0 {
             let label = format!("buy animals ({kind})");
             out.extend(AtCounter::new("AnimalShop", &label, "buy_animal", serde_json::json!({"type": kind}), wanted).map(|s| Box::new(s.costing(price)) as Box<dyn Task>));

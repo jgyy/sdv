@@ -23,7 +23,9 @@ pub const COFFEE_MONEY: i64 = 40_000;
 /// at night; a buff of the same kind already on is not replaced.
 pub fn boost(w: &World) -> Option<(i64, &'static str)> {
     let p = &w.player;
-    if !w.free() || p.walking || p.eating || !w.fishing.phase.is_empty() || !(600..2200).contains(&w.clock.time) {
+    // (never in the saddle: a drink taken on horseback begins and does not end, and the farmer sat frozen on the farm
+    // through freeing after freeing, each followed by the next cup)
+    if !w.free() || p.walking || p.eating || p.riding || !w.fishing.phase.is_empty() || !(600..2200).contains(&w.clock.time) {
         return None;
     }
     let mine = |ids: &[&str]| w.items().filter(|i| i.kind == ItemKind::Object && ids.contains(&i.bare_id())).min_by_key(|i| i.price).map(|i| i.slot);
@@ -56,7 +58,12 @@ pub const STABLE_BARS: i64 = 5;
 
 /// Hardwood to gather: the stable's, until it stands.
 pub fn hardwood_wanted(progress: &crate::data::perfection::Progress) -> i64 {
-    if progress.stable.is_none() { STABLE_HARDWOOD + 10 } else { 30 }
+    // (and what the two big things ask for: Willy's boat, once he has shown its hull, and the house's second
+    // enlargement; with thirty in the chest the Woods' stumps were left standing for three seasons)
+    let boat = if progress.has("willyBackRoomInvitation") && !progress.has("willyBoatFixed") { crate::plan::goals::BOAT_HARDWOOD } else { 0 };
+    let house = if progress.house == 1 { crate::plan::goals::honours::NURSERY_HARDWOOD } else { 0 };
+    let stump = if progress.has("raccoonTreeFallen") && !progress.has("raccoonMovedIn") { crate::plan::goals::STUMP_HARDWOOD } else { 0 };
+    boat + stump + house + if progress.stable.is_none() { STABLE_HARDWOOD + 10 } else { 30 }
 }
 
 /// The stable, once its gold, hardwood and iron are at hand; coffee from the Saloon when the stock runs low and the

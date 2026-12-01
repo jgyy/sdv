@@ -238,7 +238,9 @@ impl Game for Client {
     }
 
     fn state_after(&mut self, units: i64) -> Option<Result<Value, GameUnavailable>> {
-        let answer = self.request(&format!("/state?after={}", units.max(0)), None);
+        // (with the stamps of the place's long lists as last read: the bridge leaves out a list the bot holds already)
+        let (things, ground) = crate::world::held();
+        let answer = self.request(&format!("/state?after={}&o={things}&d={ground}", units.max(0)), None);
         // (the wait is not the game being slow to answer)
         if let Ok(mut waited) = WAITED.lock() {
             *waited = Default::default();

@@ -89,6 +89,9 @@ pub struct Keep {
     pub unshipped: Vec<String>,
     /// bare ids kept only to be given away (a visit may give them; they are not shipped)
     pub stock: Vec<String>,
+    /// crops a bundle wants gold-starred: bare id -> the least quality that counts. Only stacks that good are kept
+    /// for it (and only those in the chest count as already put by)
+    pub starred: HashMap<String, i64>,
     /// bare ids of seeds that grow neither this season nor the next: the first to be put away or sold for room
     pub off_season: Vec<String>,
     /// bare ids a quest asks for: never a present for anyone but the quest's own villager
@@ -106,45 +109,65 @@ pub fn junk(item: &Item) -> bool {
     JUNK_IDS.contains(&item.id.as_str()) || (item.kind == ItemKind::Object && item.category == category::JUNK) || item.id == "(BC)TextSign" || item.name == "Text Sign" || item.name == "Wood Sign"
 }
 
+/// The dish bought to be eaten (the Saloon's pizza: a hundred and fifty points of strength and sixty-seven of health).
+pub const RICH_DISH: &str = "206";
+
+/// Winter's wild things kept while they go back into the ground as seed: all there are.
+const PACKET_STOCK: i64 = 999;
+
 impl Keep {
     /// `chest`: there is somewhere to put things by, so even a small backpack's owner hoards for later.
     pub fn build(world: &World, data: &GameData, progress: &Progress, chest: bool) -> Keep {
         let mut counts: HashMap<String, i64> = HashMap::new();
-        let mut want = |id: &str, n: i64| {
+        let mut starred: HashMap<String, i64> = HashMap::new();
+        fn want(counts: &mut HashMap<String, i64>, id: &str, n: i64) {
             let e = counts.entry(bare(id).to_string()).or_insert(0);
             *e = (*e).max(n);
-        };
+        }
         // the first backpack's twelve slots are mostly tools: nothing is hoarded for later until it is bigger
         let tight = !chest && world.player.backpack > 0 && world.player.backpack <= 12;
         // bundles
         let states: Vec<BundleState> = bundles::states(&data.bundles, &progress.center.bundles);
         // (until the Wizard has taught the Junimos' writing nothing can go into a bundle)
         if !progress.center.joja && !progress.center.complete && (!tight || progress.center.can_read) {
-            for (id, (n, _, _)) in bundles::wanted_items(&states) {
-                want(&id, n);
+            for (id, (n, quality, _)) in bundles::wanted_items(&states) {
+                want(&mut counts, &id, n);
+                if quality > 0 {
+                    starred.insert(id, quality);
+                }
             }
         }
         // the museum
         for id in &progress.museum.missing {
-            want(id, 1);
+            want(&mut counts, id, 1);
+        }
+        // what Mr. Qi's treasure hunt still takes (a rainbow shell, ten beets, a solar essence ...)
+        for (id, n) in crate::plan::goals::story::kept(progress) {
+            want(&mut counts, id, n);
+        }
+        // winter's wild things: all of them while packets of their seed are still sown (see `goals::seasons`), and a
+        // few sets the year round, for the first morning of the next winter
+        let packets = crate::plan::goals::seasons::packets_sown(&world.clock);
+        for id in crate::plan::goals::seasons::packet_makings(data) {
+            want(&mut counts, &id, if packets { PACKET_STOCK } else { crate::plan::goals::seasons::WILD_SETS_KEPT });
         }
         // drinks and dishes that make the farmer faster
         for id in crate::plan::speed::DRINKS {
-            want(id, crate::plan::speed::COFFEE_STOCK);
+            want(&mut counts, id, crate::plan::speed::COFFEE_STOCK);
         }
         for id in crate::plan::speed::FOODS {
-            want(id, 5);
+            want(&mut counts, id, 5);
         }
         // what the journal's quests ask for
         for (id, n) in progress.quests.kept() {
-            want(&id, n);
+            want(&mut counts, &id, n);
         }
         // recipes known but not yet made
         for name in progress.cooking.missing.iter().filter(|n| !tight && progress.known_cooking.contains(n)) {
             if let Some(r) = data.recipes.get(name, true) {
                 for (id, n) in &r.ingredients {
                     if !id.starts_with('-') && !id.starts_with("(BC)") {
-                        want(id, *n);
+                        want(&mut counts, id, *n);
                     }
                 }
             }
@@ -153,7 +176,7 @@ impl Keep {
             if let Some(r) = data.recipes.get(name, false) {
                 for (id, n) in &r.ingredients {
                     if !id.starts_with('-') && !id.starts_with("(BC)") {
-                        want(id, *n);
+                        want(&mut counts, id, *n);
                     }
                 }
             }
@@ -170,14 +193,44 @@ impl Keep {
         }
         for item in world.items() {
             if let Some(n) = sorts.get(&item.category) {
-                want(&item.id, *n + 1);
+                want(&mut counts, &item.id, *n + 1);
+            }
+        }
+        let unmaxed: Vec<&str> = progress.friends_to_max().map(|f| f.name.as_str()).collect();
+        // (the stock of gifts is put by before the loved gifts and the Mines' food are counted: twelve salads bought at
+        // the Saloon every morning to be given away were three "loved gifts" for Leah and nine helpings of food, which
+        // a gift may not be taken from, and a round of sixteen visits went out with two gifts)
+        let unshipped: Vec<String> = progress.shipped.missing.iter().map(|id| bare(id).to_string()).collect();
+        // a stock of everyday gifts (only with a chest to hold them)
+        let mut stock = Vec::new();
+        if chest && !unmaxed.is_empty() {
+            let likers = |i: &Item| unmaxed.iter().filter(|npc| data.social.taste(npc, &i.id, &data.objects) >= Taste::Like).count();
+            let mut liked: Vec<(usize, &Item)> = world
+                .items()
+                .filter(|i| i.sellable() && i.price <= STOCK_PRICE && !Keep::always(i) && !junk(i) && !counts.contains_key(i.bare_id()))
+                .map(|i| (likers(i), i))
+                .filter(|(n, _)| *n >= STOCK_LIKERS.min(unmaxed.len()))
+                .collect();
+            liked.sort_by_key(|(n, i)| (std::cmp::Reverse(*n), i.price, i.slot));
+            // (short of gold, a third of the stock: what is gathered sells for the seeds, and gifts have years)
+            let mut room = if crate::plan::activities::poor(world) { STOCK / 3 } else { STOCK };
+            for (_, i) in liked {
+                let id = i.bare_id().to_string();
+                // the first of its kind is still shipped
+                let spare = i.stack - i64::from(unshipped.contains(&id));
+                let n = spare.min(STOCK_KIND).min(room);
+                if n <= 0 || stock.contains(&id) {
+                    continue;
+                }
+                room -= n;
+                counts.insert(id.clone(), n);
+                stock.push(id);
             }
         }
         // loved gifts for those not yet at their maximum
-        let unmaxed: Vec<&str> = progress.friends_to_max().map(|f| f.name.as_str()).collect();
         for item in world.items().filter(|_| !tight) {
             if item.kind == ItemKind::Object && unmaxed.iter().any(|npc| data.social.taste(npc, &item.id, &data.objects) == Taste::Love) {
-                want(&item.id, GIFTS);
+                want(&mut counts, &item.id, GIFTS);
             }
         }
         // one of each thing worth showing in the Fair's grange display (fall 16) is put by from the summer on: the
@@ -185,7 +238,7 @@ impl Keep {
         let fair = matches!(world.clock.season, crate::world::Season::Summer) || (world.clock.season == crate::world::Season::Fall && world.clock.day <= 16);
         for item in world.items().filter(|_| fair && chest) {
             if item.kind == ItemKind::Object && crate::tasks::fest::KINDS.contains(&item.category) && crate::tasks::fest::grange_points(item) >= FAIR_POINTS {
-                want(&item.id, 1);
+                want(&mut counts, &item.id, 1);
             }
         }
         // food for the Mines (once they are open): the most energy per gold
@@ -218,32 +271,10 @@ impl Keep {
                 break;
             }
         }
-        let unshipped: Vec<String> = progress.shipped.missing.iter().map(|id| bare(id).to_string()).collect();
-        // a stock of everyday gifts (only with a chest to hold them)
-        let mut stock = Vec::new();
-        if chest && !unmaxed.is_empty() {
-            let likers = |i: &Item| unmaxed.iter().filter(|npc| data.social.taste(npc, &i.id, &data.objects) >= Taste::Like).count();
-            let mut liked: Vec<(usize, &Item)> = world
-                .items()
-                .filter(|i| i.sellable() && i.price <= STOCK_PRICE && !Keep::always(i) && !junk(i) && !counts.contains_key(i.bare_id()))
-                .map(|i| (likers(i), i))
-                .filter(|(n, _)| *n >= STOCK_LIKERS.min(unmaxed.len()))
-                .collect();
-            liked.sort_by_key(|(n, i)| (std::cmp::Reverse(*n), i.price, i.slot));
-            // (short of gold, a third of the stock: what is gathered sells for the seeds, and gifts have years)
-            let mut room = if crate::plan::activities::poor(world) { STOCK / 3 } else { STOCK };
-            for (_, i) in liked {
-                let id = i.bare_id().to_string();
-                // the first of its kind is still shipped
-                let spare = i.stack - i64::from(unshipped.contains(&id));
-                let n = spare.min(STOCK_KIND).min(room);
-                if n <= 0 || stock.contains(&id) {
-                    continue;
-                }
-                room -= n;
-                counts.insert(id.clone(), n);
-                stock.push(id);
-            }
+        // (and the dish a farm with gold buys to eat below ground: all of it is food, none of it for sale)
+        if world.count(RICH_DISH) > 0 {
+            want(&mut counts, RICH_DISH, 999);
+            food.push(RICH_DISH.to_string());
         }
         let season = world.clock.season;
         // (a seed too late to ripen this season and of no use the next is as good as out of season: three kinds of
@@ -255,12 +286,16 @@ impl Keep {
             .map(|i| i.bare_id().to_string())
             .collect();
         let quest = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
-        Keep { counts, food, unshipped, stock, off_season, quest }
+        Keep { counts, food, unshipped, stock, starred, off_season, quest }
     }
 
     /// What the chest holds need not be carried as well.
     pub fn discount(&mut self, storage: Option<&Storage>) {
         for item in storage.iter().flat_map(|s| &s.items).filter(|i| i.kind == ItemKind::Object) {
+            // (a plain melon in the chest is not one of the five starred ones a bundle waits for)
+            if self.starred.get(item.bare_id()).is_some_and(|quality| item.quality < *quality) {
+                continue;
+            }
             if let Some(n) = self.counts.get_mut(item.bare_id()) {
                 *n = (*n - item.stack).max(0);
             }
@@ -340,7 +375,10 @@ impl Keep {
                 continue;
             }
             let k = left.entry(item.bare_id().to_string()).or_insert(0);
-            let mut kept = (*k).min(item.stack).max(0);
+            // (of a crop a bundle wants gold-starred only the starred are kept for it: five melons were "kept", four
+            // of them starred, and a dozen more starred ones went into the bin behind them)
+            let plain = self.starred.get(item.bare_id()).is_some_and(|quality| item.quality < *quality);
+            let mut kept = if plain { 0 } else { (*k).min(item.stack).max(0) };
             *k -= kept;
             // one of what the collection lacks goes out even when kept by, so long as one stays
             let id = item.bare_id();

@@ -229,7 +229,11 @@ pub fn ore_to_buy(all: &World, field: (i64, i64, i64)) -> Vec<Want> {
     for (bar, ore, first, second, stock) in BAR_STOCK {
         let price = if later { second } else { first };
         let stock = if tool == Some(bar) { 5 } else { stock };
+        // (from the second year the field's ore is dug, not bought: at Clint's new prices a quality sprinkler's
+        // iron and gold are five thousand gold, fifty days of the watering it saves, and the Mines' floors are all
+        // open by then. Seventeen thousand gold of ore were bought on one spring morning)
         let for_field = match bar {
+            _ if later => 0,
             "334" => field.0,
             "335" => field.1,
             _ => field.2,
@@ -346,4 +350,28 @@ pub fn upgrade_soon(world: &World, coming: i64) -> Option<(String, i64, &'static
         }
     }
     None
+}
+
+// What the Adventurer's Guild sells: swords and boots, by how deep the Mines have been walked.
+
+/// Marlon's swords worth their gold: (the Mines floor that puts it on his shelf, name, price, its mean blow, gold kept
+/// back). The starting sword's blows of three take seven to a slime, and every one of the slime's lands meanwhile:
+/// the Silver Saber as soon as floor 20 is reached pays for itself in food not eaten and floors not turned back on.
+const SWORDS: [(i64, &str, i64, i64, i64); 3] = [(20, "Silver Saber", 750, 11, 500), (45, "Claymore", 2000, 26, 1000), (120, "Lava Katana", 25_000, 59, crate::plan::milestones::CUSHION * 10)];
+
+/// The sword to buy at the Adventurer's Guild: the best on sale that hits clearly harder than the one carried.
+pub fn sword_to_buy(world: &World) -> Option<(&'static str, i64)> {
+    let blow = world.weapon().map_or(0, |w| w.damage);
+    let (_, name, price, ..) = SWORDS.iter().rev().find(|(floor, _, price, damage, kept)| world.player.deepest_mine >= *floor && *damage >= blow + 4 && world.player.money >= price + kept)?;
+    Some((name, *price))
+}
+
+/// Marlon's boots worth their gold: (the Mines floor that puts them on his shelf, name, price, what wearing them is
+/// worth, gold kept back). The Mines' chests give better ones away on floors 50, 80 and 110.
+const BOOTS: [(i64, &str, i64, i64, i64); 2] = [(10, "Leather Boots", 500, 2, 1500), (40, "Combat Boots", 1250, 3, 3000)];
+
+/// The boots to buy at the Adventurer's Guild: the best on sale better than the pair worn.
+pub fn boots_to_buy(world: &World) -> Option<(&'static str, i64)> {
+    let (_, name, price, ..) = BOOTS.iter().rev().find(|(floor, _, price, worth, kept)| world.player.deepest_mine >= *floor && *worth > world.player.worn && world.player.money >= price + kept)?;
+    Some((name, *price))
 }

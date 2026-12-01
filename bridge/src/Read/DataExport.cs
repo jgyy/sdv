@@ -33,6 +33,8 @@ namespace SdvBotBridge
                 "museum" => Museum(),
                 // (raw game data, for looking things up: what each shop sells, what each special order asks)
                 "shops" => Wrap(JObject.FromObject(DataLoader.Shops(Game1.content))),
+                // (where each fish bites within a place: the legendary ones have one stretch of water each)
+                "locations" => Wrap(JObject.FromObject(DataLoader.Locations(Game1.content))),
                 "quests" => Wrap(JObject.FromObject(DataLoader.Quests(Game1.content))),
                 "mail" => Wrap(JObject.FromObject(DataLoader.Mail(Game1.content))),
                 "special_orders" => Wrap(JObject.FromObject(DataLoader.SpecialOrders(Game1.content))),
@@ -154,6 +156,34 @@ namespace SdvBotBridge
                     var h = new JObject { ["name"] = loc.Key };
                     if (spawn.Season.HasValue)
                         h["seasons"] = new JArray(spawn.Season.Value.ToString().ToLowerInvariant());
+                    // where in the place it bites: the bobber's or the farmer's own stretch (a goby only at the
+                    // foot of the forest's river, a legend only for one standing on its bank), and the part of the
+                    // water its kind keeps to. A place's waters are tried in the order they are listed, and one
+                    // with no bounds takes whatever the ones before it left ("River": not the lake)
+                    JArray Rect(Microsoft.Xna.Framework.Rectangle r) => new JArray(r.X, r.Y, r.Width, r.Height);
+                    if (spawn.BobberPosition.HasValue)
+                        h["bobber"] = Rect(spawn.BobberPosition.Value);
+                    if (spawn.PlayerPosition.HasValue)
+                        h["player"] = Rect(spawn.PlayerPosition.Value);
+                    if (spawn.FishAreaId != null && loc.Value.FishAreas != null)
+                    {
+                        var before = new JArray();
+                        foreach (var area in loc.Value.FishAreas)
+                        {
+                            if (area.Key == spawn.FishAreaId)
+                            {
+                                if (area.Value.Position.HasValue)
+                                    h["within"] = Rect(area.Value.Position.Value);
+                                break;
+                            }
+                            if (area.Value.Position.HasValue)
+                                before.Add(Rect(area.Value.Position.Value));
+                        }
+                        if (before.Count > 0)
+                            h["outside"] = before;
+                    }
+                    if (spawn.MinDistanceFromShore > 0)
+                        h["shore"] = spawn.MinDistanceFromShore;
                     list.Add(h);
                 }
             }

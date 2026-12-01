@@ -51,7 +51,9 @@ pub struct WorldGraph {
 }
 
 /// Locations the bot never routes through on its own (they need a ticket, a boat or a key it plans for separately).
-pub const SPECIAL: [&str; 6] = ["Desert", "IslandSouth", "Club", "SkullCave", "WitchSwamp", "Sewer"];
+/// (Not the sewer: its grate in town is a door only for the holder of its key, and the bug lair lies beyond it.
+/// Listed here, "no route from the Woods to the bug lair" was all the talisman's errand ever got.)
+pub const SPECIAL: [&str; 5] = ["Desert", "IslandSouth", "Club", "SkullCave", "WitchSwamp"];
 
 impl WorldGraph {
     pub fn parse(v: &Value) -> WorldGraph {

@@ -24,8 +24,15 @@ pub const DESERT_BUS_DOOR: crate::world::Pos = (18, 26);
 /// A dive in the Skull Cavern turns back by then (hhmm): the bus home and the walk to bed come after.
 pub const DIVE_UNTIL: i64 = 2200;
 /// A day in the desert is not set out on after this (hhmm).
-pub const TRIP_LATEST_START: i64 = 1300;
-const RIDE_LOOKS: i64 = 40;
+pub const TRIP_LATEST_START: i64 = 1530;
+/// The game's ticks the bus is given to drive off once its question is answered, and the farmer to be set down
+/// once it is there; and how near its door (in steps) the farmer stands when set down. (Counted in looks, both ran
+/// out in a moment once a look came to be answered at every change in whether the farmer can move: the bus was
+/// "there" with the farmer still in its seat, half a map from the door, and Sandy, the cavern and the bus home were
+/// all "no route" from there. Four days in the desert of five ended at the bus stop.)
+const RIDE_TICKS: i64 = 2400;
+const ARRIVAL_TICKS: i64 = 1800;
+const SET_DOWN: i64 = 4;
 /// A day in the desert starts by this (hhmm): it is the day's main errand.
 pub const TRIP_START_BY: i64 = 1200;
 /// Out of the desert by this (hhmm): the pond's fish and the forage end then, and the bus goes home.
@@ -40,11 +47,14 @@ pub struct TakeBus {
     goto: Option<GoTo>,
     asked: i64,
     answered: bool,
+    /// the game's tick when the question was answered, and when the bus was first seen to have arrived
+    answered_at: Option<i64>,
+    arrived_at: Option<i64>,
 }
 
 impl TakeBus {
     pub fn new(to_desert: bool) -> TakeBus {
-        TakeBus { to_desert, goto: None, asked: 0, answered: false }
+        TakeBus { to_desert, goto: None, asked: 0, answered: false, answered_at: None, arrived_at: None }
     }
 
     fn ends(&self) -> (&'static str, &'static str) {
@@ -80,6 +90,7 @@ impl Task for TakeBus {
         }
         let key = menu.responses.iter().find(|r| r.key.starts_with("Yes") || r.key.ends_with("_Yes")).map(|r| r.key.clone())?;
         self.answered = true;
+        self.answered_at = Some(ctx.world.tick);
         crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "{}: answering {key}", self.name());
         Some(Step::act("answer", json!({ "key": key })))
     }
@@ -87,6 +98,15 @@ impl Task for TakeBus {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         let (from, to) = self.ends();
         if ctx.world.player.location == to {
+            // (there, but still on the bus as it drives in: off the map or not yet let go. A walk planned from that
+            // seat found "no route from Desert to SandyHouse", and the day in the desert was over in twenty minutes)
+            let (at, tick) = (ctx.world.player.pos(), ctx.world.tick);
+            let since = *self.arrived_at.get_or_insert(tick);
+            let door = if to == "Desert" { Some(DESERT_BUS_DOOR) } else { ctx.grid(to).ok().and_then(|g| g.spot("bus")) };
+            let down = at.0 >= 0 && at.1 >= 0 && ctx.world.player.can_move && door.is_none_or(|d| distance(at, d) <= SET_DOWN);
+            if !down && (tick - since).abs() < ARRIVAL_TICKS {
+                return Step::Wait(0.5);
+            }
             return Step::Done;
         }
         // the question answered: the farmer boards and the bus drives off (off the map meanwhile, however long)
@@ -95,8 +115,7 @@ impl Task for TakeBus {
             if x < 0 || y < 0 {
                 return Step::Wait(0.5);
             }
-            self.asked += 1;
-            if self.asked > RIDE_LOOKS {
+            if (ctx.world.tick - self.answered_at.unwrap_or(ctx.world.tick)).abs() > RIDE_TICKS {
                 self.answered = false;
                 return Step::Fail("the bus did not leave".to_string());
             }
@@ -171,6 +190,8 @@ impl Task for TakeBus {
 pub const OASIS_SEEDS: [(&str, &str, crate::world::Season); 3] =
     [("Rhubarb Seeds", "252", crate::world::Season::Spring), ("Starfruit Seeds", "268", crate::world::Season::Summer), ("Beet Seeds", "284", crate::world::Season::Fall)];
 pub const SEED_SAMPLE: i64 = 5;
+/// ... and of a crop of which fifteen are to be shipped.
+pub const SEED_POLY: i64 = 18;
 
 /// A day out in the desert, until `until` (hhmm): the gift fetched first, the bus, Sandy, her seeds, forage, fishing in
 /// the pond, the bus home. Each step ends by its own time; the bus home always comes last, whatever happened before.
@@ -178,6 +199,8 @@ pub struct DesertTrip {
     steps: Vec<(Box<dyn Task>, Option<i64>)>,
     /// the trip never got to the desert: nothing more to do there
     gave_up: bool,
+    /// a dive into the Skull Cavern is part of it: the day's great errand, begun as soon as the animals are seen to
+    diving: bool,
 }
 
 impl DesertTrip {
@@ -201,7 +224,7 @@ impl DesertTrip {
             steps.push((Box::new(crate::tasks::fish::Fishing::new("Desert", until)), Some(until)));
         }
         steps.push((Box::new(TakeBus::new(false)), None));
-        DesertTrip { steps, gave_up: false }
+        DesertTrip { steps, gave_up: false, diving: false }
     }
 
     /// And a dive in the Skull Cavern down to `target` (a mine floor: 145 is its 25th) before the bus home, with
@@ -210,13 +233,44 @@ impl DesertTrip {
         let Some(target) = target else { return self };
         if staircases > 0 {
             let craft = crate::plan::milestones::fetching(vec![("390".to_string(), staircases * 99)], Box::new(crate::tasks::craft::Craft::new("Staircase", false, staircases)));
-            self.steps.insert(0, (craft, None));
+            // (after the pack is tidied: made first of all, thirteen staircases found "no room in the backpack for
+            // what it makes", and the whole day in the desert was skipped with them)
+            let at = self.steps.iter().position(|(t, _)| t.name().starts_with("make room")).map_or(0, |i| i + 1);
+            self.steps.insert(at, (craft, None));
         }
+        self.diving = true;
         let mut mining = crate::tasks::mine::Mining::new(DIVE_UNTIL, target, true);
         mining.skull = true;
         // (right after Sandy: the dive is the day, the shopping and foraging fit round it or not at all)
         let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).map_or(self.steps.len() - 1, |i| i + 1);
         self.steps.insert(at, (Box::new(mining), Some(DIVE_UNTIL + 100)));
+        self
+    }
+
+    /// And bombs for the dive (its mummies, and the stones of a farm that blasts its way down: see
+    /// [`crate::tasks::mine::BOMBS`]): `carry` taken from the chests, `craft` more made first of `ore` by `recipe`
+    /// (four ore and a lump of coal each), both just before the bus (after the pack was tidied).
+    pub fn bombs(mut self, carry: i64, craft: i64, recipe: &str, ore: &str) -> DesertTrip {
+        let at = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
+        if craft > 0 {
+            let made = crate::plan::milestones::fetching(vec![(ore.to_string(), craft * 4), ("382".to_string(), craft)], Box::new(crate::tasks::craft::Craft::new(recipe, false, craft)));
+            self.steps.insert(at, (made, None));
+        }
+        if carry > 0 {
+            self.steps.insert(at, (Box::new(Fetch::optional(crate::tasks::mine::BOMBS.iter().map(|id| (id.to_string(), carry)).collect())), None));
+        }
+        self
+    }
+
+    /// And the sand dragon given its last meal (a step of Mr. Qi's treasure hunt): the essence taken along, and held
+    /// up to the dragon's skull before the bus home.
+    pub fn dragon(mut self, meal: Option<String>) -> DesertTrip {
+        let Some(meal) = meal else { return self };
+        let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
+        self.steps.insert(bus, (Box::new(Fetch::new(vec![(meal.clone(), 1)])), None));
+        let press = crate::tasks::town::Press::new("give the sand dragon its last meal", "Desert", (0, 0), "").at_action(crate::plan::goals::story::DRAGON_ACTION).holding(&format!("(O){meal}"));
+        let last = self.steps.len() - 1;
+        self.steps.insert(last, (Box::new(press), Some(TRIP_UNTIL)));
         self
     }
 
@@ -236,12 +290,18 @@ impl Task for DesertTrip {
         "a day in the desert".to_string()
     }
 
+    /// (A dive is twelve hours' work when begun with the first bus, and was four when the farm's round came first.)
+    fn foremost(&self) -> bool {
+        self.diving
+    }
+
     fn place(&self) -> Option<String> {
         Some("BusStop".to_string())
     }
 
+    /// (A dive's day is begun an hour before the first bus: the staircases and bombs made, the walk to the stop.)
     fn not_before(&self) -> Option<i64> {
-        Some(BUS_FROM)
+        Some(if self.diving { BUS_FROM - 100 } else { BUS_FROM })
     }
 
     fn start_by(&self) -> Option<i64> {

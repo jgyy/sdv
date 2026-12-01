@@ -146,6 +146,7 @@ namespace SdvBotBridge
             for (int i = points.Count - 1; i >= 0; i--)
                 stack.Push(points[i]);
             Run();
+            HandsFree();
             P.controller = new PathFindController(stack, Game1.currentLocation, P, points[points.Count - 1]);
             return Util.Ok($"walking {points.Count} tiles");
         }
@@ -158,8 +159,29 @@ namespace SdvBotBridge
             if (ctrl.pathToEndPoint == null || ctrl.pathToEndPoint.Count == 0)
                 return Util.Error("the game finds no path there");
             Run();
+            HandsFree();
             P.controller = ctrl;
             return Util.Ok();
+        }
+
+        /// <summary>Nothing is carried on a walk. A thing set down, given, eaten or held up to something stays the
+        /// thing in hand afterwards, and the farmer then walks about with it held overhead, across the whole valley:
+        /// a tool is taken in hand instead (it is not held up), as a player's hand goes back to one. Whatever needs
+        /// the thing again picks it by its slot.</summary>
+        private static void HandsFree()
+        {
+            if (P.ActiveObject == null && !(P.CurrentItem is StardewValley.Objects.Furniture))
+                return;
+            int tool = -1, empty = -1;
+            for (int i = 0; i < P.Items.Count && i < P.MaxItems; i++)
+            {
+                if (P.Items[i] is Tool && tool < 0)
+                    tool = i;
+                if (P.Items[i] == null && empty < 0)
+                    empty = i;
+            }
+            if (tool >= 0 || empty >= 0)
+                P.CurrentToolIndex = tool >= 0 ? tool : empty;
         }
 
         /// <summary>Every walk at a run: the walk controller keeps whatever pace the player last had.</summary>
@@ -341,7 +363,11 @@ namespace SdvBotBridge
             if (body["slot"] != null && !Select(Util.Int(body, "slot")))
                 return Util.Error("no such slot");
             var tile = new Point(Util.Int(body, "x"), Util.Int(body, "y"));
-            if (Util.Distance(P.TilePoint, tile) > 1 && !(Math.Abs(P.TilePoint.X - tile.X) == 1 && Math.Abs(P.TilePoint.Y - tile.Y) == 1))
+            // (and the tile two up: the game's own action button looks there too when the tile ahead answers nothing,
+            // which is how a keeper is spoken to across a counter, and how the hull of Willy's boat is reached from
+            // the end of his dock)
+            bool across = tile.X == P.TilePoint.X && tile.Y == P.TilePoint.Y - 2;
+            if (Util.Distance(P.TilePoint, tile) > 1 && !(Math.Abs(P.TilePoint.X - tile.X) == 1 && Math.Abs(P.TilePoint.Y - tile.Y) == 1) && !across)
                 return Util.Error($"({tile.X}, {tile.Y}) is out of reach");
             if (tile != P.TilePoint)
                 P.faceDirection(Util.Facing(P.TilePoint, tile));
@@ -441,8 +467,17 @@ namespace SdvBotBridge
                 string id = (string)want[0];
                 int count = (int)want[1];
                 var items = chest.Items;
-                for (int i = 0; i < items.Count && count > 0; i++)
+                // (the best of it first: a bundle that asks for gold-starred crops was brought the one plain melon
+                // lying by, with four starred ones left in the chest)
+                // ("best": for a bundle; else the plainest first: what is fetched to be cooked, crafted with or given
+                // away took the gold-starred pumpkins a bundle was waiting for)
+                bool best = Util.Bool(body, "best");
+                var order = Enumerable.Range(0, items.Count).Where(n => items[n] != null && items[n].QualifiedItemId == id)
+                    .OrderBy(n => best ? -items[n].Quality : items[n].Quality).ToList();
+                foreach (int i in order)
                 {
+                    if (count <= 0)
+                        break;
                     var item = items[i];
                     if (item == null || item.QualifiedItemId != id)
                         continue;
@@ -764,6 +799,7 @@ namespace SdvBotBridge
                 return Util.Error("no bundle note open");
             var reflection = ModEntry.Instance.Helper.Reflection;
             int deposited = 0;
+            string unpaid = null;
             foreach (var bundle in jm.bundles.ToList())
             {
                 if (bundle.complete)
@@ -778,9 +814,22 @@ namespace SdvBotBridge
                     int price = bundle.ingredients.Count > 0 ? bundle.ingredients.Last().stack : int.MaxValue;
                     if (P.Money >= price)
                     {
+                        // (the note takes no click while a screen swipe runs, and the swipe is the menu class's own:
+                        // one begun by a bundle finished on an earlier visit and cut short by the note closing was
+                        // still "running" at every later visit, so the click on the purchase button did nothing, and
+                        // the Vault's 25,000 went unpaid for a season. A player waits the swipe out; so does this)
+                        JunimoNoteMenu.screenSwipe = null;
+                        JunimoNoteMenu.canClick = true;
+                        int before = P.Money;
                         jm.receiveLeftClick(jm.purchaseButton.bounds.Center.X, jm.purchaseButton.bounds.Center.Y, true);
-                        deposited++;
+                        // (counted only when the gold really went)
+                        if (P.Money < before)
+                            deposited++;
+                        else
+                            unpaid = $"the purchase button took no click (bundle {bundle.name}, {price} gold asked, {P.Money} carried)";
                     }
+                    else
+                        unpaid = $"{price} gold asked, {P.Money} carried";
                 }
                 else
                 {
@@ -821,7 +870,7 @@ namespace SdvBotBridge
                     jm.exitFunction = () => cc.restoreAreaCutscene(restore);
                 }
             }
-            return deposited > 0 ? new JObject { ["status"] = "ok", ["deposited"] = deposited } : Util.Error("nothing to put in these bundles");
+            return deposited > 0 ? new JObject { ["status"] = "ok", ["deposited"] = deposited } : Util.Error(unpaid ?? "nothing to put in these bundles");
         }
 
         // ---------------------------------------------------------------- the title screen, settings

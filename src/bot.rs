@@ -27,7 +27,7 @@ use crate::tasks::goto::WALK_PATIENCE;
 use crate::tasks::mine::MEAL_ROOM;
 use crate::tasks::{menus, upkeep::Sleep, Ctx, Maps, Memory, Step, Task};
 use crate::world::map::distance;
-use crate::world::{Fishing, Item, ItemKind, Pos, Storage, Tool, World, MEAL_PRICE};
+use crate::world::{Fishing, Item, ItemKind, Pos, Storage, Tool, World};
 use crate::{log_debug, log_info, log_warning};
 
 mod gap;
@@ -145,8 +145,8 @@ impl Default for BotArgs {
             stuck_timeout: 240.0,
             freeze_timeout: 90.0,
             unstick_after: 10.0,
-            speed: 30.0,
-            farm_speed: 15.0,
+            speed: 60.0,
+            farm_speed: 60.0,
             fps: 0,
             save: None,
             farmer: "Rusty".to_string(),
@@ -362,7 +362,8 @@ impl Bot {
                 }
             };
             let began = base::monotonic();
-            let world = World::parse(&raw);
+            let mut world = World::parse(&raw);
+            crate::plan::goals::hold(&mut world, &mut self.mem);
             wait = self.step(world)?;
             self.stalls.took(base::monotonic() - began);
         }
@@ -468,6 +469,7 @@ impl Bot {
                 }
                 Ok(Some(0.0))
             }
+            Step::Wait(s) if s <= 0.0 && self.stalls.again() => Ok(None),
             Step::Wait(s) => Ok(Some(self.scaled(s.clamp(0.0, 2.0)))),
             Step::Done => {
                 if let Some(task) = self.current.take() {
@@ -596,9 +598,13 @@ impl Bot {
             self.current = None;
             self.begin_evening(world);
         }
+        if let Some(out) = crate::tasks::town::submarine::shut_in(world, self.current.as_deref()) {
+            self.queue.extend(self.current.replace(out));
+        }
         if self.current.is_some() {
             return;
         }
+        self.maps.to_festival = false;
         let now = world.clock.time;
         // a block that got nothing done found nothing to do: not again today
         if let Some((label, started)) = self.block.take() {
@@ -621,7 +627,7 @@ impl Bot {
         }
         // (late: what is not done at home waits for tomorrow. Back from the Fair at ten, the Secret Woods' log was set
         // out for, and bed was after midnight)
-        if now >= plan::LAST_START && !self.daylog.evening {
+        if now >= plan::LAST_ERRAND && !self.daylog.evening {
             self.queue.retain(|t| t.place().is_some_and(|p| matches!(p.as_str(), "Farm" | "FarmHouse")));
         }
         // by the chest with errands waiting: what they will want out of it is taken along in one visit
@@ -665,8 +671,9 @@ impl Bot {
                 }
             }
         }
-        // an errand whose door is not open yet: the wait is put to use, not stood out at the door
-        if let Some(task) = self.fill_gap(world).filter(|_| !self.daylog.evening) {
+        // (room in the pack before the farm is left; then) an errand whose door is not open yet: the wait is put to
+        // use, not stood out at the door
+        if let Some(task) = self.room_to_leave(world).or_else(|| self.fill_gap(world)).filter(|_| !self.daylog.evening) {
             log_info!(LOG, "start: {}", task.name());
             self.current = Some(task);
             return;

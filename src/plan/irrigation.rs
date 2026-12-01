@@ -61,8 +61,25 @@ pub const BASIC: Make = Make {
     reach: &[(0, -1), (1, 0), (0, 1), (-1, 0)],
     beside: &[(2, 1), (-1, 2), (-2, -1), (1, -2)],
 };
+/// The iridium sprinkler (an iridium bar, a gold bar and a battery pack; Krobus sells one every Friday): the
+/// twenty-four tiles round it, blocks of five by five side by side.
+pub const IRIDIUM: Make = Make {
+    key: "sprinklers_iridium",
+    pending: "sprinkler_i_at_",
+    item: "(O)645",
+    recipe: "Iridium Sprinkler",
+    most: 120,
+    reach: &[
+        (-2, -2), (-1, -2), (0, -2), (1, -2), (2, -2),
+        (-2, -1), (-1, -1), (0, -1), (1, -1), (2, -1),
+        (-2, 0), (-1, 0), (1, 0), (2, 0),
+        (-2, 1), (-1, 1), (0, 1), (1, 1), (2, 1),
+        (-2, 2), (-1, 2), (0, 2), (1, 2), (2, 2),
+    ],
+    beside: &[(5, 0), (-5, 0), (0, 5), (0, -5)],
+};
 /// Every kind, the better first.
-pub const MAKES: [Make; 2] = [QUALITY, BASIC];
+pub const MAKES: [Make; 3] = [IRIDIUM, QUALITY, BASIC];
 
 /// How far from the plot a block may be (the farm is eighty tiles across: all of it).
 const SEARCH: i64 = 80;
@@ -181,7 +198,8 @@ pub fn field(progress: &Progress, mem: &Memory) -> (usize, usize) {
 /// sprinklers of the best kind known as the gold pays ore for (a few a day).
 pub fn bars_wanted(all: &World, progress: &Progress, mem: &Memory) -> (i64, i64, i64) {
     let year = if all.clock.year >= 2 { 2 } else { 1 };
-    let Some(make) = MAKES.iter().find(|m| m.known(progress) && m.placed(mem).len() < m.most) else { return (0, 0, 0) };
+    // (of the kinds made of ore that Clint sells: the iridium one waits for the cavern's iridium, or for Krobus)
+    let Some(make) = MAKES.iter().filter(|m| m.item != IRIDIUM.item).find(|m| m.known(progress) && m.placed(mem).len() < m.most) else { return (0, 0, 0) };
     let room = (make.most - make.placed(mem).len()) as i64 - all.count(make.item);
     // (copper bars lying by: only the iron is bought)
     let coppers = all.count("334") + all.count("378") / 5;
@@ -232,7 +250,9 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
         while blocks.len() < make.most && planned < PER_DAY {
             // (one more of it on top of all that is spoken for: the quality sprinkler's iron bar was counted again
             // for the plain one and for a magnet, and both crafts failed "0 of the 1")
-            let needs = recipe.filter(|_| spare == 0).filter(|r| {
+            // (no iridium bar goes into a sprinkler while the anchor of Willy's boat waits for five of them)
+            let anchor = make.item == IRIDIUM.item && progress.has("willyBackRoomInvitation") && !progress.has("willyBoatAnchor") && !progress.has("willyBoatFixed");
+            let needs = recipe.filter(|_| spare == 0 && !anchor).filter(|r| {
                 let kept = |id: &str| boards.get(crate::world::item::bare(id)).map_or(0, |(n, _, _)| *n);
                 let times: Vec<(String, i64)> = r.ingredients.iter().map(|(id, n)| (id.clone(), n + kept(id))).collect();
                 from_chest(world, storage, &crate::plan::milestones::with_spoken(&times, spoken)).is_some()

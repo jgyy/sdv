@@ -381,6 +381,10 @@ impl Task for Between {
         self.task.name()
     }
 
+    fn fishes(&self) -> bool {
+        self.task.fishes()
+    }
+
     fn not_before(&self) -> Option<i64> {
         Some(self.from)
     }
@@ -423,6 +427,10 @@ impl Task for Behind {
 
     fn name(&self) -> String {
         self.task.name()
+    }
+
+    fn fishes(&self) -> bool {
+        self.task.fishes()
     }
 
     fn deadline(&self) -> Option<i64> {

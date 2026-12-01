@@ -30,7 +30,7 @@ const CHEAP_SEED: i64 = 20;
 /// The share of the purse that goes on seeds while the farm is short of gold.
 const POOR_BUDGET: f64 = 0.9;
 /// The days of a season in which the purse goes into the ground as if short of gold.
-const SOWING_DAYS: i64 = 5;
+pub const SOWING_DAYS: i64 = 5;
 /// Tiles watered by hand at the very most.
 const HAND_MOST: f64 = 60.0;
 /// What a crop must earn a day, a tile, to be worth watering by hand, once the farmer fishes at this level.
@@ -38,6 +38,8 @@ const HAND_WORTH: f64 = 12.0;
 const HAND_SKILL: i64 = 5;
 /// Crops on a trellis planted at most (for a bundle; they take corners of the plot).
 pub const TRELLIS_MOST: i64 = 2;
+/// Plants sown over what the odds of a gold star ask for, for a bundle of gold-starred crops.
+const STAR_MARGIN: f64 = 1.6;
 
 /// How many plot tiles the farm should water by hand now, beside the `fed` tiles its sprinklers water.
 /// `had`: the tiles watered by hand so far (kept while the cap allows).
@@ -252,20 +254,49 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
     if quest_wants.iter().any(|id| id == "303") {
         quest_wants.push("304".to_string());
     }
-    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest) || quest_wants.iter().any(|q| q == harvest);
+    // (and a crop of which fewer than fifteen have been shipped: "Polyculture" counts them all, and five samples a
+    // year of each never got there. Plants enough to make up the count, a few over)
+    let poly = |harvest: &str| progress.crops_shipped.get(harvest).map_or(0, |n| if *n < crate::plan::goals::honours::POLYCULTURE { crate::plan::goals::honours::POLYCULTURE + 3 - n } else { 0 });
+    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest) || quest_wants.iter().any(|q| q == harvest) || poly(harvest) > 0;
     let mut out = Vec::new();
     let mut left = budget;
     // a few of each crop something still needs
     let holds = |seed: &str| world.items().any(|i| i.bare_id() == seed);
     // (bought even with the plot full: regrowing crops hold their tiles all season, and the plot is widened for these)
     // (a crop on a trellis only for a bundle, and only a couple: it goes in a corner of the plot)
-    let bundle_trellis = |c: &crate::data::crops::CropInfo| c.trellis && (bundle_wants.contains_key(&c.harvest) || quest_wants.contains(&c.harvest));
+    let bundle_trellis = |c: &crate::data::crops::CropInfo| c.trellis && (bundle_wants.contains_key(&c.harvest) || quest_wants.contains(&c.harvest) || poly(&c.harvest) > 0);
+    // a bundle of gold-starred crops: a plant in five bears a gold star at best (farming ten, no fertilizer), so five
+    // of them take some forty plants of a crop picked once, and far fewer of one that bears again (corn, into the
+    // fall). Five samples a season never gave the five stars
+    let standing = |seed: &str| growing.iter().filter(|g| g.as_str() == seed).count() as i64 + world.count(seed);
+    let starred = |c: &crate::data::crops::CropInfo| -> i64 {
+        let Some((n, _, _)) = bundle_wants.get(&c.harvest).filter(|(_, quality, _)| *quality >= 2) else { return 0 };
+        let chance = 0.2 * (world.player.skills.farming as f64 / 10.0) + 0.01;
+        let picks = c.harvests(c.days_available(season, day), 0.0).max(1) as f64;
+        ((*n as f64 / (chance * picks) * STAR_MARGIN).ceil() as i64).max(*n) - standing(&c.seed)
+    };
+    for (crop, _) in options.iter().filter(|(c, _)| !c.trellis && starred(c) > 0) {
+        let price = crop.shops.get(shop).copied().unwrap_or(0).max(1);
+        let n = starred(crop).min(left / price);
+        if n > 0 {
+            out.push(Want::id(&format!("(O){}", crop.seed), n, n * price));
+            free = (free - n).max(0);
+            room -= n;
+            left -= n * price;
+        }
+    }
+    let bought = |seed: &str, out: &[Want]| out.iter().any(|w| w.id.as_deref() == Some(format!("(O){seed}").as_str()));
     for (crop, _) in options.iter().filter(|(c, _)| needed(&c.harvest) && (!c.trellis || bundle_trellis(c)) && !holds(&c.seed) && !growing.contains(&c.seed)) {
+        if bought(&crop.seed, &out) {
+            continue;
+        }
         let price = crop.shops.get(shop).copied().unwrap_or(0).max(1);
         // (as many as a bundle asks for: the fodder bundle's ten wheat)
         // (short of gold, one plant of each: it ships its first fruit as well as five do, and the gold goes to the
         // crop that pays)
-        let wanted = bundle_wants.get(&crop.harvest).map_or(0, |(n, _, _)| *n).max(if poor { 1 } else { SAMPLE });
+        // (a crop that bears again makes up the count from a third as many plants)
+        let poly_plants = if crop.regrow > 0 { (poly(&crop.harvest) + 2) / 3 } else { poly(&crop.harvest) };
+        let wanted = bundle_wants.get(&crop.harvest).map_or(0, |(n, _, _)| *n).max(if poor { 1 } else { SAMPLE }).max(poly_plants);
         // (and one only of any that is not cheap, whatever a bundle counts: six corn and six melons for the bundles of
         // gold-starred crops took two thirds of a first summer's purse, and left ten tiles of the crop that pays)
         let wanted = if poor && price > CHEAP_SEED { 1 } else { wanted };

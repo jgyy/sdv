@@ -36,6 +36,14 @@ pub fn answer(menu: &Menu) -> Option<String> {
             return Some(r.key.clone());
         }
     }
+    // a child, asked for at bedtime once the nursery is built: yes (two of them are an achievement, and "No" is the
+    // harmless answer to everything else)
+    let text = menu.text.to_lowercase();
+    if text.contains("baby") || text.contains("adopt") || text.contains("child") {
+        if let Some(r) = menu.responses.iter().find(|r| r.key.eq_ignore_ascii_case("Yes")) {
+            return Some(r.key.clone());
+        }
+    }
     for (asked, key) in ANSWERS {
         if question == asked || (question.is_empty() && menu.text.contains(asked)) {
             if let Some(r) = menu.responses.iter().find(|r| r.key.eq_ignore_ascii_case(key) || r.key.starts_with(key)) {
@@ -98,6 +106,14 @@ mod tests {
 
     fn menu(v: serde_json::Value) -> World {
         World::parse(&json!({ "ready": true, "menu": v, "inventory": [null] , "player": {"backpack": 1}}))
+    }
+
+    #[test]
+    fn a_child_is_said_yes_to() {
+        let asked = menu(json!({"type": "DialogueBox", "text": "Emily: Honey, would you like to have a baby?", "responses": [{"key": "Yes"}, {"key": "Not"}]}));
+        assert_eq!(handle(&asked), Step::act("answer", json!({"key": "Yes"})));
+        let other = menu(json!({"type": "DialogueBox", "text": "Eat the Salad?", "question": "Eat", "responses": [{"key": "Yes"}, {"key": "No"}]}));
+        assert_eq!(handle(&other), Step::act("answer", json!({"key": "No"})));
     }
 
     #[test]

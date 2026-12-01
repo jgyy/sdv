@@ -135,7 +135,43 @@ namespace SdvBotBridge
                 ["earned"] = (long)p.totalMoneyEarned,
                 ["flags"] = flags,
                 ["quests"] = Quests.Report(),
+                ["achievements"] = Achievements(p),
+                ["house"] = p.HouseUpgradeLevel,
+                ["children"] = p.getChildrenCount(),
+                ["crops_shipped"] = new JObject(Polyculture.Select(id => new JProperty(id, p.basicShipped.TryGetValue(id, out int n) ? n : 0))),
             };
+        }
+
+        /// <summary>The crops "Polyculture" counts fifteen shipped of each (the game's own list).</summary>
+        private static readonly string[] Polyculture =
+        {
+            "24", "188", "190", "192", "248", "250", "252", "254", "256", "258", "260", "262", "264", "266", "268", "270", "272", "274", "276", "278",
+            "280", "282", "284", "300", "304", "398", "400", "433",
+        };
+
+        /// <summary>Every achievement, earned or not: the game's own list (the collections' page), and the ones only
+        /// the platform shows, told from what each is awarded for.</summary>
+        private static JArray Achievements(Farmer p)
+        {
+            var a = new JArray();
+            foreach (var pair in DataLoader.Achievements(Game1.content))
+            {
+                string[] f = pair.Value.Split('^');
+                a.Add(new JObject { ["id"] = pair.Key, ["name"] = f[0], ["what"] = f.Length > 1 ? f[1] : "", ["earned"] = p.achievements.Contains(pair.Key) });
+            }
+            void Add(string name, string what, bool earned) => a.Add(new JObject { ["id"] = -1, ["name"] = name, ["what"] = what, ["earned"] = earned });
+            int[] skills = { p.FarmingLevel, p.FishingLevel, p.ForagingLevel, p.MiningLevel, p.CombatLevel };
+            Add("Prairie King", "Beat 'Journey of the Prairie King'.", p.stats.Get("completedPrairieKing") > 0);
+            Add("Fector's Challenge", "Beat 'Journey Of The Prairie King' without dying.", p.stats.Get("completedPrairieKingWithoutDying") > 0);
+            Add("The Bottom", "Reach the lowest level of the mines.", p.deepestMineLevel >= 120);
+            Add("Local Legend", "Restore the Pelican Town Community Center.", p.hasCompletedCommunityCenter());
+            Add("Joja Co. Member Of The Year", "Purchase all Joja Community Development projects.", Utility.hasFinishedJojaRoute());
+            Add("Mystery Of The Stardrops", "Find every stardrop.", Utility.foundAllStardrops(p));
+            Add("Full House", "Get married and have two kids.", p.isMarriedOrRoommates() && p.getChildrenCount() >= 2);
+            Add("Singular Talent", "Reach level 10 in a skill.", skills.Any(s => s >= 10));
+            Add("Master Of The Five Ways", "Reach level 10 in every skill.", skills.All(s => s >= 10));
+            Add("Protector Of The Valley", "Complete all of the Adventure Guild Monster Slayer goals.", p.hasCompletedAllMonsterSlayerQuests.Value);
+            return a;
         }
 
         private static JArray Schedule(NPC npc)

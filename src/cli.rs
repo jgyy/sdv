@@ -45,8 +45,8 @@ options:
   --game-dir DIR            the game's folder (default: $SDV_GAME_DIR or Steam's)
   --no-tuning               always play the planner's default settings
   --stuck-timeout SECONDS   seconds without any change before the bot counts as stuck (default: 240)
-  --farm-speed N            the same on the farm itself (default: 15: the busiest place to draw and to watch)
-  --speed N                 run the game up to N times faster than normal (default: 30; 1 is normal speed). The
+  --farm-speed N            the same on the farm itself (default: 60, as everywhere)
+  --speed N                 run the game up to N times faster than normal (default: 60; 1 is normal speed). The
                             game and the bot keep in step, so the bot plays the same at any speed; how fast the
                             game really runs is up to the machine
   --fps N                   pictures drawn a second (default: the screen's own refresh rate; the game's updates
@@ -95,8 +95,8 @@ impl Default for Args {
             game_dir: supervisor::default_game_dir(),
             tune: true,
             stuck_timeout: 240.0,
-            speed: 30.0,
-            farm_speed: 15.0,
+            speed: 60.0,
+            farm_speed: 60.0,
             fps: 0,
             host: "127.0.0.1".to_string(),
             port: DEFAULT_PORT,
@@ -153,10 +153,10 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--log-dir" => a.log_dir = PathBuf::from(value("--log-dir")?),
             "-v" | "--verbose" => a.verbose = true,
             f if f.starts_with('-') && !command_seen => return Err(format!("unknown option {f}\n\n{HELP}")),
-            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep" | "seeds") => {
+            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep" | "gifts" | "agenda" | "achievements" | "seeds") => {
                 a.command = word.to_string();
                 command_seen = true;
-                if word == "service" || word == "route" || word == "seeds" {
+                if word == "service" || word == "route" || word == "seeds" || word == "agenda" {
                     a.rest = argv[i..].to_vec();
                     break;
                 }
@@ -234,6 +234,86 @@ fn seeds(a: &Args) -> i32 {
         for want in crate::plan::farming::seeds_to_buy(&world, &data, &progress, &knobs, "SeedShop", free, free, &[]) {
             let id = want.id.clone().unwrap_or_default();
             println!("  buy {:>3} {:24} for {}g", want.count, data.objects.name(crate::world::item::bare(&id)), want.budget);
+        }
+        Ok(())
+    };
+    match run(&mut game) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("the bridge is not answering: {e}");
+            1
+        }
+    }
+}
+
+/// The round of visits as it would be planned from the running game: who, with what gift, for how many points.
+fn gifts(a: &Args) -> i32 {
+    let mut game = Client::new(&a.host, a.port, 15.0);
+    let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
+        let world = crate::world::World::parse(&game.state()?);
+        let storage = crate::world::Storage::parse(&game.chests()?);
+        let progress = Progress::parse(&game.progress()?);
+        let data = crate::data::GameData::load(game, None)?;
+        let all = world.with_stored(storage.as_ref());
+        let keep = crate::plan::keep::Keep::build(&all, &data, &progress, storage.is_some());
+        println!("stock {:?}; food {:?}; the one courted: {:?}", keep.stock, keep.food, crate::plan::goals::sweetheart(&progress));
+        for (visit, points) in crate::plan::activities::plan_visits(&all, &data, &progress, &keep, 40) {
+            let f = progress.friend(&visit.npc);
+            let gift = visit.gift.as_ref().map(|g| format!("{} ({:?})", data.objects.name(g), data.social.taste(&visit.npc, g, &data.objects)));
+            println!("  {:10} {:>5}/{:<5} gifts this week {} -> {:>4.0} points with {}", visit.npc, f.map_or(0, |f| f.points), f.map_or(0, |f| f.max), f.map_or(0, |f| f.gifts_week), points, gift.unwrap_or_else(|| "a word".to_string()));
+        }
+        Ok(())
+    };
+    match run(&mut game) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("the bridge is not answering: {e}");
+            1
+        }
+    }
+}
+
+/// The season's agenda as the running game stands, for this season or (`agenda all`) for each of the four from its
+/// first day: what could only be done then, and by when.
+fn agenda(a: &Args) -> i32 {
+    let mut game = Client::new(&a.host, a.port, 15.0);
+    let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
+        let world = crate::world::World::parse(&game.state()?);
+        let storage = crate::world::Storage::parse(&game.chests()?);
+        let progress = Progress::parse(&game.progress()?);
+        let data = crate::data::GameData::load(game, None)?;
+        let seasons: Vec<(crate::world::Season, i64)> = if a.rest.first().map(String::as_str) == Some("all") {
+            crate::world::Season::ALL.iter().map(|s| (*s, 1)).collect()
+        } else {
+            vec![(world.clock.season, world.clock.day)]
+        };
+        for (season, day) in seasons {
+            let mut w = world.clone();
+            w.clock.season = season;
+            w.clock.day = day;
+            let all = w.with_stored(storage.as_ref());
+            println!("{}\n", crate::plan::goals::seasons::say(&w.clock, &crate::plan::goals::seasons::agenda(&w, &all, &data, &progress)).replace(" | ", "\n  ").replace("): ", "):\n  "));
+        }
+        Ok(())
+    };
+    match run(&mut game) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("the bridge is not answering: {e}");
+            1
+        }
+    }
+}
+
+/// Every achievement still to earn in the running game, with how far it has got.
+fn achievements(a: &Args) -> i32 {
+    let mut game = Client::new(&a.host, a.port, 15.0);
+    let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
+        let world = crate::world::World::parse(&game.state()?);
+        let storage = crate::world::Storage::parse(&game.chests()?);
+        let progress = Progress::parse(&game.progress()?);
+        for line in crate::plan::goals::honours::report(&world.with_stored(storage.as_ref()), &progress) {
+            println!("{line}");
         }
         Ok(())
     };
@@ -342,6 +422,9 @@ pub fn main(argv: Vec<String>) -> i32 {
             crate::nav::sim::main(&mut game, &a.rest)
         }
         "keep" => keep(&a),
+        "gifts" => gifts(&a),
+        "agenda" => agenda(&a),
+        "achievements" => achievements(&a),
         "seeds" => seeds(&a),
         _ => play(&a),
     }
@@ -359,8 +442,8 @@ mod tests {
     fn reads_options() {
         let a = parse(&words("--days 3 --no-launch --port=15999 -v --save Rusty_123 --stuck-timeout 60 --speed 4")).unwrap();
         assert_eq!(a.speed, 4.0);
-        assert_eq!(parse(&words("run")).unwrap().speed, 30.0, "thirty times as fast unless told otherwise");
-        assert_eq!(parse(&words("run")).unwrap().farm_speed, 15.0, "and fifteen on the farm");
+        assert_eq!(parse(&words("run")).unwrap().speed, 60.0, "sixty times as fast unless told otherwise");
+        assert_eq!(parse(&words("run")).unwrap().farm_speed, 60.0, "on the farm as everywhere");
         assert!(parse(&words("--speed 500")).unwrap_err().contains("between 1 and 100"));
         assert_eq!(a.days, Some(3));
         assert!(!a.launch && a.verbose);

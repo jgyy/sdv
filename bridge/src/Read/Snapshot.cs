@@ -1,6 +1,7 @@
 // GET /state: what the player can see right now.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Microsoft.Xna.Framework;
@@ -27,7 +28,9 @@ namespace SdvBotBridge
             "ccDoorUnlock", "wizardJunimoNote", "canReadJunimoText", "landslideDone", "ccPantry", "ccCraftsRoom", "ccFishTank",
             "ccBoilerRoom", "ccVault", "ccBulletin", "ccIsComplete", "JojaMember", "jojaVault", "jojaPantry", "willyBoatFixed",
             "willyBackRoomInvitation", "beenToWoods", "guildMember", "museumComplete", "Beat_PK", "seenBoatJourney", "gotGoldenScythe",
-            "hasPickedUpMagicInk",
+            "hasPickedUpMagicInk", "willyBoatHull", "willyBoatAnchor", "willyBoatTicketMachine", "raccoonTreeFallen", "raccoonMovedIn",
+            "TH_Tunnel", "TH_Railroad", "TH_MayorFridge", "TH_SandDragon", "TH_LumberPile", "OpenedSewer", "krobusUnseal",
+            "witchStatueGone", "henchmanGone",
         };
 
         public static JObject State()
@@ -323,6 +326,34 @@ namespace SdvBotBridge
             };
         }
 
+        // the lines kept for the place the farmer stands in (see Here)
+        private static GameLocation keptPlace;
+        private static readonly Dictionary<Vector2, (long sig, string json, string spot)> keptObjects = new Dictionary<Vector2, (long, string, string)>();
+        private static readonly Dictionary<Vector2, (long sig, string json)> keptDirt = new Dictionary<Vector2, (long, string)>();
+        private static string objectsJson, dirtJson;
+        private static int objectsCount, dirtCount;
+        private static long objectsSum, dirtSum;
+        // Each of the two long lists carries a stamp, new whenever the list is written afresh (and never one of an
+        // earlier run of the game: they start from the clock). The bot says which stamps it holds, and a list it holds
+        // already is left out of the answer: on a farm in crop the two were a hundred and fifty thousand characters
+        // at every look, three hundred looks a second, read through by the bot each time while the game stood still
+        // for it.
+        private static long stamp = DateTime.UtcNow.Ticks, objectsStamp, dirtStamp;
+        public static long HeldObjects, HeldDirt;
+
+        /// <summary>A monster as the bot sees it. One that no blade can hurt says so: a mummy struck down lies
+        /// crumbled for ten seconds with its health whole again, and rises unless a blast ends it ("downed"); the
+        /// cavern's armoured bugs and the volcano's spikers take nothing from any blow ("immune").</summary>
+        private static JObject Foe(Monster m)
+        {
+            var o = new JObject { ["name"] = m.Name, ["x"] = m.TilePoint.X, ["y"] = m.TilePoint.Y, ["health"] = m.Health, ["max_health"] = m.MaxHealth };
+            if (m is Mummy mummy && mummy.reviveTimer.Value > 0)
+                o["downed"] = true;
+            if ((m is Bug bug && bug.isArmoredBug.Value) || m is Spiker)
+                o["immune"] = true;
+            return o;
+        }
+
         public static JObject Here(GameLocation loc)
         {
             var o = new JObject
@@ -334,54 +365,123 @@ namespace SdvBotBridge
                 ["width"] = loc.Map?.Layers[0].LayerWidth ?? 0,
                 ["height"] = loc.Map?.Layers[0].LayerHeight ?? 0,
             };
-            var objects = new JArray();
-            var spots = new JArray();
-            foreach (var pair in loc.objects.Pairs)
+            // (the things standing on a farm and its tilled ground are hundreds, looked at a hundred times a second and
+            // changed by a tool's stroke at a time: each one's line is written once and kept until the thing itself
+            // changes. Written out afresh at every look, they were half of what the game's own thread did on the farm)
+            if (!ReferenceEquals(keptPlace, loc))
             {
-                var obj = pair.Value;
-                int x = (int)pair.Key.X, y = (int)pair.Key.Y;
-                string kind = Kind(obj);
-                if (kind == "artifact")
-                {
-                    spots.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = "artifact" });
-                    continue;
-                }
-                if (obj.QualifiedItemId == "(O)SeedSpot")
-                {
-                    spots.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = "seed" });
-                    continue;
-                }
-                objects.Add(new JObject
-                {
-                    ["x"] = x,
-                    ["y"] = y,
-                    ["id"] = obj.QualifiedItemId,
-                    ["name"] = obj.Name,
-                    ["kind"] = kind,
-                    ["ready"] = obj.readyForHarvest.Value,
-                    ["minutes"] = obj.MinutesUntilReady,
-                    ["held"] = obj.heldObject.Value?.QualifiedItemId,
-                    ["bait"] = obj is CrabPot pot && pot.bait.Value != null,
-                });
+                keptPlace = loc;
+                keptObjects.Clear();
+                keptDirt.Clear();
+                objectsJson = dirtJson = null;
             }
-            o["objects"] = objects;
-            var dirt = new JArray();
+            var spots = new JArray();
+            unchecked
+            {
+                long sum = 0;
+                int n = 0;
+                bool changed = false;
+                foreach (var pair in loc.objects.Pairs)
+                {
+                    var obj = pair.Value;
+                    long sig = 17;
+                    sig = sig * 31 + (obj.QualifiedItemId?.GetHashCode() ?? 0);
+                    sig = sig * 31 + (obj.readyForHarvest.Value ? 1 : 0);
+                    sig = sig * 31 + obj.MinutesUntilReady;
+                    sig = sig * 31 + (obj.heldObject.Value?.QualifiedItemId?.GetHashCode() ?? 0);
+                    sig = sig * 31 + (obj.IsSpawnedObject ? 1 : 0);
+                    sig = sig * 31 + (obj is CrabPot pot && pot.bait.Value != null ? 1 : 0);
+                    if (!keptObjects.TryGetValue(pair.Key, out var was) || was.sig != sig)
+                    {
+                        int x = (int)pair.Key.X, y = (int)pair.Key.Y;
+                        string kind = Kind(obj);
+                        string spot = kind == "artifact" ? "artifact" : obj.QualifiedItemId == "(O)SeedSpot" ? "seed" : null;
+                        string json = spot != null ? null : new JObject
+                        {
+                            ["x"] = x,
+                            ["y"] = y,
+                            ["id"] = obj.QualifiedItemId,
+                            ["name"] = obj.Name,
+                            ["kind"] = kind,
+                            ["ready"] = obj.readyForHarvest.Value,
+                            ["minutes"] = obj.MinutesUntilReady,
+                            ["held"] = obj.heldObject.Value?.QualifiedItemId,
+                            ["bait"] = obj is CrabPot p2 && p2.bait.Value != null,
+                        }.ToString(Newtonsoft.Json.Formatting.None);
+                        was = (sig, json, spot);
+                        keptObjects[pair.Key] = was;
+                        changed = true;
+                    }
+                    if (was.spot != null)
+                        spots.Add(new JObject { ["x"] = (int)pair.Key.X, ["y"] = (int)pair.Key.Y, ["kind"] = was.spot });
+                    sum += sig * (((long)pair.Key.X * 7919) ^ ((long)pair.Key.Y * 104729) ^ 0x5bd1e995);
+                    n++;
+                }
+                if (changed || objectsJson == null || n != objectsCount || sum != objectsSum)
+                {
+                    // (a thing taken away leaves its line behind: the kept lines are those of what stands now)
+                    if (keptObjects.Count != n)
+                        foreach (var gone in keptObjects.Keys.Where(v => !loc.objects.ContainsKey(v)).ToList())
+                            keptObjects.Remove(gone);
+                    var sb = new System.Text.StringBuilder(n * 140 + 2).Append('[');
+                    bool first = true;
+                    foreach (var pair in loc.objects.Pairs)
+                    {
+                        if (!keptObjects.TryGetValue(pair.Key, out var line) || line.json == null)
+                            continue;
+                        if (!first)
+                            sb.Append(',');
+                        sb.Append(line.json);
+                        first = false;
+                    }
+                    objectsJson = sb.Append(']').ToString();
+                    objectsCount = n;
+                    objectsSum = sum;
+                    objectsStamp = ++stamp;
+                }
+            }
+            o["objects_v"] = objectsStamp;
+            if (HeldObjects != objectsStamp)
+                o["objects"] = new JRaw(objectsJson);
             var trees = new JArray();
             var grass = new JArray();
+            long dirtTotal = 0;
+            int dirtSeen = 0;
+            bool dirtChanged = false;
             foreach (var pair in loc.terrainFeatures.Pairs)
             {
                 int x = (int)pair.Key.X, y = (int)pair.Key.Y;
                 switch (pair.Value)
                 {
                     case HoeDirt hd:
-                        dirt.Add(new JObject
+                        unchecked
                         {
-                            ["x"] = x,
-                            ["y"] = y,
-                            ["watered"] = hd.isWatered(),
-                            ["fertilizer"] = hd.fertilizer.Value ?? "",
-                            ["crop"] = hd.crop == null ? null : CropJson(hd),
-                        });
+                            long sig = 17 + hd.state.Value;
+                            sig = sig * 31 + (hd.fertilizer.Value?.GetHashCode() ?? 0);
+                            var crop = hd.crop;
+                            if (crop != null)
+                            {
+                                sig = sig * 31 + (crop.netSeedIndex.Value?.GetHashCode() ?? 0);
+                                sig = sig * 31 + crop.currentPhase.Value;
+                                sig = sig * 31 + crop.dayOfCurrentPhase.Value;
+                                sig = sig * 31 + (crop.fullyGrown.Value ? 1 : 0) + (crop.dead.Value ? 2 : 0) + (crop.raisedSeeds.Value ? 4 : 0) + 8;
+                            }
+                            if (!keptDirt.TryGetValue(pair.Key, out var was) || was.sig != sig)
+                            {
+                                was = (sig, new JObject
+                                {
+                                    ["x"] = x,
+                                    ["y"] = y,
+                                    ["watered"] = hd.isWatered(),
+                                    ["fertilizer"] = hd.fertilizer.Value ?? "",
+                                    ["crop"] = hd.crop == null ? null : CropJson(hd),
+                                }.ToString(Newtonsoft.Json.Formatting.None));
+                                keptDirt[pair.Key] = was;
+                                dirtChanged = true;
+                            }
+                            dirtTotal += sig * (((long)x * 7919) ^ ((long)y * 104729) ^ 0x5bd1e995);
+                            dirtSeen++;
+                        }
                         break;
                     // (a felled tree's stump stands until the axe takes it too: told apart, as no tapper goes on it)
                     case Tree t:
@@ -395,7 +495,30 @@ namespace SdvBotBridge
                         break;
                 }
             }
-            o["dirt"] = dirt;
+            if (dirtChanged || dirtJson == null || dirtSeen != dirtCount || dirtTotal != dirtSum)
+            {
+                if (keptDirt.Count != dirtSeen)
+                    foreach (var gone in keptDirt.Keys.Where(v => !(loc.terrainFeatures.TryGetValue(v, out var tf) && tf is HoeDirt)).ToList())
+                        keptDirt.Remove(gone);
+                var sb = new System.Text.StringBuilder(dirtSeen * 200 + 2).Append('[');
+                bool first = true;
+                foreach (var pair in loc.terrainFeatures.Pairs)
+                {
+                    if (!(pair.Value is HoeDirt) || !keptDirt.TryGetValue(pair.Key, out var line))
+                        continue;
+                    if (!first)
+                        sb.Append(',');
+                    sb.Append(line.json);
+                    first = false;
+                }
+                dirtJson = sb.Append(']').ToString();
+                dirtCount = dirtSeen;
+                dirtSum = dirtTotal;
+                dirtStamp = ++stamp;
+            }
+            o["dirt_v"] = dirtStamp;
+            if (HeldDirt != dirtStamp)
+                o["dirt"] = new JRaw(dirtJson);
             o["trees"] = trees;
             o["grass"] = grass;
             // bushes with berries to shake off
@@ -411,7 +534,11 @@ namespace SdvBotBridge
                 ["kind"] = ClumpKind(c.parentSheetIndex.Value),
             }));
             o["npcs"] = new JArray(loc.characters.Where(c => c is not Monster).Select(c => new JObject { ["name"] = c.Name, ["x"] = c.TilePoint.X, ["y"] = c.TilePoint.Y, ["villager"] = c.IsVillager }));
-            o["monsters"] = new JArray(loc.characters.OfType<Monster>().Select(m => new JObject { ["name"] = m.Name, ["x"] = m.TilePoint.X, ["y"] = m.TilePoint.Y, ["health"] = m.Health, ["max_health"] = m.MaxHealth }));
+            o["monsters"] = new JArray(loc.characters.OfType<Monster>().Select(Foe));
+            // (the Night Market's submarine: under water its door is shut, and a line can be cast, or the lever asked
+            // to rise, only on the bottom with the curtain drawn back from the pool)
+            if (loc is StardewValley.Locations.Submarine boat)
+                o["submarine"] = new JObject { ["submerged"] = boat.submerged.Value, ["ascending"] = boat.ascending.Value, ["fishable"] = boat.canFishHere() };
             o["animals"] = new JArray(loc.animals.Values.Select(a => new JObject
             {
                 ["name"] = a.displayName,

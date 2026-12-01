@@ -13,6 +13,7 @@ pub mod mine;
 pub mod plot;
 pub mod quest;
 pub mod fest;
+pub mod town;
 
 pub use errands::{bus, crabpot, craft, donate, livestock, shop, social, tapper, upkeep};
 
@@ -96,6 +97,10 @@ pub trait Task {
     /// Does it depend on the errands queued before it (a dish waiting for the trip that buys its flour)? Then it is
     /// not moved ahead of them.
     fn keeps_order(&self) -> bool {
+        false
+    }
+    /// The day's one great errand: before all else, the farm's own round included.
+    fn foremost(&self) -> bool {
         false
     }
     /// A chance to handle a menu the task opened (a shop, a bundle note); `None` leaves it to the usual handling.
@@ -491,11 +496,17 @@ pub fn place(slot: i64, at: Pos) -> Step {
 /// Wait while the player is busy (a tool swing, an animation, a walk).
 pub fn busy(world: &World) -> Option<Step> {
     if world.player.using_tool || world.player.walking || !world.player.can_move {
-        Some(Step::Wait(0.1))
+        // (the look is answered the moment the swing or the walk ends, or the farmer can move again: the wait is only
+        // how long one that never ends goes unseen. Asked every tenth of a second, a swing was five looks, and the
+        // game stood still for each. With a monster about it does not wait, and neither does the farmer)
+        Some(Step::Wait(if world.here.monsters.iter().any(|m| m.health > 0) { 0.1 } else { BUSY }))
     } else {
         None
     }
 }
+
+/// The wait for a swing or a walk to end, with nothing about to hurry it (the bridge wakes the look when it ends).
+const BUSY: f64 = 0.5;
 
 /// Before a place opens: the wait is spent walking up to its door, not standing where the errand found the farmer
 /// (an errand begun an hour early stood that hour out on the farm, then walked an hour more). `goto` is the errand's
@@ -547,6 +558,13 @@ impl Task for Sequence {
             }
         }
         Step::Done
+    }
+
+    /// (Whatever holds another task says so for it: with the question left unanswered by an errand's wrapping, the
+    /// bot took the line in the water for one left behind and reeled it in at every look. A legend's evening on its
+    /// bank was forty-four casts and not one bite, night after night.)
+    fn fishes(&self) -> bool {
+        self.tasks.first().is_some_and(|t| t.fishes())
     }
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
@@ -648,6 +666,10 @@ impl Task for Waits {
 
     fn name(&self) -> String {
         self.task.name()
+    }
+
+    fn fishes(&self) -> bool {
+        self.task.fishes()
     }
 
     fn place(&self) -> Option<String> {

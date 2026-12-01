@@ -46,8 +46,11 @@ namespace SdvBotBridge
         /// <summary>Updates run in the last frame (the speed actually reached).</summary>
         public static int LastFrame = 1;
         /// <summary>The share of a frame the updates (and the talk with the bot between them) may take: the rest is
-        /// the picture's.</summary>
-        private const double BudgetShare = 0.6;
+        /// the picture's. (At six tenths a game asked for sixty times the speed reached thirty: the updates, the
+        /// answers to the bot and the waits for its word filled the share and the rest of each frame was slept away.
+        /// When the picture needs more than is left, a few pictures a second are dropped: the game's own loop makes
+        /// up the updates.)</summary>
+        private const double BudgetShare = 0.85;
         /// <summary>One update as the game sees it: a sixtieth of a second, whatever the frame rate.</summary>
         private static readonly TimeSpan Step = TimeSpan.FromTicks(166667);
         private const double StepMs = 1000.0 / 60.0;
@@ -276,16 +279,22 @@ namespace SdvBotBridge
             }
         }
 
-        /// <summary>May the game be hurried at all right now? (Not without a world, nor through the night and its
-        /// screens: the day's save runs from one.)</summary>
+        /// <summary>May the game be hurried at all right now? Not without a world, nor through the fade into the night
+        /// (the new day is worked out in it). The night's own screens are hurried like the day: the tally of what
+        /// was shipped, the levels gained and the save are timers on the game's clock (three and a half seconds for
+        /// the tally to appear, two before the date turns, one and a half of "saved", two more at the end), and at
+        /// the game's own pace they were ten seconds of every thirty-eight-second day. The save itself is written in
+        /// one long update whatever the pace, and while it is written SMAPI holds its events back and nothing is run
+        /// from here.</summary>
         private static bool Safe()
         {
             if (!Context.IsWorldReady || Game1.player == null || Game1.currentLocation == null)
                 return false;
-            if (Game1.gameMode != Game1.playingGameMode || Game1.newDay || Game1.showingEndOfNightStuff)
-                return false;
             var menu = Game1.activeClickableMenu;
-            return !(menu is SaveGameMenu || menu is ShippingMenu || menu is LevelUpMenu || menu is TitleMenu);
+            bool night = menu is SaveGameMenu || menu is ShippingMenu || menu is LevelUpMenu;
+            if (Game1.gameMode != Game1.playingGameMode || Game1.newDay || (Game1.showingEndOfNightStuff && !night))
+                return false;
+            return !(menu is TitleMenu);
         }
 
         /// <summary>Moments the bot was tuned to meet at normal speed (its waits count double there): a menu open, a
@@ -314,7 +323,9 @@ namespace SdvBotBridge
                 return -1;
             var p = Game1.player;
             int mark = Game1.activeClickableMenu?.GetType().GetHashCode() ?? 0;
-            mark = mark * 31 + (Game1.eventUp ? 1 : 0) + (Game1.newDay ? 2 : 0) + (p.controller != null ? 4 : 0);
+            // (and the end of a tool's swing, and the farmer free to move again: the bot waits those out in one look,
+            // where it used to ask every tenth of a second whether the swing was over)
+            mark = mark * 31 + (Game1.eventUp ? 1 : 0) + (Game1.newDay ? 2 : 0) + (p.controller != null ? 4 : 0) + (p.UsingTool ? 8 : 0) + (p.CanMove ? 16 : 0);
             mark = mark * 31 + (Game1.currentLocation?.NameOrUniqueName.GetHashCode() ?? 0);
             mark = mark * 31 + Fishing.Phase().GetHashCode();
             mark = mark * 31 + p.health;

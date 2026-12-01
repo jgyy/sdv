@@ -88,6 +88,15 @@ impl Weather {
 
 /// Food worth no more than this is a meal rather than a thing to sell.
 pub const MEAL_PRICE: i64 = 150;
+/// ... and for a farm with this much gold, any dish is: its dives ended on floor 141 "hurt, with nothing to eat",
+/// four million in the purse and a pizza worth three hundred too dear to bite into.
+pub const RICH_MEALS: i64 = 200_000;
+pub const RICH_MEAL_PRICE: i64 = 1500;
+
+/// What a meal may be worth, by the gold at hand.
+pub fn meal_price(money: i64) -> i64 {
+    if money >= RICH_MEALS { RICH_MEAL_PRICE } else { MEAL_PRICE }
+}
 
 /// The in-game date and time.
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +210,8 @@ pub struct Player {
     pub health: i64,
     pub max_health: i64,
     pub money: i64,
+    /// all the gold carried; `money` is what of it may be spent (less while some is held back for a purpose)
+    pub purse: i64,
     /// the selected inventory slot
     pub slot: i64,
     pub can_move: bool,
@@ -298,6 +309,8 @@ pub struct Fishing {
     pub phase: String,
     pub power: f64,
     pub bar: Option<Bar>,
+    /// the fish on the line in the minigame (its bare id; empty when the bridge does not say)
+    pub fish: String,
 }
 
 /// The fishing minigame's state, in the game's own units (pixels on a 568-pixel track, 0 at the top).
@@ -394,6 +407,19 @@ pub struct Being {
     pub health: i64,
     /// a villager (the other beings in `npcs` are horses, pets, children)
     pub villager: bool,
+    /// a monster struck down that only a blast ends: a mummy lying crumbled (its health reads nought meanwhile, and
+    /// in ten seconds it stands again, whole)
+    pub downed: bool,
+}
+
+/// The Night Market's submarine as it is now: under water (its door shut from the moment it dives), on its way up,
+/// and lying on the bottom with the curtain drawn back from its pool (only then can a line be cast, or the lever ask
+/// to rise).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Boat {
+    pub submerged: bool,
+    pub ascending: bool,
+    pub fishable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -423,6 +449,8 @@ pub struct Place {
     pub farm: bool,
     /// the Mines' floor (1..120), Skull Cavern from 121; 0 elsewhere
     pub mine_level: i64,
+    /// the Night Market's submarine, when the farmer stands in it
+    pub boat: Boat,
     pub width: i64,
     pub height: i64,
     pub objects: Vec<Thing>,
@@ -518,6 +546,49 @@ impl Storage {
     }
 }
 
+/// The place's two long lists as last read whole, each with the bridge's stamp on it: (the things' stamp, the things,
+/// the tilled ground's stamp, the ground).
+type Kept = (i64, Vec<Thing>, i64, Vec<Dirt>);
+
+thread_local! {
+    /// A farm in crop is a hundred and fifty thousand characters of things and tilled ground at every look, and
+    /// hardly any of it changes from one look to the next. The bridge stamps each list anew when it changes, the bot
+    /// says which stamps it holds ([`held`]), and a list held already is left out of the answer and filled in from
+    /// here.
+    static KEPT: std::cell::RefCell<Kept> = const { std::cell::RefCell::new((0, Vec::new(), 0, Vec::new())) };
+}
+
+/// The stamps of the lists held, for the next look's asking: (things, tilled ground).
+pub fn held() -> (i64, i64) {
+    KEPT.with(|k| {
+        let k = k.borrow();
+        (k.0, k.2)
+    })
+}
+
+/// One of the place's long lists: read from the answer (and kept, when it bears a stamp), or, left out of an answer
+/// that bears the stamp of the list held, that list again.
+fn kept<T: Clone>(list: &Value, stamp: &Value, slot: impl Fn(&mut Kept) -> (&mut i64, &mut Vec<T>), read: impl Fn(&[Value]) -> Vec<T>) -> Vec<T> {
+    let stamp = stamp.as_i64();
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        let (held, items) = slot(&mut k);
+        if list.is_null() && stamp.is_some() {
+            // (left out: the bridge does so only for the stamp it was told, which is the one held)
+            if stamp != Some(*held) {
+                crate::log_warning!(crate::logging::Logger::new("sdvbot.world"), "a list left out of the state bears stamp {stamp:?}, and the one held is {held}: read as it was");
+            }
+            return items.clone();
+        }
+        let read = read(list.list());
+        if let Some(v) = stamp {
+            *held = v;
+            *items = read.clone();
+        }
+        read
+    })
+}
+
 /// Everything the bot reads before a decision.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
@@ -590,6 +661,7 @@ impl World {
                 health: p["health"].int(),
                 max_health: p["max_health"].int_or(100),
                 money: p["money"].int(),
+                purse: p["money"].int(),
                 slot: p["slot"].int(),
                 can_move: p["can_move"].flag(),
                 using_tool: p["using_tool"].flag(),
@@ -651,33 +723,33 @@ impl World {
                     motion: bar["motion"].int(),
                     sink: bar["sink"].float(),
                 }),
+                fish: crate::world::item::bare(&bar["fish_id"].text()).to_string(),
             },
             here: Place {
                 name: h["name"].text(),
                 outdoors: h["outdoors"].flag(),
                 farm: h["farm"].flag(),
                 mine_level: h["mine_level"].int(),
+                boat: Boat { submerged: h["submarine"]["submerged"].flag(), ascending: h["submarine"]["ascending"].flag(), fishable: h["submarine"]["fishable"].flag() },
                 width: h["width"].int(),
                 height: h["height"].int(),
-                objects: h["objects"]
-                    .list()
-                    .iter()
-                    .map(|o| Thing {
-                        x: o["x"].int(),
-                        y: o["y"].int(),
-                        id: o["id"].text(),
-                        name: o["name"].text(),
-                        kind: o["kind"].text(),
-                        ready: o["ready"].flag(),
-                        minutes: o["minutes"].int(),
-                        held: o["held"].as_str().map(str::to_string),
-                        bait: o["bait"].flag(),
-                    })
-                    .collect(),
-                dirt: h["dirt"]
-                    .list()
-                    .iter()
-                    .map(|d| Dirt {
+                objects: kept(&h["objects"], &h["objects_v"], |k| (&mut k.0, &mut k.1), |list| {
+                    list.iter()
+                        .map(|o| Thing {
+                            x: o["x"].int(),
+                            y: o["y"].int(),
+                            id: o["id"].text(),
+                            name: o["name"].text(),
+                            kind: o["kind"].text(),
+                            ready: o["ready"].flag(),
+                            minutes: o["minutes"].int(),
+                            held: o["held"].as_str().map(str::to_string),
+                            bait: o["bait"].flag(),
+                        })
+                        .collect()
+                }),
+                dirt: kept(&h["dirt"], &h["dirt_v"], |k| (&mut k.2, &mut k.3), |list| {
+                    list.iter().map(|d| Dirt {
                         x: d["x"].int(),
                         y: d["y"].int(),
                         watered: d["watered"].flag(),
@@ -698,7 +770,8 @@ impl World {
                             }
                         }),
                     })
-                    .collect(),
+                    .collect()
+                }),
                 trees: h["trees"]
                     .list()
                     .iter()
@@ -713,12 +786,12 @@ impl World {
                 npcs: h["npcs"]
                     .list()
                     .iter()
-                    .map(|n| Being { name: n["name"].text(), x: n["x"].int(), y: n["y"].int(), health: 0, villager: n["villager"].flag() })
+                    .map(|n| Being { name: n["name"].text(), x: n["x"].int(), y: n["y"].int(), health: 0, villager: n["villager"].flag(), downed: false })
                     .collect(),
                 monsters: h["monsters"]
                     .list()
                     .iter()
-                    .map(|n| Being { name: n["name"].text(), x: n["x"].int(), y: n["y"].int(), health: n["health"].int(), villager: false })
+                    .map(|n| Being { name: n["name"].text(), x: n["x"].int(), y: n["y"].int(), health: if n["downed"].flag() || n["immune"].flag() { 0 } else { n["health"].int() }, villager: false, downed: n["downed"].flag() })
                     .collect(),
                 animals: h["animals"]
                     .list()
@@ -797,6 +870,24 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_list_left_out_is_the_one_held() {
+        let full = World::parse(&json!({"here": {"objects_v": 7, "objects": [{"x": 1, "y": 2, "name": "Chest", "kind": "chest"}], "dirt_v": 9, "dirt": [{"x": 3, "y": 4, "watered": true}]}}));
+        assert_eq!(held(), (7, 9));
+        // the bridge leaves out the lists whose stamps it was told: they are the ones held
+        let lean = World::parse(&json!({"here": {"objects_v": 7, "dirt_v": 9}}));
+        assert_eq!((lean.here.objects.len(), lean.here.dirt.len()), (1, 1));
+        assert_eq!((&lean.here.objects, &lean.here.dirt), (&full.here.objects, &full.here.dirt));
+        // a list that changed comes whole under a new stamp, and is the one held from then on
+        let moved = World::parse(&json!({"here": {"objects_v": 8, "objects": [], "dirt_v": 9}}));
+        assert!(moved.here.objects.is_empty() && moved.here.dirt.len() == 1);
+        assert_eq!(held(), (8, 9));
+        // a state with no stamps (an older bridge's, a test's) is read as it stands and replaces nothing held
+        let plain = World::parse(&json!({"here": {}}));
+        assert!(plain.here.objects.is_empty() && plain.here.dirt.is_empty());
+        assert_eq!(held(), (8, 9));
+    }
+
     #[test]
     fn two_chests_are_one_store() {
         let v = serde_json::json!({"chests": [

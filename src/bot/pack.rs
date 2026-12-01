@@ -28,7 +28,15 @@ impl Bot {
                 }
             }
         }
-        if needs.is_empty() || self.look_in_chest().is_err() {
+        if self.look_in_chest().is_err() {
+            return None;
+        }
+        // and the gifts of the day's visits: carried from the morning on, whoever is met on an errand's way is handed
+        // theirs (a word on the way gave a gift only when one happened to be carried, which was never)
+        let gifts = self.gifts_to_pack(world);
+        let with_gifts = !gifts.is_empty();
+        needs.extend(gifts.into_iter().filter(|(id, _)| !needs.iter().any(|(n, _)| n == id)).collect::<Vec<_>>());
+        if needs.is_empty() {
             return None;
         }
         let storage = self.storage.as_ref()?;
@@ -54,6 +62,9 @@ impl Bot {
         for (id, _) in &chosen {
             self.mem.failed(&format!("packed:{id}"), 1);
         }
+        if with_gifts {
+            self.mem.failed(GIFTS_PACKED, 1);
+        }
         Some(Box::new(Sequence { label: "pack for the day's errands".to_string(), tasks: vec![Box::new(Fetch::optional(chosen))] }))
     }
 }
@@ -72,6 +83,7 @@ impl Bot {
         let mut away: Vec<usize> = Vec::new();
         let mut stops: Vec<Stop> = Vec::new();
         let mut best_steps = crate::nav::travel::NO_WAY;
+        let animals_wait = self.queue.iter().any(|t| t.name() == "tend the animals");
         for (i, task) in self.queue.iter().enumerate() {
             if too_early(task.as_ref(), now) {
                 continue;
@@ -139,12 +151,15 @@ impl Bot {
             // (and whatever is done in the house while the farmer is on the farm, or the other way: the gift box in
             // the farmhouse, twenty steps from the chest, was left for a quest's walk to town and never opened)
             let at_home = |p: &str| matches!(p, "Farm" | "FarmHouse");
-            let home = at_home(&here) && (steps == 0 || task.place().is_some_and(|p| at_home(&p)));
+            // (in a coop or a barn the farmer is at home too: the animals' round, made first now, ends inside one, and
+            // from there the chores were no longer "the farm's own round": a morning's foraging went ahead of them)
+            let on_farm = at_home(&here) || here.starts_with("Coop") || here.starts_with("Barn");
+            let home = on_farm && (steps == 0 || task.place().is_some_and(|p| at_home(&p)));
             // (not the journal's rounds: a round of deliveries has no place of its own, and counted as "done right
             // here" it left for Robin's ahead of the machines and the coop, which were walked back for)
             // (the farm's own round only while the farmer is there: named first from anywhere, the television pulled
             // the farmer home from Clint's at two and out again to the beach)
-            let round = farm(task.name()) && at_home(&here);
+            let round = farm(task.name()) && on_farm;
             let first = round || (home && !task.for_quest());
             // (a quest's errand goes ahead of others unless they are much the nearer: with the Guild thirty steps off, a
             // delivery in town was walked first, and then an hour back for the sword)
@@ -157,12 +172,18 @@ impl Bot {
             // shop's errand is lost for the day. A delivery round due since one o'clock was walked first, twice, while
             // Clint's counter shut at four on the ore and the axe. The least time to spare first; none at all, last)
             let spare = task.deadline().map_or(0, |d| crate::world::minutes_of(d) - crate::world::minutes_of(now) - walk);
-            let shuts = urgent && task.start_by() == task.deadline();
+
+            // (the day's great errand, once the animals have been seen to)
+            let foremost = task.foremost() && !animals_wait;
+            let shuts = (urgent && task.start_by() == task.deadline()) || foremost;
             // (a shop that will have shut by the time the walk there is done is not walked to: from Robin's at ten to
             // four, Willy's counter an hour and ten minutes off was set out for, and reached as it shut at five)
             // (nor is work that only lasts until its hour walked to for the little of it left: the morning's clearing,
             // an hour from its end and half an hour's walk away)
             let work = task.deadline().is_some() && task.start_by().is_none() && steps > 0 && steps < crate::nav::travel::NO_WAY;
+            // (the day's great errand is never "too late" by this reckoning: it waits at its door for the hour, and
+            // ranks as the shop with the least time to spare)
+            let spare = if foremost { spare.clamp(TOO_LATE, TOO_LATE + 1) } else { spare };
             if (shuts && steps > 0 && spare < TOO_LATE) || (work && spare < WORTH_COMING) {
                 late.push(i);
                 continue;
@@ -363,6 +384,57 @@ impl Bot {
 }
 
 impl Bot {
+    /// About to leave the farm for an errand elsewhere with the pack all but full: room for the day is made first,
+    /// while the chests and the bin are at hand. (Marnie's hay, one stack of it, was refused to a full pack three
+    /// mornings in a fortnight; Clint's geodes and ore likewise. Once an hour at most: a pack that cannot be emptied
+    /// is not tried for ever.)
+    pub(super) fn room_to_leave(&mut self, world: &World) -> Option<Box<dyn Task>> {
+        let home = |p: &str| matches!(p, "Farm" | "FarmHouse");
+        if !home(&world.player.location) || world.free_slots() >= crate::plan::DAY_ROOM {
+            return None;
+        }
+        let away = self.queue.front()?.place().is_some_and(|p| !home(&p));
+        let key = format!("room:{}", world.clock.time / 100);
+        if !away || self.mem.given_up(&key) {
+            return None;
+        }
+        self.mem.failed(&key, 1);
+        let mut keep = crate::plan::keep::Keep::build(world, self.data.as_ref()?, &self.progress, self.storage.is_some());
+        keep.discount(self.storage.as_ref());
+        Some(Box::new(crate::tasks::upkeep::Tidy::with_room(keep, crate::plan::DAY_ROOM)))
+    }
+}
+
+/// Game minutes between one word on the way and the next begun.
+const CHAT_GAP: i64 = 10;
+
+/// Noted once the day's gifts have been packed.
+const GIFTS_PACKED: &str = "gifts packed";
+
+impl Bot {
+    /// The gifts the day's round of visits would be made with, as the chest and the pack stand: (bare id, how many),
+    /// the kinds a round's fetch would take.
+    fn gifts_to_pack(&self, world: &World) -> Vec<(String, i64)> {
+        let (Some(data), Some(storage)) = (self.data.as_ref(), self.storage.as_ref()) else { return Vec::new() };
+        if self.mem.given_up(GIFTS_PACKED) || world.clock.festival.is_some() {
+            return Vec::new();
+        }
+        let all = world.with_stored(Some(storage));
+        let keep = crate::plan::keep::Keep::build(&all, data, &self.progress, true);
+        let mut out: Vec<(String, i64)> = Vec::new();
+        for (visit, _) in crate::plan::activities::plan_visits(&all, data, &self.progress, &keep, crate::plan::activities::ROUND) {
+            let Some(gift) = visit.gift else { continue };
+            match out.iter_mut().find(|(id, _)| *id == gift) {
+                Some((_, n)) => *n += 1,
+                None => out.push((gift, 1)),
+            }
+        }
+        out.truncate(crate::plan::GIFT_SLOTS);
+        out
+    }
+}
+
+impl Bot {
     /// A villager close by who still wants today's talk: a word with them before the task goes on.
     pub(super) fn chat_on_the_way(&mut self, world: &World) {
         let Some(task) = self.current.as_ref() else { return };
@@ -388,6 +460,13 @@ impl Bot {
             self.mem.failed(&far, 1);
             return;
         }
+        // (one at a time: in a full Saloon seven were stopped for within a second, each on top of the last, and the
+        // first four, the one courted among them with her gift, timed out underneath unspoken to, struck off for the day)
+        let turn = format!("chat:{}", crate::world::minutes_of(world.clock.time) / CHAT_GAP);
+        if self.mem.given_up(&turn) {
+            return;
+        }
+        self.mem.failed(&turn, 1);
         self.chatted.insert(visit.npc.clone());
         log_info!(LOG, "on the way: a word with {} (gift {:?})", visit.npc, visit.gift);
         let until = crate::world::time_of(crate::world::minutes_of(world.clock.time) + crate::tasks::social::PASSING_MINUTES);
@@ -447,7 +526,7 @@ pub(super) fn block_cap(later: &[Box<dyn Task>]) -> Option<i64> {
 }
 
 /// The farm's own round, by the names its errands begin with: done before anything else.
-pub(super) const FARM_FIRST: [&str; 5] = ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for"];
+pub(super) const FARM_FIRST: [&str; 6] = ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for", "tend the animals"];
 
 /// How long before its hour a morning shop's errand sets off (hhmm): the town's errands are walked to and waited for
 /// at their doors before the day's long block begins. (Begun first, a trip down the Mines was cut at two for the

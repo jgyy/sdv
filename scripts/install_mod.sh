@@ -55,6 +55,28 @@ mkdir -p "$TARGET"
 cp "$OUT/SdvBotBridge.dll" "$TARGET/"
 cp "$REPO/bridge/manifest.json" "$TARGET/"
 
+# SMAPI listens for console commands on a thread of its own. Started by the bot there is no terminal (stdin is
+# /dev/null), every read comes back empty at once, and that thread spins a whole core for as long as the game runs
+# (seen: 96% of one, two fifths of it in the kernel). SMAPI's own switch for it, in its user settings, which outlive
+# its updates. The bot uses none of the console's commands.
+SMAPI_USER="$GAME_DIR/smapi-internal/config.user.json"
+if command -v python3 >/dev/null 2>&1; then
+    python3 - "$SMAPI_USER" <<'PY' || true
+import json, os, sys
+path = sys.argv[1]
+try:
+    settings = json.load(open(path)) if os.path.exists(path) else {}
+except Exception:
+    sys.exit(0)  # (hand-edited, with comments: left alone)
+if settings.get("ListenForConsoleInput") is not False:
+    settings["ListenForConsoleInput"] = False
+    with open(path, "w") as out:
+        json.dump(settings, out, indent=2)
+        out.write("\n")
+    print("SMAPI's console input is switched off (without a terminal it spins a core)")
+PY
+fi
+
 # A manifest's UniqueID (SMAPI allows comments in manifests, so no strict JSON parser).
 unique_id() {
     grep -oiE '"UniqueID"[[:space:]]*:[[:space:]]*"[^"]*"' "$1" | head -n1 | sed -E 's/.*:[[:space:]]*"([^"]*)"/\1/'

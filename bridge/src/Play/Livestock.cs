@@ -41,12 +41,15 @@ namespace SdvBotBridge
                 ["x"] = a.TilePoint.X,
                 ["y"] = a.TilePoint.Y,
                 ["petted"] = a.wasPet.Value,
+                ["fullness"] = a.fullness.Value,
+                ["happiness"] = a.happiness.Value,
+                ["friendship"] = a.friendshipTowardFarmer.Value,
                 ["adult"] = a.isAdult(),
                 ["produce"] = !string.IsNullOrEmpty(a.currentProduce.Value),
             }));
             // the stable: days of building left (0: standing), or none
             var stable = farm.buildings.FirstOrDefault(b => b.buildingType.Value == "Stable");
-            return new JObject { ["buildings"] = buildings, ["animals"] = animals, ["stable"] = stable == null ? null : System.Math.Max(stable.daysOfConstructionLeft.Value, 0) };
+            return new JObject { ["buildings"] = buildings, ["animals"] = animals, ["hay"] = farm.piecesOfHay.Value, ["hay_room"] = farm.GetHayCapacity(), ["stable"] = stable == null ? null : System.Math.Max(stable.daysOfConstructionLeft.Value, 0) };
         }
 
         /// <summary>The building standing on another's doorstep, if one does.</summary>

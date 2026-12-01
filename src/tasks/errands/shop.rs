@@ -75,6 +75,9 @@ fn walk_to_counter(location: &str, counter: Pos, front: Option<Pos>) -> GoTo {
 const COUNTER_TRIES: i64 = 12;
 const COUNTER_TICKS: i64 = 90;
 
+/// Shops kept from no counter: (shop, the villager spoken to).
+const KEEPERS: [(&str, &str); 1] = [("ShadowShop", "Krobus")];
+
 pub struct Shopping {
     pub shop: &'static Shop,
     pub wants: Vec<Want>,
@@ -94,11 +97,9 @@ impl Shopping {
     fn counter(&self, ctx: &mut Ctx) -> Option<Pos> {
         let grid = ctx.grid(self.shop.location).ok()?;
         let pos = ctx.world.player.pos();
-        grid.actions
-            .iter()
-            .filter(|(_, _, a)| self.shop.is_counter(a))
-            .map(|(x, y, _)| (*x, *y))
-            .min_by_key(|p| distance(pos, *p))
+        let at = grid.actions.iter().filter(|(_, _, a)| self.shop.is_counter(a)).map(|(x, y, _)| (*x, *y)).min_by_key(|p| distance(pos, *p));
+        // (a shop with no counter is its keeper: Krobus in the sewer sells from where he stands)
+        at.or_else(|| KEEPERS.iter().find(|(shop, _)| *shop == self.shop.id).and_then(|(_, keeper)| ctx.npc_at(keeper).ok().flatten()).filter(|(place, _)| place == self.shop.location).map(|(_, at)| at))
     }
 
     fn shop_menu(&mut self, menu: &Menu, money: i64) -> Step {

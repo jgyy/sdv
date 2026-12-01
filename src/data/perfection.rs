@@ -84,6 +84,10 @@ pub struct Friend {
     pub met: bool,
 }
 
+/// The points the one dated is courted to (ten hearts), and a spouse (thirteen).
+pub const DATING_POINTS: i64 = 2500;
+pub const SPOUSE_POINTS: i64 = 3250;
+
 impl Friend {
     pub fn hearts(&self) -> i64 {
         self.points / 250
@@ -91,6 +95,17 @@ impl Friend {
 
     pub fn maxed(&self) -> bool {
         self.points >= self.max
+    }
+
+    /// Dated or married, and short of the hearts that stage is courted to: ten hearts when dating (the pendant is
+    /// given then), thirteen as a spouse (the stardrop). Eight hearts are all Perfection counts for a bachelor, so
+    /// the one dated dropped out of every round the day the bouquet was given.
+    pub fn courted(&self) -> bool {
+        match self.status.as_str() {
+            "dating" => self.points < DATING_POINTS,
+            "married" => self.points < SPOUSE_POINTS,
+            _ => false,
+        }
     }
 
     /// Can still be given a gift this week (two a week, one a day; a birthday gift is always welcome).
@@ -162,6 +177,23 @@ pub struct Progress {
     pub quests: crate::data::quests::QuestLog,
     /// the stable: days of building left (0: standing), if there is one
     pub stable: Option<i64>,
+    /// every achievement, earned or not (the game's own, and the ones only the platform shows)
+    pub achievements: Vec<Achievement>,
+    /// the farmhouse's size (0 as built, 1 with a kitchen, 2 with a nursery, 3 with a cellar), and the children in it
+    pub house: i64,
+    pub children: i64,
+    /// how many of each crop "Polyculture" counts have been shipped (fifteen of each earns it)
+    pub crops_shipped: HashMap<String, i64>,
+}
+
+/// One achievement as the game states it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Achievement {
+    /// the game's number for it (-1: one only the platform shows)
+    pub id: i64,
+    pub name: String,
+    pub what: String,
+    pub earned: bool,
 }
 
 /// A coop or barn on the farm.
@@ -173,6 +205,8 @@ pub struct Housing {
     /// days of building still to go
     pub days_left: i64,
     pub animals: i64,
+    /// how many animals it takes
+    pub capacity: i64,
     /// another building stands on its doorstep
     pub blocked: bool,
 }
@@ -226,12 +260,16 @@ impl Progress {
             housing: v["livestock"]["buildings"]
                 .list()
                 .iter()
-                .map(|b| Housing { kind: b["type"].text(), location: b["location"].text(), days_left: b["days_left"].int(), animals: b["animals"].int(), blocked: b["blocked"].flag() })
+                .map(|b| Housing { kind: b["type"].text(), location: b["location"].text(), days_left: b["days_left"].int(), animals: b["animals"].int(), capacity: b["capacity"].int(), blocked: b["blocked"].flag() })
                 .collect(),
             animals: v["livestock"]["animals"].list().iter().map(|a| a["type"].text()).collect(),
             unreachable: Vec::new(),
             quests: crate::data::quests::QuestLog::parse(&v["quests"]),
             stable: v["livestock"]["stable"].as_i64(),
+            achievements: v["achievements"].list().iter().map(|a| Achievement { id: a["id"].int_or(-1), name: a["name"].text(), what: a["what"].text(), earned: a["earned"].flag() }).collect(),
+            house: v["house"].int(),
+            children: v["children"].int(),
+            crops_shipped: v["crops_shipped"].entries().map(|(k, n)| (k.clone(), n.int())).collect(),
         }
     }
 
@@ -251,9 +289,10 @@ impl Progress {
         STARDROPS.iter().filter(|(f, _)| self.stardrop(f)).count() as i64
     }
 
-    /// Villagers that count for Perfection and are not yet at their maximum.
+    /// Villagers that count for Perfection and are not yet at their maximum; and the one courted, whose hearts go
+    /// on past what Perfection counts (ten for the pendant, then a spouse's thirteen for the stardrop).
     pub fn friends_to_max(&self) -> impl Iterator<Item = &Friend> {
-        self.friends.iter().filter(|f| f.perfection && !f.maxed())
+        self.friends.iter().filter(|f| f.perfection && !f.maxed() || f.courted())
     }
 
     pub fn monsters_left(&self) -> impl Iterator<Item = &MonsterProgress> {

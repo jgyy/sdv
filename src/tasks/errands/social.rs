@@ -100,6 +100,12 @@ impl Social {
             crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "no way to {} now: left for another day", shut.join(", "));
         }
         self.visits = order.iter().filter(|i| reach[**i]).filter_map(|i| visits[*i].take()).collect();
+        // the one courted first, whatever the walk: a wedding hangs on one villager's hearts, and five rounds running
+        // ended on their sixteenth name with hers, the last on the way, not reached
+        if let Some(n) = crate::plan::goals::sweetheart(ctx.progress).and_then(|dear| self.visits.iter().position(|v| v.npc == dear)) {
+            let dear = self.visits.remove(n);
+            self.visits.insert(0, dear);
+        }
         crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "order: {} ({} steps, ~{} min walking)", self.visits.iter().map(|v| v.npc.as_str()).collect::<Vec<_>>().join(", "), steps, travel::minutes(steps));
     }
 }
@@ -233,7 +239,7 @@ impl Task for Social {
 pub const BIRTHDAY_GIFTS: [&str; 5] = ["446", "74", "797", "373", "279"];
 
 /// Villagers within this many tiles of the farmer are stopped for a word on the way (an errand passing through town).
-pub const PASSING: i64 = 3;
+pub const PASSING: i64 = 8;
 /// Game minutes a word on the way may take (the villager may walk off).
 pub const PASSING_MINUTES: i64 = 30;
 
@@ -241,7 +247,10 @@ pub const PASSING_MINUTES: i64 = 30;
 /// stopping costs a talk, where a visit later costs a walk. `npcs` is `/npcs`; `skip`: already stopped for today.
 pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfection::Progress, npcs: &serde_json::Value, skip: &std::collections::HashSet<String>) -> Option<Visit> {
     let pos = world.player.pos();
-    let near = world.here.npcs.iter().filter(|b| b.villager && distance((b.x, b.y), pos) <= PASSING && !skip.contains(&b.name));
+    let mut near: Vec<&crate::world::Being> = world.here.npcs.iter().filter(|b| b.villager && distance((b.x, b.y), pos) <= PASSING && !skip.contains(&b.name)).collect();
+    // (the one courted before anyone, then the nearest)
+    let dear = crate::plan::goals::sweetheart(progress);
+    near.sort_by_key(|b| (dear.as_deref() != Some(b.name.as_str()), distance((b.x, b.y), pos)));
     for b in near {
         if !progress.friends_to_max().any(|f| f.name == b.name && f.met) || b.name == "Dwarf" {
             continue;
@@ -255,11 +264,14 @@ pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfect
         let gift = if giftable {
             let keep = crate::plan::keep::Keep::build(world, data, progress, true);
             best_gift(world, data, &b.name, &|i| {
-                keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(&b.name, &i.id, &data.objects) != Taste::Love
+                // (what was packed this morning as a gift is one, whatever the pack's own count of it says)
+                let spare = world.count(i.bare_id()) - keep.counts.get(i.bare_id()).copied().unwrap_or(0);
+                (crate::plan::keep::Keep::always(i) || keep.keeps(i) && spare <= 0) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(&b.name, &i.id, &data.objects) != Taste::Love
                     || progress.museum.is_missing(&i.id)
                     || !bday && BIRTHDAY_GIFTS.contains(&i.bare_id())
                     || crate::plan::keep::KEEP_IDS.contains(&i.bare_id())
                     || keep.for_quest(i)
+                    || keep.starred.get(i.bare_id()).is_some_and(|quality| i.quality >= *quality)
             })
             .map(|(i, _)| i.bare_id().to_string())
         } else {

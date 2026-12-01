@@ -552,8 +552,10 @@ impl Task for Tidy {
             let keep = self.keep.clone();
             // with no chest, or a full one, what can best be spared is sold
             let spare = chest.is_none() || held.is_some_and(|s| s.chests.iter().all(|c| s.used(*c) >= CHEST_SLOTS));
+            let packed = if self.evening { Vec::new() } else { packed_today(ctx) };
             self.stage = Some(Stage::Ship(Ship::new(Box::new(move |w| {
                 let mut out = keep.sell(w);
+                out.retain(|(slot, _)| !is_packed(w, *slot, &packed));
                 if spare {
                     let more: Vec<(i64, i64)> = keep.spare(w, room).into_iter().filter(|(s, _)| !out.iter().any(|(t, _)| t == s)).collect();
                     out.extend(more);
@@ -579,7 +581,11 @@ impl Task for Tidy {
                         // afternoon to be emptied, and what an errand needs it fetches as it sets off
                         let room = if self.evening { room.max(ctx.world.player.backpack - EVENING_CARRIED) } else { room };
                         if ctx.world.free_slots() < room {
-                            let slots = self.keep.store_slots(ctx.world, room);
+                            let mut slots = self.keep.store_slots(ctx.world, room);
+                            if !self.evening {
+                                let packed = packed_today(ctx);
+                                slots.retain(|slot| !is_packed(ctx.world, *slot, &packed));
+                            }
                             // each with its own kind, a chest at a time
                             let storage = ctx.game.chests().ok().and_then(|v| Storage::parse(&v));
                             self.stores = storage.map_or_else(|| vec![(first, slots.clone())], |s| s.put_away(ctx.world, &slots));
@@ -602,17 +608,30 @@ impl Task for Tidy {
     }
 }
 
+/// What was packed this morning for the day's errands and visits (the wood for a bridge, a board's things, the
+/// day's gifts): it stays in the pack until the evening. (Three hundred wood packed at seven were put back in the
+/// chest by the next "make room" at eight, and the errand they were for found no room to fetch them again.)
+fn packed_today(ctx: &Ctx) -> Vec<String> {
+    ctx.mem.today.iter().filter_map(|k| k.strip_prefix("packed:")).map(str::to_string).collect()
+}
+
+fn is_packed(w: &World, slot: i64, packed: &[String]) -> bool {
+    w.items().any(|i| i.slot == slot && packed.iter().any(|p| i.is(p) || p.parse::<i64>().is_ok_and(|c| c < 0 && c == i.category)))
+}
+
 /// Take things out of the storage chest: (qualified id, how many).
 pub struct Withdraw {
     pub at: Pos,
     pub items: Vec<(String, i64)>,
     goto: Option<GoTo>,
     sent: bool,
+    /// the best of each thing is taken (a bundle's gold-starred crops), not the plainest
+    pub best: bool,
 }
 
 impl Withdraw {
     pub fn new(at: Pos, items: Vec<(String, i64)>) -> Withdraw {
-        Withdraw { at, items, goto: None, sent: false }
+        Withdraw { at, items, goto: None, sent: false, best: false }
     }
 }
 
@@ -637,7 +656,7 @@ impl Task for Withdraw {
         if w.player.location == "Farm" && distance(w.player.pos(), self.at) <= 1 {
             self.sent = true;
             let items: Vec<serde_json::Value> = self.items.iter().map(|(id, n)| json!([id, n])).collect();
-            return Step::act("withdraw", json!({"x": self.at.0, "y": self.at.1, "items": items}));
+            return Step::act("withdraw", json!({"x": self.at.0, "y": self.at.1, "items": items, "best": self.best}));
         }
         let at = self.at;
         walk(&mut self.goto, ctx, || GoTo::next_to("Farm", at)).unwrap_or(Step::Wait(0.0))
@@ -673,23 +692,31 @@ pub struct Fetch {
     passes: i64,
     /// only when the farmer is at home as it begins: no walk back to the chest from wherever the day has got to
     at_home: bool,
+    /// the best quality of each thing is taken
+    best: bool,
 }
 
 impl Fetch {
     pub fn new(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: false, passes: 0, at_home: false }
+        Fetch { needs, inner: None, optional: false, passes: 0, at_home: false, best: false }
+    }
+
+    /// The best of each thing, not the plainest (for a bundle that asks for gold-starred crops).
+    pub fn best(mut self) -> Fetch {
+        self.best = true;
+        self
     }
 
     /// A fetch the errand can do without.
     pub fn optional(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: true, passes: 0, at_home: false }
+        Fetch { needs, inner: None, optional: true, passes: 0, at_home: false, best: false }
     }
 
     /// An optional fetch made only from home: begun anywhere else it is passed over. (An afternoon's round of
     /// deliveries walked from the museum back to the farm for one more quest's item, an hour, and then found the one
     /// villager it had come out for behind a shut door.)
     pub fn at_home(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: true, passes: 0, at_home: true }
+        Fetch { needs, inner: None, optional: true, passes: 0, at_home: true, best: false }
     }
 }
 
@@ -740,7 +767,9 @@ impl Task for Fetch {
             let here: Vec<(String, i64)> = take.iter().filter(|(id, _)| storage.home_of(id) == at).cloned().collect();
             crate::log_info!(crate::logging::Logger::new("sdvbot.fetch"), "pass {}: {here:?} from the chest at {at:?} ({} free; still short {:?})", self.passes + 1, ctx.world.free_slots(), take);
             self.passes += 1;
-            self.inner = Some(Withdraw::new(at, here));
+            let mut take = Withdraw::new(at, here);
+            take.best = self.best;
+            self.inner = Some(take);
         }
         match self.inner.as_mut().map_or(Step::Done, |w| w.step(ctx)) {
             Step::Done if self.passes < FETCH_PASSES => {

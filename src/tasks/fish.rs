@@ -11,6 +11,11 @@ use crate::world::item::category;
 use crate::world::map::{distance, step as step_dir, Grid};
 use crate::world::{Pos, Tool};
 
+const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.fish");
+
+/// The catch bar's fill at the minigame's last look from which the fish counts as landed.
+const LANDED: f64 = 0.9;
+
 /// Stamina share below which no new cast is made.
 pub const TIRED: f64 = 0.08;
 /// Casts at one spot with nothing hooked before another is tried.
@@ -36,6 +41,8 @@ pub struct Spot {
     pub power: f64,
     /// water on the landing tile's four sides (4: open water, the better fish)
     pub depth: i64,
+    /// where the bobber comes down
+    pub land: Pos,
 }
 
 /// Every tile to fish from. The bobber flies over the shore (cliff edges are walls to walk into, not to cast over), so
@@ -61,7 +68,7 @@ pub fn spots(grid: &Grid, level: i64) -> Vec<Spot> {
                 let Some((k, at)) = landing else { continue };
                 let depth = grid.neighbours(at).filter(|n| grid.water(n.0, n.1)).count() as i64;
                 if depth >= 1 {
-                    out.push(Spot { stand: (x, y), dir, power: (k as f64 / max as f64).min(1.0), depth });
+                    out.push(Spot { stand: (x, y), dir, power: (k as f64 / max as f64).min(1.0), depth, land: at });
                 }
             }
         }
@@ -71,9 +78,20 @@ pub fn spots(grid: &Grid, level: i64) -> Vec<Spot> {
 
 /// The spot reached soonest among those over open water (any, when there is no such spot).
 pub fn best_spot(grid: &Grid, from: Pos, level: i64, taken: &[Pos]) -> Option<Spot> {
+    best_spot_in(grid, from, level, taken, None, None)
+}
+
+/// ... among those stood on within `zone` (its corners, inclusive), when one is given: a legendary fish bites only
+/// for a farmer standing on its own stretch of bank.
+/// ... and, for a fish that keeps to one stretch of the place's water (`haunt`), among those whose bobber comes down
+/// on it: a goby bites only at the foot of the forest's river, a dorado anywhere in the river and never in the lake,
+/// and a morning's casts into the wrong water bring up every fish but the one the rod is out for.
+pub fn best_spot_in(grid: &Grid, from: Pos, level: i64, taken: &[Pos], zone: Option<(Pos, Pos)>, haunt: Option<&crate::data::fish::Haunt>) -> Option<Spot> {
     let all = spots(grid, level);
     let dist = Distances::new(grid, from, &Avoid::none());
+    let within = |p: Pos| zone.is_none_or(|(a, b)| p.0 >= a.0 && p.0 <= b.0 && p.1 >= a.1 && p.1 <= b.1) && haunt.and_then(|h| h.player).is_none_or(|s| crate::data::fish::on(&s, p));
     all.iter()
+        .filter(|s| within(s.stand) && haunt.is_none_or(|h| h.lands(s.land)))
         .filter(|s| !taken.iter().any(|t| distance(*t, s.stand) <= 1))
         .filter_map(|s| dist.to(s.stand).map(|d| ((4 - s.depth) * 12 + d, -((s.power * 100.0) as i64), s)))
         .min_by_key(|(cost, far, _)| (*cost, *far))
@@ -91,15 +109,69 @@ pub struct Fishing {
     casts_here: i64,
     pub casts: i64,
     pub minigames: i64,
+    /// the fish on the line: (its id, how hard it fights), and how far the catch had got at the last look
+    on_line: Option<(String, f64)>,
+    progress: f64,
+    /// fish landed and lost this block
+    landed: i64,
+    lost: i64,
+    /// the fish it is out for: done once one of each is carried (empty: fished until its hour)
+    pub wanted: Vec<String>,
+    /// fished only from tiles within these corners
+    pub zone: Option<(Pos, Pos)>,
+    /// the stretch of the place's water the fish it is out for keep to
+    pub haunt: Option<crate::data::fish::Haunt>,
+    /// the longest it lasts once the first line is cast (game minutes), and where the last one was cast from
+    span: Option<i64>,
+    stood: Option<Pos>,
 }
 
 impl Fishing {
     pub fn new(location: &str, until: i64) -> Fishing {
-        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0 }
+        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0, on_line: None, progress: 0.0, landed: 0, lost: 0, wanted: Vec::new(), zone: None, haunt: None, span: None, stood: None }
+    }
+}
+
+impl Fishing {
+    /// Out for these fish: the rod is put up once one of each is carried.
+    pub fn wanting(mut self, fish: Vec<String>) -> Fishing {
+        self.wanted = fish;
+        self
+    }
+
+    /// Fished only from tiles within these corners (inclusive).
+    pub fn standing(mut self, zone: (Pos, Pos)) -> Fishing {
+        self.zone = Some(zone);
+        self
+    }
+
+    /// Fished only where the fish it is out for bite (see [`best_spot_in`]).
+    pub fn haunting(mut self, haunt: crate::data::fish::Haunt) -> Fishing {
+        self.haunt = Some(haunt);
+        self
+    }
+
+    /// For so many game minutes from the first cast, at most (its hour to stop still holds).
+    pub fn lasting(mut self, minutes: i64) -> Fishing {
+        self.span = Some(minutes);
+        self
+    }
+}
+
+/// What a sitting came to, said when the rod is put up (however that came about: done, out of time, called away).
+impl Drop for Fishing {
+    fn drop(&mut self) {
+        if self.casts > 0 {
+            crate::log_info!(LOG, "fished at {} (last from {:?}): {} casts, {} bites, {} landed, {} lost{}", self.location, self.stood, self.casts, self.minigames, self.landed, self.lost, if self.wanted.is_empty() { String::new() } else { format!("; out for {:?}", self.wanted) });
+        }
     }
 }
 
 impl Task for Fishing {
+    fn place(&self) -> Option<String> {
+        (!self.wanted.is_empty()).then(|| self.location.clone())
+    }
+
     fn name(&self) -> String {
         format!("fish at {} until {}", self.location, crate::world::Clock { time: self.until, ..Default::default() }.to_string().split(' ').next_back().unwrap_or(""))
     }
@@ -125,10 +197,32 @@ impl Task for Fishing {
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         let w = ctx.world;
+        // what became of the fish that was on the line (the log's only word on which fish get away, and how hard
+        // they fought: a pufferfish never landed looks like a pufferfish never met)
+        if w.fishing.phase != "minigame" {
+            if let Some((id, difficulty)) = self.on_line.take() {
+                let name = ctx.data.objects.name(&id);
+                // (by how full the catch bar stood at the last look: the fish is pulled out of the water for a
+                // moment before it is "caught", and a phase in between is no escape)
+                if self.progress >= LANDED {
+                    self.landed += 1;
+                    if ctx.progress.fish.is_missing(&id) {
+                        crate::log_info!(LOG, "landed a {name} (difficulty {difficulty:.0}): the first of its kind");
+                    }
+                } else {
+                    self.lost += 1;
+                    crate::log_info!(LOG, "a {name} (difficulty {difficulty:.0}) got away [{} landed, {} lost this block]", self.landed, self.lost);
+                }
+            }
+        }
         match w.fishing.phase.as_str() {
             "minigame" => {
                 return match &w.fishing.bar {
                     Some(bar) => {
+                        if !w.fishing.fish.is_empty() {
+                            self.on_line = Some((w.fishing.fish.clone(), bar.difficulty));
+                            self.progress = bar.progress;
+                        }
                         let hold = self.controller.decide(bar);
                         Step::act("fish_hold", json!({ "hold": hold }))
                     }
@@ -136,7 +230,10 @@ impl Task for Fishing {
                 };
             }
             "nibble" => {
-                self.minigames += 1;
+                // (one bite, however many looks it is hooked over)
+                if self.casts_here > 0 {
+                    self.minigames += 1;
+                }
                 self.casts_here = 0;
                 self.controller = Controller::new(0);
                 return Step::act("hook", json!({}));
@@ -156,6 +253,13 @@ impl Task for Fishing {
         }
         // a full backpack does not stop the fishing: the same fish stack, and every new kind counts once caught
         if w.clock.time >= self.until || w.player.energy() < TIRED {
+            if w.clock.time < self.until {
+                crate::log_info!(LOG, "too tired to cast at {} ({:.0}% of the day's strength left): the rod is put up before its hour ({})", self.location, w.player.energy() * 100.0, self.until);
+            }
+            return Step::Done;
+        }
+        if !self.wanted.is_empty() && self.wanted.iter().all(|id| w.count(id) > 0) {
+            crate::log_info!(LOG, "what the rod was out for is caught ({:?}): put up after {} casts", self.wanted, self.casts);
             return Step::Done;
         }
         let Some(rod) = w.tool(Tool::FishingRod) else { return Step::Fail("no fishing rod".to_string()) };
@@ -187,7 +291,12 @@ impl Task for Fishing {
             self.casts_here = 0;
         }
         if self.spot.is_none() {
-            self.spot = best_spot(&grid, w.player.pos(), w.player.skills.fishing, &self.tried);
+            self.spot = best_spot_in(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref());
+            // (a stretch of bank with every spot tried is fished again from the first: there is no other water for it)
+            if self.spot.is_none() && (self.zone.is_some() || self.haunt.is_some()) && !self.tried.is_empty() {
+                self.tried.clear();
+                self.spot = best_spot_in(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref());
+            }
         }
         let Some(spot) = self.spot else { return Step::Fail(format!("no water to fish in {}", self.location)) };
         if w.player.pos() != spot.stand {
@@ -206,8 +315,13 @@ impl Task for Fishing {
                 other => other,
             };
         }
+        // (the sitting's own length runs from its first cast: the walk to the water is not fishing)
+        if let Some(span) = self.span.take() {
+            self.until = self.until.min(crate::world::time_of(crate::world::minutes_of(w.clock.time) + span));
+        }
         self.casts += 1;
         self.casts_here += 1;
+        self.stood = Some(spot.stand);
         Step::act("cast", json!({"slot": rod.slot, "dir": spot.dir, "power": spot.power}))
     }
 }
@@ -236,6 +350,67 @@ mod tests {
         assert!(distance(other.stand, (4, 1)) > 1);
         assert_eq!(reach(0), 4);
         assert_eq!(reach(9), 7);
+    }
+
+    #[test]
+    fn the_submarines_pool_is_fished_from_its_rim() {
+        // the Night Market's submarine as the bridge maps it, its pool (water drawn on the buildings' layer) read as
+        // water: read as a wall, the boat had "no water to fish in" and the farmer stayed below
+        let g = Grid::from_rows("Submarine", &[
+            ".########.###############",
+            ".########################",
+            ".########################",
+            ".########################",
+            ".#######..............###",
+            "#######................##",
+            "######..##############..#",
+            "######..#~~~~~~~~~~~~#..#",
+            "######..#~~~~~~~~~~~~#..#",
+            "######..#~~~~~~~~~~~~#..#",
+            "#.......#~~~~~~~~~~~~#..#",
+            "#.......#~~~~~~~~~~~~#..#",
+            "######..##############..#",
+            "#....#..................#",
+            ".....#..................#",
+            ".....#########.##########",
+            ".............#.#.........",
+            ".............###.........",
+        ]);
+        let spot = best_spot(&g, (14, 14), 10, &[]).expect("a place to cast from");
+        assert!(g.passable(spot.stand.0, spot.stand.1), "{spot:?}");
+        assert!(spot.depth >= 3, "over open water: {spot:?}");
+        // (from the lever's corner too, and a second spot when the first gives nothing)
+        assert!(best_spot(&g, (2, 10), 10, &[spot.stand]).is_some());
+    }
+
+    #[test]
+    fn a_fish_of_one_stretch_is_cast_for_there() {
+        // a lake above and a river below: the nearest water is the lake's
+        let g = Grid::from_rows("Forest", &[
+            "############",
+            "#~~~~~~~~~~#",
+            "#~~~~~~~~~~#",
+            "#..........#",
+            "#..........#",
+            "#..........#",
+            "#..........#",
+            "#~~~~~~~~~~#",
+            "#~~~~~~~~~~#",
+            "############",
+        ]);
+        let near = best_spot(&g, (5, 3), 0, &[]).unwrap();
+        assert!(near.land.1 <= 2, "{near:?}");
+        // a fish of the river only (everything but the lake's stretch): the cast goes down, however far the walk
+        let river = crate::data::fish::Haunt { location: "Forest".to_string(), seasons: Vec::new(), bobber: None, player: None, within: None, outside: vec![(0, 0, 12, 3)] };
+        let spot = best_spot_in(&g, (5, 3), 0, &[], None, Some(&river)).unwrap();
+        assert!(spot.land.1 >= 7 && river.lands(spot.land), "{spot:?}");
+        // one that bites only with the bobber on a few tiles of it
+        let foot = crate::data::fish::Haunt { bobber: Some((8, 7, 3, 2)), outside: Vec::new(), ..river.clone() };
+        let spot = best_spot_in(&g, (2, 3), 0, &[], None, Some(&foot)).unwrap();
+        assert!((8..=10).contains(&spot.land.0) && spot.land.1 >= 7, "{spot:?}");
+        // and none where it never comes
+        let nowhere = crate::data::fish::Haunt { bobber: Some((30, 30, 2, 2)), ..river };
+        assert!(best_spot_in(&g, (2, 3), 0, &[], None, Some(&nowhere)).is_none());
     }
 
     #[test]

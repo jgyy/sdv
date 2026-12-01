@@ -122,7 +122,23 @@ const SWORD_WAIT: i64 = 40;
 
 /// A staircase, and the game minutes on a Skull Cavern floor before one is used.
 pub const STAIRCASE: &str = "(BC)71";
+/// Bombs, the smallest first. A mummy struck down lies crumbled for ten seconds and rises again whole: no blade
+/// touches it meanwhile (the farmer was seen striking one over and over for nothing, and felling it again each time
+/// it rose), only a blast ends it, and a fuse burns for under three seconds. How near the pile must lie (in tiles,
+/// cornerwise too) for a bomb to be set down, and the game's ticks before another is lit for the same pile.
+pub const BOMBS: [&str; 3] = ["(O)286", "(O)287", "(O)288"];
+const BOMB_NEAR: i64 = 2;
+const FUSE_TICKS: i64 = 240;
+/// The cavern by the bomb: one is set where at least so many stones lie within its blast, no farther off than so
+/// many steps, while more bombs are carried than are kept back for mummies.
+const BLAST_STONES: usize = 10;
+const BLAST_REACH: i64 = 25;
+const MUMMY_BOMBS: i64 = 3;
 pub const STAIRCASE_AFTER: i64 = 20;
+/// Above this floor of the cavern (its fortieth) a staircase is set down the moment the floor is reached, while
+/// more than so many are carried (those are for a way out when hurt).
+const RUSH_FLOOR: i64 = 160;
+const RUSH_KEPT: i64 = 2;
 
 pub struct Mining {
     pub until: i64,
@@ -164,6 +180,11 @@ pub struct Mining {
     struck_stones: i64,
     lost_walks: i64,
     waits: i64,
+    /// the mummy's pile a bomb was last set down by, and the game's tick then
+    bombed: Option<(Pos, i64)>,
+    /// a bomb burning among the stones: where, since which tick, how far it reaches; and bombs so set this trip
+    blasting: Option<(Pos, i64, i64)>,
+    blasts: i64,
     /// the tile being broken and the blows it has taken; walks after monsters on this floor
     breaking: (Pos, i64),
     hunts: i64,
@@ -185,7 +206,73 @@ pub struct Mining {
 
 impl Mining {
     pub fn new(until: i64, target: i64, want_ore: bool) -> Mining {
-        Mining { until, target, want_ore, lift_to: None, skull: false, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0, breaking: ((0, 0), 0), hunts: 0, dead_end: false, fleeing: false, flee_to: None, stair_set: None, no_stairs: HashSet::new(), bare_since: None, made_room: 0, by_sword: None, gathering: false, stepped_off: 0.0, pre: None, chest_opened: -100.0 }
+        Mining { until, target, want_ore, lift_to: None, skull: false, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0, breaking: ((0, 0), 0), hunts: 0, dead_end: false, fleeing: false, flee_to: None, stair_set: None, no_stairs: HashSet::new(), bare_since: None, made_room: 0, by_sword: None, gathering: false, stepped_off: 0.0, pre: None, chest_opened: -100.0, bombed: None, blasting: None, blasts: 0 }
+    }
+
+    /// A bomb among the cavern's stones. A floor of the Skull Cavern is wide, the pickaxe takes a stone at a time
+    /// and a ladder shows under one in forty: at twenty minutes a floor, twenty floors a dive never reached where
+    /// the iridium lies. A bomb breaks every stone within five tiles at once, and what they held lies where they
+    /// stood. It is set where it breaks the most, the farmer stands off until it has gone, and the floor is looked
+    /// at again.
+    fn blast(&mut self, ctx: &mut Ctx, w: &World, grid: &crate::world::Grid, dist: &Distances) -> Option<Step> {
+        let (here, me) = (w.player.location.clone(), w.player.pos());
+        let apart = |a: Pos, b: Pos| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        if let Some((at, tick, radius)) = self.blasting {
+            if (w.tick - tick).abs() >= FUSE_TICKS {
+                self.blasting = None;
+                ctx.maps.touch(&here);
+                return Some(Step::Wait(0.1));
+            }
+            // (out of the blast, by the shortest way; with none, it is stood through)
+            if apart(at, me) > radius || self.goto.is_some() {
+                return Some(match self.goto.take() {
+                    Some(goto) => self.walk(ctx, goto),
+                    None => Step::Wait(0.2),
+                });
+            }
+            let away = dist.reachable().filter(|(p, _)| apart(at, **p) > radius).min_by_key(|(_, d)| **d).map(|(p, _)| *p);
+            return Some(away.map_or(Step::Wait(0.2), |to| self.walk(ctx, GoTo::tile(&here, to))));
+        }
+        if !w.here.ladders.is_empty() || !w.here.shafts.is_empty() || BOMBS.iter().map(|id| w.count(id)).sum::<i64>() <= MUMMY_BOMBS {
+            return None;
+        }
+        let item = w.items().find(|i| i.id == BOMBS[1] || i.id == BOMBS[2])?;
+        let radius = if item.id == BOMBS[2] { 7 } else { 5 };
+        let stones: Vec<Pos> = w.here.objects.iter().filter(|o| o.kind == "stone").map(|o| (o.x, o.y)).collect();
+        let breaks = |p: Pos| stones.iter().filter(|s| apart(**s, p) < radius).count();
+        let (stand, n) = dist.reachable().filter(|(_, d)| **d <= BLAST_REACH).map(|(p, d)| (*p, breaks(*p), *d)).max_by_key(|(_, n, d)| (*n, -*d)).map(|(p, n, _)| (p, n))?;
+        if n < BLAST_STONES {
+            return None;
+        }
+        if me != stand {
+            return Some(self.walk(ctx, GoTo::tile(&here, stand)));
+        }
+        let taken = |p: &Pos| w.here.objects.iter().any(|o| (o.x, o.y) == *p) || w.here.monsters.iter().any(|m| (m.x, m.y) == *p);
+        let to = [(me.0 + 1, me.1), (me.0 - 1, me.1), (me.0, me.1 + 1), (me.0, me.1 - 1)].into_iter().find(|p| grid.passable(p.0, p.1) && !taken(p))?;
+        self.blasting = Some((to, w.tick, radius));
+        self.blasts += 1;
+        crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a {} at {to:?} on floor {}: {n} stones in its blast ({} bombs set this trip)", item.name, w.here.mine_level, self.blasts);
+        Some(crate::tasks::place(item.slot, to))
+    }
+
+    /// A bomb set down by a mummy lying struck down, if one is carried: beside the farmer, on the pile's side.
+    fn bomb(&mut self, w: &World, grid: Option<&crate::world::Grid>) -> Option<Step> {
+        let me = w.player.pos();
+        let apart = |p: Pos| (p.0 - me.0).abs().max((p.1 - me.1).abs());
+        let pile = w.here.monsters.iter().filter(|m| m.downed && apart((m.x, m.y)) <= BOMB_NEAR).map(|m| (m.x, m.y)).min_by_key(|p| apart(*p))?;
+        let item = BOMBS.iter().find_map(|id| w.items().find(|i| i.id == *id))?;
+        if self.bombed.is_some_and(|(at, tick)| distance(at, pile) <= 1 && (w.tick - tick).abs() < FUSE_TICKS) {
+            return None;
+        }
+        if w.player.using_tool || !w.player.can_move {
+            return Some(Step::Wait(0.05));
+        }
+        let grid = grid?;
+        let taken = |p: &Pos| w.here.objects.iter().any(|o| (o.x, o.y) == *p) || w.here.monsters.iter().any(|m| (m.x, m.y) == *p);
+        let to = [(me.0 + 1, me.1), (me.0 - 1, me.1), (me.0, me.1 + 1), (me.0, me.1 - 1)].into_iter().filter(|p| grid.passable(p.0, p.1) && !taken(p)).min_by_key(|p| distance(*p, pile))?;
+        self.bombed = Some((pile, w.tick));
+        crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a {} set down at {to:?} by the mummy lying at {pile:?} on floor {}", item.name, w.here.mine_level);
+        Some(crate::tasks::place(item.slot, to))
     }
 
     /// A staircase set down beside the farmer (it is a ladder down the moment it lands), if one is carried.
@@ -266,6 +353,9 @@ impl Mining {
 impl Mining {
     /// The blow (or the turn towards it) for the nearest monster within reach.
     fn fight(&mut self, w: &World, grid: Option<&crate::world::Grid>) -> Option<Step> {
+        if let Some(step) = self.bomb(w, grid) {
+            return Some(step);
+        }
         let weapon = w.weapon()?;
         let m = w.here.monsters.iter().filter(|m| m.health > 0 && !self.inert.contains(&(m.x, m.y))).min_by_key(|m| distance(w.player.pos(), (m.x, m.y)))?;
         let (at, d) = ((m.x, m.y), distance(w.player.pos(), (m.x, m.y)));
@@ -670,8 +760,16 @@ impl Task for Mining {
         };
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         let Some(pick) = w.tool(Tool::Pickaxe) else { return Step::Fail("no pickaxe".to_string()) };
+        // the Skull Cavern by the bomb, while there are bombs and stones enough for one
+        if self.skull && !leaving && !self.fleeing && health >= HURT {
+            if let Some(step) = self.blast(ctx, w, &grid, &dist) {
+                return step;
+            }
+        }
         // the Skull Cavern's floors are wide and its ladders scarce: a staircase carried goes down at once
-        if self.skull && self.floor_minutes(w) >= STAIRCASE_AFTER {
+        // (on its upper floors without a look round: they hold little, and the way down is what they are for)
+        let rush = level < RUSH_FLOOR && w.items().filter(|i| i.id == STAIRCASE).map(|i| i.stack).sum::<i64>() > RUSH_KEPT;
+        if self.skull && (rush || self.floor_minutes(w) >= STAIRCASE_AFTER) {
             if let Some(step) = self.staircase(w) {
                 return step;
             }
@@ -795,6 +893,40 @@ mod tests {
         // (a shell takes five blows of the pickaxe: four left every crab one blow short of cracked)
         assert_eq!(slots, vec![Some(0), Some(0), Some(0), Some(0), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), None]);
         assert!(task.fight(&w, None).is_none(), "left alone from then on");
+    }
+
+    #[test]
+    fn a_mummy_struck_down_is_bombed_not_struck() {
+        let state = |bombs: i64| {
+            let mut inventory = vec![json!({"slot": 0, "id": "(W)0", "name": "Rusty Sword", "type": "weapon", "tool": "MeleeWeapon"})];
+            if bombs > 0 {
+                inventory.push(json!({"slot": 3, "id": "(O)286", "name": "Cherry Bomb", "type": "object", "stack": bombs}));
+            }
+            World::parse(&json!({"tick": 5000, "player": {"x": 5, "y": 5, "can_move": true}, "inventory": inventory, "here": {"mine_level": 125, "monsters": [
+                {"name": "Mummy", "x": 6, "y": 5, "health": 260, "downed": true},
+                {"name": "Armored Bug", "x": 4, "y": 5, "health": 1, "immune": true}
+            ]}}))
+        };
+        let grid = Grid::from_rows("UndergroundMine125", &[".........."; 10]);
+        // no blade touches either: with no bomb carried they are left alone
+        let w = state(0);
+        assert!(w.here.monsters.iter().all(|m| m.health == 0) && w.here.monsters[0].downed && !w.here.monsters[1].downed);
+        assert!(Mining::new(2200, 150, false).fight(&w, Some(&grid)).is_none());
+        // with one, it is set down beside the farmer (not on the pile, nor on the bug), once for a fuse's time
+        let w = state(2);
+        let mut task = Mining::new(2200, 150, false);
+        match task.fight(&w, Some(&grid)) {
+            Some(Step::Act(a)) => {
+                assert_eq!((a.name.as_str(), a.params["slot"].as_i64()), ("place", Some(3)));
+                let at = (a.params["x"].as_i64().unwrap(), a.params["y"].as_i64().unwrap());
+                assert!(at == (5, 4) || at == (5, 6), "{at:?}");
+            }
+            _ => panic!("no bomb set down"),
+        }
+        assert!(task.fight(&w, Some(&grid)).is_none(), "one fuse at a time");
+        let mut later = w.clone();
+        later.tick += FUSE_TICKS;
+        assert!(task.fight(&later, Some(&grid)).is_some(), "still lying there after the blast's time: another");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::world::{Fest, Pos};
 /// What the errand is called (with the festival's name after).
 pub const BOOTH: &str = "shop at the booth of";
 /// The festivals with a booth worth the walk, by the game's name for each.
-pub const BOOTHS: [(&str, &str); 3] = [("Spirit's Eve", "festival_fall27"), ("Festival of Ice", "festival_winter8"), ("Flower Dance", "festival_spring24")];
+pub const BOOTHS: [(&str, &str); 4] = [("Spirit's Eve", "festival_fall27"), ("Festival of Ice", "festival_winter8"), ("Flower Dance", "festival_spring24"), ("Egg Festival", "festival_spring13")];
 /// Who keeps a festival's shop.
 const KEEPERS: [&str; 2] = ["Pierre", "Lewis"];
 /// Looks at the festival with nothing bought before it is left.
@@ -35,11 +35,19 @@ pub struct Booth {
     refused: Vec<String>,
     shopped: bool,
     left: bool,
+    /// things bought by the dozen (the Egg Festival's strawberry seeds): (qualified id, how many)
+    bulk: Vec<(String, i64)>,
 }
 
 impl Booth {
     pub fn new(festival: &'static Festival, wants: Vec<String>) -> Booth {
-        Booth { festival, wants, goto: None, looks: 0, tried: Vec::new(), bought: Vec::new(), refused: Vec::new(), shopped: false, left: false }
+        Booth { festival, wants, goto: None, looks: 0, tried: Vec::new(), bought: Vec::new(), refused: Vec::new(), shopped: false, left: false, bulk: Vec::new() }
+    }
+
+    /// Also these, so many of each (as far as the purse goes).
+    pub fn buying(mut self, bulk: Vec<(String, i64)>) -> Booth {
+        self.bulk = bulk;
+        self
     }
 
     /// A walk to beside `target`, or the click on it once there.
@@ -82,7 +90,8 @@ impl Booth {
                     let key = |e: &serde_json::Value| format!("{}{}", e["id"].s(), if e["recipe"].flag() { " recipe" } else { "" });
                     let asked = |e: &serde_json::Value| self.bought.iter().chain(self.refused.iter()).any(|b| *b == key(e));
                     // every recipe not known yet, and the things asked for (themselves, not their recipes)
-                    let wanted = |e: &serde_json::Value| if e["recipe"].flag() { !e["known"].flag() } else { self.wants.iter().any(|want| e["id"].s() == want) };
+                    let many = |e: &serde_json::Value| self.bulk.iter().find(|(id, _)| e["id"].s() == id).map(|(_, n)| *n);
+                    let wanted = |e: &serde_json::Value| if e["recipe"].flag() { !e["known"].flag() } else { self.wants.iter().any(|want| e["id"].s() == want) || many(e).is_some() };
                     // the recipes first (the collections cannot do without them), then the dearest the purse still buys
                     let next = stock.iter().filter(|e| wanted(e) && !asked(e) && e["price"].int() <= money).max_by_key(|e| (e["recipe"].flag(), e["price"].int()));
                     match next {
@@ -91,7 +100,8 @@ impl Booth {
                             // (said once: what the counter will not sell is not asked for again)
                             self.refused.push(key(e));
                             self.looks = 0;
-                            Step::act("buy", json!({"id": e["id"], "count": 1, "recipe": e["recipe"].flag()}))
+                            let count = if e["recipe"].flag() { 1 } else { many(e).map_or(1, |n| n.min(money / e["price"].int().max(1)).max(1)) };
+                            Step::act("buy", json!({"id": e["id"], "count": count, "recipe": e["recipe"].flag()}))
                         }
                         None => {
                             let names: Vec<String> = stock.iter().map(|e| format!("{} {}g", e["name"].s(), e["price"].int())).collect();
@@ -142,6 +152,13 @@ impl Task for Booth {
         if self.left {
             ctx.maps.to_festival = false;
             return Step::Done;
+        }
+        // (not before it opens: until then its ground is shut, "Today's festival is being set up. Come back later.",
+        // and the farmer is turned back at every step onto it. Set out for two hours early like a shop's errand,
+        // the walk into the Forest met that notice again and again, and four of the day's tasks were dropped at it)
+        if ctx.world.festival.is_none() && ctx.world.clock.time < self.festival.open {
+            ctx.maps.to_festival = false;
+            return Step::Wait(1.0);
         }
         // into the festival's ground: walking onto it is what begins it
         ctx.maps.to_festival = true;

@@ -165,7 +165,10 @@ namespace SdvBotBridge
             {
                 // a walk that pushed through a private room's door is turned back at every step onto it: closing the
                 // notice ends the walk too, or the next step brings the notice straight back
-                if ((db.getCurrentString() ?? "").Contains("not good enough friends") && p.controller != null)
+                // (and a walk onto a festival's ground while it is being set up, the same: "Come back later." at
+                // every step. Any notice without a question ends the walk that ran into it; the bot sets out again
+                // if it still means to)
+                if (!db.isQuestion && p.controller != null)
                 {
                     p.controller = null;
                     p.Halt();
@@ -244,7 +247,11 @@ namespace SdvBotBridge
             }
             var anvil = gm.geodeSpot.bounds.Center;
             gm.receiveLeftClick(anvil.X, anvil.Y, true);
-            return gm.geodeAnimationTimer > 0 ? Util.Ok() : Util.Error("Clint would not break it");
+            if (gm.geodeAnimationTimer > 0)
+                return Util.Ok();
+            // (why not: he wants 25 gold, and a free slot beside the geodes' own for what comes out)
+            string why = Game1.player.Money < 25 ? "no gold for it" : Game1.player.freeSpotsInInventory() <= 1 ? "no room in the backpack" : "unknown";
+            return Util.Error($"Clint would not break it ({why})");
         }
 
         public static JObject GrabAll()
@@ -315,7 +322,15 @@ namespace SdvBotBridge
                     break;
             }
             if (p.Money == before && p.festivalScore == tokens && p.clubCoins == coins)
-                return Util.Error("could not buy (money, stock or space)");
+            {
+                // (which of the three: a cart's sea urchin was refused to a full pack, and the answer did not say so)
+                sm.itemPriceAndStock.TryGetValue(item, out var info);
+                string why = info != null && info.Stock == 0 ? "none left in stock"
+                    : info != null && p.Money < info.Price ? $"{info.Price} gold asked, {p.Money} carried"
+                    : item is Item it && !it.IsRecipe && !p.couldInventoryAcceptThisItem(it) ? "no room in the backpack"
+                    : "money, stock or space";
+                return Util.Error($"could not buy ({why})");
+            }
             return new JObject { ["status"] = "ok", ["bought"] = bought, ["money"] = p.Money };
         }
     }

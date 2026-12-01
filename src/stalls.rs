@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::client::Action;
 use crate::logging::Logger;
 use crate::world::{Pos, World};
-use crate::log_warning;
+use crate::{log_info, log_warning};
 
 static LOG: Logger = Logger::new("sdvbot.stalls");
 
@@ -35,7 +35,21 @@ pub struct Stalls {
     held: std::collections::HashMap<String, i64>,
     pub stalls: i64,
     pub repeats: i64,
+    /// decisions made again on the same look (see [`Stalls::again`])
+    again: i64,
+    /// the looks since the last tally, by task: (seconds of the bot's own thinking, looks, seconds in requests made
+    /// while deciding, those requests), and when the last tally was written
+    think: std::collections::HashMap<String, (f64, i64, f64, i64)>,
+    tallied: f64,
 }
+
+/// Real seconds between two tallies of where the looks' time went.
+const TALLY_SECS: f64 = 60.0;
+
+/// Decisions made on one look at most, beyond the first. A task that says "at once" (a walk just ended, the next
+/// thing chosen) used to get a fresh look for it: a round trip to the game, which stood still meanwhile, for a world
+/// that had not changed. A hundred and forty of the farm's three hundred looks a second were these.
+const AGAIN: i64 = 3;
 
 /// Idle this long (real seconds) is worth a line.
 pub const IDLE_SECS: f64 = 5.0;
@@ -77,12 +91,33 @@ impl Stalls {
         self.task = task.to_string();
     }
 
+    /// May the task's "at once" be decided on the look in hand? (So many times a look; then the game is looked at.)
+    pub fn again(&mut self) -> bool {
+        self.again += 1;
+        self.again <= AGAIN
+    }
+
     /// One look and what followed from it took `secs`: a long one is written down with how much of it was spent
     /// waiting for the game's answers (the rest was the bot's own thinking).
     pub fn took(&mut self, secs: f64) {
+        self.again = 0;
         let Ok(mut waited) = crate::client::WAITED.lock() else { return };
         let (micros, requests, slowest, worst) = std::mem::take(&mut *waited);
         let (asked, worst_secs) = (micros as f64 / 1e6, worst as f64 / 1e6);
+        // (and a tally by task, once a minute: the game stands still while the bot thinks, so a task that thinks
+        // long at every look is what the whole game's speed is waiting for)
+        let tally = self.think.entry(self.task.chars().take(28).collect()).or_default();
+        *tally = (tally.0 + (secs - asked).max(0.0), tally.1 + 1, tally.2 + asked, tally.3 + requests as i64);
+        let now = crate::base::monotonic();
+        if now - self.tallied > TALLY_SECS {
+            let mut all: Vec<(String, (f64, i64, f64, i64))> = self.think.drain().collect();
+            all.sort_by(|a, b| (b.1 .0 + b.1 .2).total_cmp(&(a.1 .0 + a.1 .2)));
+            let said: Vec<String> = all.iter().take(7).map(|(task, (think, looks, asked, requests))| format!("\"{task}\" {looks} looks, thinking {:.0}ms ({:.2}ms each), {requests} requests {:.0}ms", think * 1e3, think * 1e3 / (*looks).max(1) as f64, asked * 1e3)).collect();
+            if self.tallied > 0.0 {
+                log_info!(LOG, "looks in the last {:.0}s: {}", now - self.tallied, said.join("; "));
+            }
+            self.tallied = now;
+        }
         // (the fishing minigame is played frame by frame inside one look: hundreds of quick requests are no stall. A
         // look is slow when the bot's own thinking took long, one answer did, or the answers on the whole did)
         let slow = secs - asked > SLOW_SECS / 2.0 || worst_secs > SLOW_SECS / 2.0 || asked / requests.max(1) as f64 > 0.05;

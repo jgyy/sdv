@@ -205,7 +205,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.push(Box::new(crate::tasks::quest::AcceptOrder::new(key)));
         }
     }
-    courting(world, progress, &all, &mut out, &mut visits, &mut needs);
+    courting(world, data, progress, &all, &mut out, &mut visits, &mut needs);
     out.extend(community_center(world, data, progress, storage));
     // dishes a quest asks for (Pierre's sashimi), cooked from what is at hand
     for (id, n) in log.kept() {
@@ -245,7 +245,7 @@ const PENDANT: &str = "460";
 
 /// Courting, one at a time: the bouquet for whoever of the bachelors and bachelorettes has eight hearts, and the
 /// pendant, once it is carried, for the one courted at ten.
-fn courting(world: &World, progress: &Progress, all: &World, out: &mut Vec<Box<dyn Task>>, visits: &mut Vec<Visit>, needs: &mut Vec<(String, i64)>) {
+fn courting(world: &World, data: &GameData, progress: &Progress, all: &World, out: &mut Vec<Box<dyn Task>>, visits: &mut Vec<Visit>, needs: &mut Vec<(String, i64)>) {
     let log = crate::logging::Logger::new("sdvbot.quests");
     if progress.friends.iter().any(|f| matches!(f.status.as_str(), "engaged" | "married")) {
         return;
@@ -267,9 +267,22 @@ fn courting(world: &World, progress: &Progress, all: &World, out: &mut Vec<Box<d
                 crate::log_info!(log, "courting: the pendant for {}", f.name);
                 visits.push(Visit::new(&f.name, Some(PENDANT.to_string())));
                 needs.push((PENDANT.to_string(), 1));
-            } else if world.clock.time <= 700 {
-                crate::log_info!(log, "courting: {} has ten hearts; the Old Mariner's pendant (the beach's far side, a rainy day, 5,000 gold) is not bought by the bot yet", f.name);
             }
+        }
+        // dating, short of ten hearts: a word every day, and the week's two gifts, with the journal's own rounds (six
+        // a day, into the evening): left to the round of visits, a week went by without one reaching her (a day in
+        // the desert, a festival, a round out of time, a word on the way lost in a crowd), and her hearts fell by ten
+        // points a day
+        Some(f) if f.points < 2500 && (!f.talked_today || f.giftable(false)) => {
+            let keep = crate::plan::keep::Keep::build(all, data, progress, true);
+            let gift = crate::plan::activities::plan_visits(all, data, progress, &keep, 40).into_iter().find(|(v, _)| v.npc == f.name).and_then(|(v, _)| v.gift);
+            if world.clock.time <= 700 {
+                crate::log_info!(log, "courting: a word with {} today ({} points), with {:?}", f.name, f.points, gift);
+            }
+            if let Some(gift) = &gift {
+                needs.push((gift.clone(), 1));
+            }
+            visits.push(Visit::new(&f.name, gift));
         }
         _ => {}
     }

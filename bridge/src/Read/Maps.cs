@@ -31,6 +31,23 @@ namespace SdvBotBridge
             return Game1.getLocationFromName(name) ?? Game1.getLocationFromName(name, true);
         }
 
+        /// <summary>Where a warp to a place really leads today: a festival that runs for days beside the valley's life
+        /// (the Night Market) puts its own map in the Beach's stead, as the game itself does when the farmer warps.</summary>
+        private static string Today(string name)
+        {
+            try
+            {
+                foreach (string id in Game1.netWorldState.Value.ActivePassiveFestivals)
+                {
+                    if (Utility.TryGetPassiveFestivalData(id, out var data) && data.MapReplacements != null && Game1.season == data.Season
+                        && Game1.dayOfMonth >= data.StartDay && Game1.dayOfMonth <= data.EndDay && data.MapReplacements.TryGetValue(name, out string other))
+                        return other;
+                }
+            }
+            catch (Exception) { }
+            return name;
+        }
+
         private static char ObjectChar(SObject obj)
         {
             if (obj.isPassable())
@@ -69,6 +86,37 @@ namespace SdvBotBridge
             }
         }
 
+        /// <summary>Water to cast a line into: open water (no bridge over it, nothing built on it), or water drawn on
+        /// the buildings' layer, which the game fishes in all the same (the pool in the floor of the Night Market's
+        /// submarine: read as a wall, the boat had "no water to fish in").</summary>
+        private static bool Water(GameLocation loc, int x, int y)
+        {
+            // (but not a basin that holds no fish: the town's fountain is such water, and all a line brings out of
+            // it is wood and stone. Read as water with the rest, it was the nearest "deep water" in town)
+            if (loc.doesTileHaveProperty(x, y, "Water", "Buildings") != null)
+                return !Fishless(loc, x, y);
+            return loc.isWaterTile(x, y) && loc.doesTileHaveProperty(x, y, "Passable", "Buildings") == null && loc.getTileIndexAt(x, y, "Buildings", null) < 0;
+        }
+
+        /// <summary>Is this tile in a stretch of the place's water whose own catches are no fish at all?</summary>
+        private static bool Fishless(GameLocation loc, int x, int y)
+        {
+            try
+            {
+                if (!loc.TryGetFishAreaForTile(new Vector2(x, y), out string id, out _) || id == null)
+                    return false;
+                var own = loc.GetData()?.Fish?.Where(f => f.FishAreaId == id).ToList();
+                if (own == null || own.Count == 0)
+                    return false;
+                bool IsFish(string item) => item != null && ItemRegistry.GetData(item)?.Category == StardewValley.Object.FishCategory;
+                return !own.Any(f => IsFish(f.ItemId) || (f.RandomItemId != null && f.RandomItemId.Any(IsFish)));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
         /// <summary>The location's tiles, one character each.</summary>
         public static char[,] Tiles(GameLocation loc, out bool[,] dig)
         {
@@ -82,7 +130,7 @@ namespace SdvBotBridge
                     var v = new Vector2(x, y);
                     dig[x, y] = loc.doesTileHaveProperty(x, y, "Diggable", "Back") != null;
                     char c;
-                    if (loc.isWaterTile(x, y) && loc.doesTileHaveProperty(x, y, "Passable", "Buildings") == null && loc.getTileIndexAt(x, y, "Buildings", null) < 0)
+                    if (Water(loc, x, y))
                         c = '~';
                     else if (!loc.isTilePassable(new Location(x, y), Game1.viewport))
                         c = '#';
@@ -95,6 +143,15 @@ namespace SdvBotBridge
                     t[x, y] = c;
                 }
             }
+            Covered(loc, t);
+            return t;
+        }
+
+        /// <summary>The big things laid over a place's tiles: stumps and boulders, bushes, furniture, buildings, and on
+        /// the farm the mailbox.</summary>
+        private static void Covered(GameLocation loc, char[,] t)
+        {
+            int w = t.GetLength(0), h = t.GetLength(1);
             void Cover(Microsoft.Xna.Framework.Rectangle r, char c)
             {
                 for (int y = r.Top; y < r.Bottom; y++)
@@ -130,7 +187,6 @@ namespace SdvBotBridge
                 if (mail.X >= 0 && mail.Y >= 0 && mail.X < w && mail.Y < h)
                     t[mail.X, mail.Y] = '#';
             }
-            return t;
         }
 
         /// <summary>Tiles the watering can fills at: more than the open water, as a pond's edge tiles count too.</summary>
@@ -176,12 +232,48 @@ namespace SdvBotBridge
             return list;
         }
 
+        private static readonly Dictionary<xTile.Map, List<(int x, int y, string to, int tx, int ty)>> touchWarps = new Dictionary<xTile.Map, List<(int, int, string, int, int)>>();
+
+        /// <summary>The tiles of a map's ground that warp whoever walks onto them ("TouchAction MagicWarp ..." or
+        /// "Warp ..."), read once for each map.</summary>
+        private static List<(int x, int y, string to, int tx, int ty)> TouchWarps(GameLocation loc)
+        {
+            if (loc.Map == null)
+                return new List<(int, int, string, int, int)>();
+            if (touchWarps.TryGetValue(loc.Map, out var kept))
+                return kept;
+            var list = new List<(int, int, string, int, int)>();
+            var back = loc.Map.GetLayer("Back");
+            for (int y = 0; back != null && y < back.LayerHeight; y++)
+            {
+                for (int x = 0; x < back.LayerWidth; x++)
+                {
+                    if (back.Tiles[x, y] == null)
+                        continue;
+                    string touch = loc.doesTileHaveProperty(x, y, "TouchAction", "Back");
+                    if (string.IsNullOrEmpty(touch))
+                        continue;
+                    string[] w = touch.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (w.Length >= 4 && (w[0] == "MagicWarp" || w[0] == "Warp") && int.TryParse(w[2], out int tx) && int.TryParse(w[3], out int ty))
+                        list.Add((x, y, w[1], tx, ty));
+                }
+            }
+            if (touchWarps.Count > 200)
+                touchWarps.Clear();
+            touchWarps[loc.Map] = list;
+            return list;
+        }
+
         /// <summary>A location's exits: warps walked onto and doors used.</summary>
         public static JArray Exits(GameLocation loc, List<(int x, int y, string action)> actions = null)
         {
             var exits = new JArray();
             foreach (var warp in loc.warps)
-                exits.Add(new JObject { ["x"] = warp.X, ["y"] = warp.Y, ["to"] = warp.TargetName, ["tx"] = warp.TargetX, ["ty"] = warp.TargetY, ["door"] = false });
+                exits.Add(new JObject { ["x"] = warp.X, ["y"] = warp.Y, ["to"] = Today(warp.TargetName), ["tx"] = warp.TargetX, ["ty"] = warp.TargetY, ["door"] = false });
+            // (and the tiles that carry whoever steps on them elsewhere: the rune in the cave by the railroad, which
+            // is the only way into the witch's swamp)
+            foreach (var (x, y, to, tx, ty) in TouchWarps(loc))
+                exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = to, ["tx"] = tx, ["ty"] = ty, ["door"] = false });
             foreach (var (x, y, action) in actions ?? Actions(loc))
             {
                 string[] w = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -209,6 +301,16 @@ namespace SdvBotBridge
                 {
                     if ((w[0] == "WarpMensLocker") == Game1.player.IsMale)
                         exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = w[3], ["tx"] = lx, ["ty"] = ly, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
+                }
+                // the back room of Willy's shop, where his boat lies: open to whoever he has written to
+                else if (w.Length >= 1 && w[0] == "WarpBoatTunnel" && Game1.MasterPlayer.mailReceived.Contains("willyBackRoomInvitation"))
+                {
+                    exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = "BoatTunnel", ["tx"] = 6, ["ty"] = 12, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
+                }
+                // the sewer's grate: a way down for whoever holds the rusty key (the first press only unlocks it)
+                else if (w.Length >= 1 && w[0] == "EnterSewer" && Game1.player.hasRustyKey)
+                {
+                    exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = "Sewer", ["tx"] = 16, ["ty"] = 11, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
                 }
                 else if (w.Length >= 1 && w[0] == "WarpCommunityCenter")
                 {
@@ -314,6 +416,39 @@ namespace SdvBotBridge
                         if (loc.getTileIndexAt(x, y, "Buildings", null) == 1057)
                             Add("bus", x, y);
             }
+            // the Night Market's submarine (its door on the pier: tile 653 of the market's own sheet), its travelling
+            // cart (877), and inside the submarine the captain's lever (217), by the game's own checks
+            if (loc.Name == "BeachNightMarket" || loc.Name == "Submarine")
+            {
+                var layer = loc.Map.GetLayer("Buildings");
+                for (int y = 0; layer != null && y < layer.LayerHeight; y++)
+                {
+                    for (int x = 0; x < layer.LayerWidth; x++)
+                    {
+                        if (loc.Name == "Submarine")
+                        {
+                            if (s["lever"] == null && loc.getTileIndexAt(x, y, "Buildings", "submarine tiles") == 217)
+                                Add("lever", x, y);
+                            continue;
+                        }
+                        int index = loc.getTileIndexAt(x, y, "Buildings", "night market");
+                        if (index == 653 && s["submarine"] == null)
+                            Add("submarine", x, y);
+                        if (index == 877 && s["cart"] == null)
+                            Add("cart", x, y);
+                    }
+                }
+            }
+            // the old statue in the Secret Woods (tile 1140 of the Buildings layer, the game's own check): a sweet gem
+            // berry held up to it is answered with a stardrop
+            if (loc.Name == "Woods")
+            {
+                var layer = loc.Map.GetLayer("Buildings");
+                for (int y = 0; layer != null && y < layer.LayerHeight && s["statue"] == null; y++)
+                    for (int x = 0; x < layer.LayerWidth && s["statue"] == null; x++)
+                        if (loc.getTileIndexAt(x, y, "Buildings", null) == 1140)
+                            Add("statue", x, y);
+            }
             if (loc.Name == "Mine" || loc is MineShaft)
             {
                 var layer = loc.Map.GetLayer("Buildings");
@@ -332,45 +467,216 @@ namespace SdvBotBridge
             return s;
         }
 
+        /// <summary>What a place's map was made of when it was last asked for: the part read off the map's own layers
+        /// (water, walls, ground, where the hoe bites, where the can fills, the tiles with an action), kept until the
+        /// layers or the buildings change, and the rows as they were last sent.</summary>
+        private class Kept
+        {
+            public xTile.Map Map;
+            public long Sig;
+            public int Day;
+            public char[,] Base;
+            public string Dig, Refill, Pots, ActionsJson, Rows;
+            public List<(int x, int y, string action)> Actions;
+            public char[,] Last;
+        }
+
+        private static readonly Dictionary<string, Kept> kept = new Dictionary<string, Kept>();
+        private static int checks;
+        private static readonly HashSet<string> distrusted = new HashSet<string>();
+
+        /// <summary>A number that changes when the map's own layers do (a tile set or taken away, a property added or
+        /// removed), or the buildings standing on it: all that the kept part of a map is read from. An animated tile
+        /// counts by what it is, not by the frame it shows.</summary>
+        private static long LayersSig(GameLocation loc)
+        {
+            unchecked
+            {
+                long h = 1469598103934665603L;
+                foreach (string name in new[] { "Back", "Buildings" })
+                {
+                    var layer = loc.Map.GetLayer(name);
+                    if (layer == null)
+                        continue;
+                    int w = layer.LayerWidth, hh = layer.LayerHeight;
+                    var tiles = layer.Tiles;
+                    for (int y = 0; y < hh; y++)
+                    {
+                        for (int x = 0; x < w; x++)
+                        {
+                            var tile = tiles[x, y];
+                            int v = tile == null ? -1 : (tile is xTile.Tiles.StaticTile ? tile.TileIndex * 8 + tile.Properties.Count : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(tile));
+                            h = (h ^ v) * 1099511628211L;
+                        }
+                    }
+                }
+                foreach (var b in loc.buildings)
+                {
+                    h = (h ^ b.tileX.Value) * 1099511628211L;
+                    h = (h ^ b.tileY.Value) * 1099511628211L;
+                    h = (h ^ (b.tilesWide.Value * 64 + b.tilesHigh.Value)) * 1099511628211L;
+                    h = (h ^ (b.buildingType.Value?.GetHashCode() ?? 0)) * 1099511628211L;
+                    h = (h ^ (b.daysOfConstructionLeft.Value > 0 ? 1 : 0)) * 1099511628211L;
+                }
+                return h;
+            }
+        }
+
+        /// <summary>The part of a map read off its layers alone: water, walls and bare ground, and where the hoe bites.</summary>
+        private static char[,] BaseTiles(GameLocation loc, out bool[,] dig)
+        {
+            int w = loc.Map.Layers[0].LayerWidth, h = loc.Map.Layers[0].LayerHeight;
+            var t = new char[w, h];
+            dig = new bool[w, h];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    dig[x, y] = loc.doesTileHaveProperty(x, y, "Diggable", "Back") != null;
+                    if (Water(loc, x, y))
+                        t[x, y] = '~';
+                    else if (!loc.isTilePassable(new Location(x, y), Game1.viewport))
+                        t[x, y] = '#';
+                    else
+                        t[x, y] = dig[x, y] ? ',' : '.';
+                }
+            }
+            return t;
+        }
+
+        /// <summary>What stands and lies on the ground, laid over the kept part: the same answer as <see cref="Tiles"/>
+        /// gives, for the cost of the things there are, not of every tile of the map.</summary>
+        private static char[,] Overlaid(GameLocation loc, char[,] ground)
+        {
+            int w = ground.GetLength(0), h = ground.GetLength(1);
+            var t = (char[,])ground.Clone();
+            foreach (var pair in loc.objects.Pairs)
+            {
+                int x = (int)pair.Key.X, y = (int)pair.Key.Y;
+                if (x >= 0 && y >= 0 && x < w && y < h && t[x, y] != '~' && t[x, y] != '#')
+                    t[x, y] = ObjectChar(pair.Value);
+            }
+            foreach (var pair in loc.terrainFeatures.Pairs)
+            {
+                int x = (int)pair.Key.X, y = (int)pair.Key.Y;
+                // (an object on the tile has the word, as in Tiles)
+                if (x >= 0 && y >= 0 && x < w && y < h && (t[x, y] == ',' || t[x, y] == '.') && !loc.objects.ContainsKey(pair.Key))
+                    t[x, y] = FeatureChar(pair.Value);
+            }
+            Covered(loc, t);
+            return t;
+        }
+
+        /// <summary>Where a map's making goes, in milliseconds since the game began: the layers' signature, the things
+        /// laid over the kept ground, the rows written, the exits and spots, and the maps made.</summary>
+        public static readonly double[] Ms = new double[5];
+
         public static JObject Map(string name)
         {
             var loc = Find(name);
             if (loc?.Map == null)
                 return Util.Error($"no location called {name}");
-            var t = Tiles(loc, out var dig);
-            int w = t.GetLength(0), h = t.GetLength(1);
-            var rows = new JArray();
-            var digRows = new JArray();
-            var sb = new StringBuilder(w);
-            var db = new StringBuilder(w);
-            for (int y = 0; y < h; y++)
+            string key = loc.NameOrUniqueName;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            long sig = LayersSig(loc);
+            Ms[0] += watch.Elapsed.TotalMilliseconds;
+            Ms[4]++;
+            int day = Game1.Date.TotalDays;
+            if (!kept.TryGetValue(key, out var k) || k.Map != loc.Map || k.Sig != sig || k.Day != day)
             {
-                sb.Clear();
-                db.Clear();
-                for (int x = 0; x < w; x++)
+                // (a mine floor is a new place every time it is entered: its old self is not kept)
+                if (kept.Count > 40)
+                    kept.Clear();
+                k = new Kept { Map = loc.Map, Sig = sig, Day = day };
+                k.Base = BaseTiles(loc, out var dig);
+                int bw = k.Base.GetLength(0), bh = k.Base.GetLength(1);
+                var digRows = new JArray();
+                var db = new StringBuilder(bw);
+                for (int y = 0; y < bh; y++)
                 {
-                    sb.Append(t[x, y]);
-                    db.Append(dig[x, y] ? '1' : '0');
+                    db.Clear();
+                    for (int x = 0; x < bw; x++)
+                        db.Append(dig[x, y] ? '1' : '0');
+                    digRows.Add(db.ToString());
                 }
-                rows.Add(sb.ToString());
-                digRows.Add(db.ToString());
+                k.Dig = digRows.ToString(Newtonsoft.Json.Formatting.None);
+                k.Refill = Refill(loc, bw, bh).ToString(Newtonsoft.Json.Formatting.None);
+                k.Pots = PotTiles(loc, bw, bh).ToString(Newtonsoft.Json.Formatting.None);
+                k.Actions = Actions(loc);
+                k.ActionsJson = new JArray(k.Actions.Select(a => new JObject { ["x"] = a.x, ["y"] = a.y, ["action"] = a.action })).ToString(Newtonsoft.Json.Formatting.None);
+                kept[key] = k;
             }
-            var actions = Actions(loc);
-            var exits = Exits(loc, actions);
+            double mark1 = watch.Elapsed.TotalMilliseconds;
+            var t = Overlaid(loc, k.Base);
+            Ms[1] += watch.Elapsed.TotalMilliseconds - mark1;
+            int w = t.GetLength(0), h = t.GetLength(1);
+            // (the first maps after the game starts are also made the long way, tile by tile, and the two compared: a
+            // kept part gone stale would send the farmer walking into things, and says so here instead)
+            if (checks < 60)
+            {
+                checks++;
+                var whole = Tiles(loc, out _);
+                if (!Same(whole, t))
+                {
+                    for (int y = 0; y < h; y++)
+                        for (int x = 0; x < w; x++)
+                            if (whole[x, y] != t[x, y])
+                            {
+                                ModEntry.Log?.Log($"the kept map of {key} differs from the game at ({x}, {y}): '{t[x, y]}' kept, '{whole[x, y]}' now; kept maps are off for this place", StardewModdingAPI.LogLevel.Warn);
+                                x = w;
+                                y = h;
+                            }
+                    distrusted.Add(key);
+                }
+            }
+            if (distrusted.Contains(key))
+                t = Tiles(loc, out _);
+            double mark2 = watch.Elapsed.TotalMilliseconds;
+            if (k.Rows == null || !Same(t, k.Last))
+            {
+                var rows = new JArray();
+                var sb = new StringBuilder(w);
+                for (int y = 0; y < h; y++)
+                {
+                    sb.Clear();
+                    for (int x = 0; x < w; x++)
+                        sb.Append(t[x, y]);
+                    rows.Add(sb.ToString());
+                }
+                k.Rows = rows.ToString(Newtonsoft.Json.Formatting.None);
+                k.Last = t;
+            }
+            Ms[2] += watch.Elapsed.TotalMilliseconds - mark2;
+            double mark3 = watch.Elapsed.TotalMilliseconds;
+            var exits = Exits(loc, k.Actions);
+            var spots = Spots(loc, k.Actions);
+            Ms[3] += watch.Elapsed.TotalMilliseconds - mark3;
             return new JObject
             {
-                ["name"] = loc.NameOrUniqueName,
+                ["name"] = key,
                 ["w"] = w,
                 ["h"] = h,
-                ["tiles"] = rows,
-                ["dig"] = digRows,
-                ["refill"] = Refill(loc, w, h),
-                ["pots"] = PotTiles(loc, w, h),
+                ["tiles"] = new JRaw(k.Rows),
+                ["dig"] = new JRaw(k.Dig),
+                ["refill"] = new JRaw(k.Refill),
+                ["pots"] = new JRaw(k.Pots),
                 ["warps"] = new JArray(exits.Where(e => !(bool)e["door"])),
                 ["doors"] = new JArray(exits.Where(e => (bool)e["door"])),
-                ["actions"] = new JArray(actions.Select(a => new JObject { ["x"] = a.x, ["y"] = a.y, ["action"] = a.action })),
-                ["spots"] = Spots(loc, actions),
+                ["actions"] = new JRaw(k.ActionsJson),
+                ["spots"] = spots,
             };
+        }
+
+        private static bool Same(char[,] a, char[,] b)
+        {
+            if (b == null || a.GetLength(0) != b.GetLength(0) || a.GetLength(1) != b.GetLength(1))
+                return false;
+            int w = a.GetLength(0), h = a.GetLength(1);
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    if (a[x, y] != b[x, y])
+                        return false;
+            return true;
         }
 
         public static JObject Graph()

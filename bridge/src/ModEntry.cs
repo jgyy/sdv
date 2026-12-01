@@ -85,6 +85,7 @@ namespace SdvBotBridge
                 Monitor.Log($"could not read this bridge's own DLL: {ex.Message}", LogLevel.Trace);
             }
             var harmony = new Harmony(ModManifest.UniqueID);
+            Profile.Harmony = harmony;
             Fishing.Patch(harmony);
             Speed.Patch(harmony);
             Speed.Set(Config.Speed);
@@ -141,6 +142,16 @@ namespace SdvBotBridge
 
         /// <summary>Requests taken up since the game started.</summary>
         internal static long Requests;
+        /// <summary>What answering has cost the game's thread, by what was asked: (how often, milliseconds in all).</summary>
+        internal static readonly Dictionary<string, double[]> By = new Dictionary<string, double[]>();
+
+        private static void Tally(string what, long began)
+        {
+            if (!By.TryGetValue(what, out var t))
+                By[what] = t = new double[2];
+            t[0]++;
+            t[1] += (Stopwatch.GetTimestamp() - began) * 1000.0 / Stopwatch.Frequency;
+        }
 
         private void Take(Request req)
         {
@@ -148,6 +159,7 @@ namespace SdvBotBridge
             Requests++;
             if (req.Method == "POST" && req.Path == "/act")
             {
+                long began = Stopwatch.GetTimestamp();
                 try
                 {
                     req.Result = Actions.Run(req.Body);
@@ -157,6 +169,7 @@ namespace SdvBotBridge
                     req.Result = Util.Error($"{ex.GetType().Name}: {ex.Message}");
                     Monitor.Log($"action failed: {ex}", LogLevel.Trace);
                 }
+                Tally("act " + (string)req.Body["action"], began);
             }
             else if (req.After > 0 && req.Path == "/state")
             {
@@ -196,6 +209,7 @@ namespace SdvBotBridge
             foreach (var req in applied)
             {
                 JObject answer;
+                long began = Stopwatch.GetTimestamp();
                 try
                 {
                     answer = req.Method == "POST" ? Actions.Finish(req.Result, req.Body) : Answer(req);
@@ -208,6 +222,7 @@ namespace SdvBotBridge
                 // (the bot's clock: with what it looks at and does, not with the game's data sets)
                 if (req.Path == "/state" || req.Path == "/act" || req.Path == "/")
                     answer["pulse"] = Pulse;
+                Tally(req.Path, began);
                 req.Reply(answer);
             }
             applied.Clear();
@@ -234,12 +249,17 @@ namespace SdvBotBridge
                         ["fps"] = Speed.Fps,
                         ["update_us"] = Math.Round(Speed.UpdateMicros),
                         ["spent"] = new JObject { ["update"] = Math.Round(Speed.MsUpdate), ["serve"] = Math.Round(Speed.MsServe), ["wait"] = Math.Round(Speed.MsWait), ["frames"] = Speed.Frames, ["extra"] = Speed.Extra, ["requests"] = Requests },
+                        ["by"] = new JObject(By.Select(kv => new JProperty(kv.Key, new JArray((long)kv.Value[0], Math.Round(kv.Value[1], 1))))),
+                        ["map_ms"] = new JArray(Maps.Ms.Select(v => Math.Round(v, 1))),
                         ["focused"] = Game1.game1.IsActive,
                         ["audible"] = !Settings.Silenced,
                         ["volume"] = Game1.options == null ? null : new JArray(Game1.options.musicVolumeLevel, Game1.options.soundVolumeLevel, Game1.options.ambientVolumeLevel, Game1.options.footstepVolumeLevel),
                         ["mods"] = new JArray(Instance.Helper.ModRegistry.GetAll().Select(m => m.Manifest.UniqueID)),
                     };
                 case "/state":
+                    // (the stamps of the long lists the bot holds already: see Snapshot.Here)
+                    long.TryParse(req.Query("o"), out Snapshot.HeldObjects);
+                    long.TryParse(req.Query("d"), out Snapshot.HeldDirt);
                     return Snapshot.State();
                 case "/chests":
                     return Snapshot.Chests();
@@ -259,6 +279,8 @@ namespace SdvBotBridge
                     return Context.IsWorldReady ? Quests.Report() : Util.Error("no save is loaded");
                 case "/data":
                     return DataExport.Set(req.Query("name"));
+                case "/profile":
+                    return Profile.Set(req.Query("on") == "1");
                 default:
                     return Util.Error($"no such endpoint: {req.Path}");
             }

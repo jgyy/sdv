@@ -14,7 +14,8 @@ impl Bot {
         // (clearing the farm, the cheap fuel carried for it is eaten before the axe is put down for want of strength)
         let clearing = self.current.as_ref().is_some_and(|t| t.name().starts_with("clear the debris"));
         let low = if clearing { plan::CLEAN_MORNING_RESERVE + 0.05 } else { EAT_ENERGY };
-        if !(p.energy() < low || hurt) || !world.free() || p.walking || !world.fishing.phase.is_empty() || world.clock.time >= 2300 {
+        // (nor on horseback: a meal begun in the saddle never ends)
+        if !(p.energy() < low || hurt) || !world.free() || p.walking || p.riding || !world.fishing.phase.is_empty() || world.clock.time >= 2300 {
             return None;
         }
         let fuel_only = clearing && p.energy() >= EAT_ENERGY && !hurt;
@@ -34,7 +35,7 @@ impl Bot {
         let below = world.here.mine_level > 0;
         let food = world
             .items()
-            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt || below { MEAL_PRICE } else if fuel_only { plan::FUEL_PRICE } else { SNACK_PRICE }))
+            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt || below { crate::world::meal_price(p.purse.max(p.money)) } else if fuel_only { plan::FUEL_PRICE } else { SNACK_PRICE.max(crate::world::meal_price(p.purse.max(p.money)) / 10) }))
             // (nor what a quest of the journal waits for: the cave carrot Marnie asked for was eaten on the walk to her)
             .filter(|i| dying || !keep.for_quest(i))
             // the first of its kind is shipped, not eaten
@@ -66,6 +67,9 @@ pub(super) fn wear(world: &World) -> Option<Step> {
     Some(Step::act("trash", json!({"slots": [old.slot]})))
 }
 
+/// The stardrop, as a thing carried.
+const STARDROP: &str = "(O)434";
+
 /// The game's categories of books: skill books (experience) and the books of powers.
 const BOOKS: [i64; 2] = [-102, -103];
 
@@ -75,6 +79,13 @@ impl Bot {
     pub(super) fn read(&mut self, world: &World) -> Option<Step> {
         if !world.free() || world.player.walking || !world.fishing.phase.is_empty() || world.here.mine_level > 0 {
             return None;
+        }
+        // (and a stardrop handed over, not eaten where it was found (the statue in the woods holds its one out), is
+        // eaten at once: thirty-four points of strength for good, and nothing to leave lying in a pack that is sold from)
+        if let Some(star) = world.items().find(|i| i.id == STARDROP && !self.mem.given_up("eat the stardrop")) {
+            self.mem.failed("eat the stardrop", 12);
+            log_info!(LOG, "eating the Stardrop carried (max energy {})", world.player.max_stamina);
+            return Some(Step::act("eat", json!({"slot": star.slot})));
         }
         let book = world.items().find(|i| BOOKS.contains(&i.category) && !self.mem.given_up(&format!("read:{}", i.id)))?;
         self.mem.failed(&format!("read:{}", book.id), 3);

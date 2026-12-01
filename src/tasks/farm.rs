@@ -335,8 +335,8 @@ impl Task for Chores {
                 let free_fed = crate::plan::farming::free_tiles(world, &fed_tiles);
                 ctx.mem.note(FREE_TILES, serde_json::json!([ctx.mem.day, free, free_fed]));
                 let mut growing: Vec<&str> = world.here.dirt.iter().filter_map(|d| d.crop.as_ref().filter(|c| !c.dead).map(|c| c.seed.as_str())).collect();
+                // (one entry a plant: the planner counts how many of a crop stand)
                 growing.sort_unstable();
-                growing.dedup();
                 ctx.mem.note(crate::plan::farming::GROWING, serde_json::json!(growing));
                 // (kept on disk: a bot restarted later in the day knows the round was made)
                 ctx.mem.save();

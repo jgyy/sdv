@@ -128,7 +128,7 @@ class P
                     break;
                 }
             }
-            if (op.Name.StartsWith("ldc.r") || op.Name == "ldc.i4" || op.Name == "ldc.i4.s" || op.OperandType == OperandType.InlineString || op.Name.StartsWith("call") || op.Name.StartsWith("newobj") || op.Name.StartsWith("ld") && arg.Length > 0 && op.OperandType != OperandType.ShortInlineVar || op.Name.StartsWith("st") && op.OperandType == OperandType.InlineField)
+            if (op.Name.StartsWith("ldc.r") || op.Name.StartsWith("ldc.i4") || op.OperandType == OperandType.InlineString || op.Name.StartsWith("call") || op.Name.StartsWith("newobj") || op.Name.StartsWith("ld") && arg.Length > 0 && op.OperandType != OperandType.ShortInlineVar || op.Name.StartsWith("st") && op.OperandType == OperandType.InlineField)
                 yield return op.Name + " " + arg;
         }
     }

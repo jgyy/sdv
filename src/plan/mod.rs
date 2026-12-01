@@ -6,6 +6,7 @@
 pub mod activities;
 pub mod economy;
 pub mod farming;
+pub mod goals;
 pub mod herd;
 pub mod irrigation;
 pub mod keep;
@@ -83,8 +84,11 @@ pub struct DayLog {
     pub home: HashMap<String, i64>,
 }
 
+/// The evening's round of the machines is not begun after this (hhmm), and no errand away from home after that.
+pub const MACHINES_EVENING_BY: i64 = 2130;
+pub const LAST_ERRAND: i64 = 2030;
 /// The farmer is home by this (hhmm): a bed found after midnight gives back less of the next day's strength.
-pub const HOME_BY: i64 = 2240;
+pub const HOME_BY: i64 = 2200;
 
 /// The places a block may be at, for [`DayLog::walks`].
 pub const BLOCK_PLACES: [&str; 9] = ["Farm", "Town", "Beach", "Mountain", "Forest", "Woods", "Mine", "Saloon", "BathHouse_Entry"];
@@ -101,6 +105,11 @@ pub const CLEAN_RUSHED_UNTIL: i64 = 900;
 pub const CLEAN_MORNING_RESERVE: f64 = 0.25;
 /// What a block of clearing the farm is worth while it is cluttered and the farmer at home: ahead of most else.
 pub const CLEAN_VALUE: f64 = 3.0;
+/// On a season's first days the seeds are bought by this hour (hhmm) and in the ground by that; and the slots made
+/// free for them (a kind of seed each).
+pub const SEEDS_BY: i64 = 1130;
+pub const SOWN_BY: i64 = 1500;
+pub const SEED_ROOM: i64 = 8;
 /// Slots made free before the farm is left for the day.
 pub const DAY_ROOM: i64 = 9;
 /// Field snacks made of a morning for the clearing, at most (with those carried over).
@@ -167,6 +176,9 @@ pub const SCARECROW_VALUE: f64 = 1.1;
 pub const FURNACE_STONE: i64 = 25;
 /// What the day's first round of visits is worth at least.
 pub const SOCIAL_DAILY: f64 = 1.8;
+/// ... and what each gift carried on it adds, up to so many gifts.
+pub const SOCIAL_GIFT: f64 = 0.4;
+pub const SOCIAL_GIFTS_MOST: usize = 8;
 /// Slots a round of visits wants free for its gifts.
 pub const GIFT_SLOTS: usize = 8;
 /// What the bot remembers placing that wants tending (besides the processing machines).
@@ -174,6 +186,16 @@ pub const MACHINE_KEYS: [&str; 2] = ["furnace", crate::tasks::tapper::KEY];
 
 /// The morning: mail, TV, chores, machines, seeds, errands.
 pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn Task>> {
+    // the Vault's bundle, the morning the purse can pay it: its gold is held back from everything planned below
+    let (held_world, vault) = goals::pay_vault(i, mem).map_or((None, None), |(world, errand)| (Some(world), Some(errand)));
+    let held;
+    let i = match &held_world {
+        Some(world) => {
+            held = Inputs { world, storage: i.storage, data: i.data, progress: i.progress, knobs: i.knobs };
+            &held
+        }
+        None => i,
+    };
     let w = i.world;
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     let mut keep = Keep::build(w, i.data, i.progress, i.storage.is_some());
@@ -222,7 +244,21 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         let empty = mem.recall(crate::tasks::farm::FREE_TILES)[1].as_u64().unwrap_or(0) as usize;
         let seeds = carried.saturating_sub(empty).min(farming::SAMPLE_ROOM);
         let target = fed + farming::plot_target(w, i.knobs, fed, had) + seeds + if w.player.money >= farming::RICH { farming::sample_tiles(w, i.data, i.progress) } else { 0 };
-        farming::ensure_plot(mem, farm, target);
+        let plot = farming::ensure_plot(mem, farm, target);
+        // the tappers' grove, laid out once (off the field and the sprinklers' blocks)
+        if !plot.is_empty() {
+            let mut taken: std::collections::HashSet<crate::world::Pos> = plot.iter().copied().collect();
+            for make in irrigation::MAKES {
+                for b in make.placed(mem) {
+                    taken.extend(make.watered(b));
+                    taken.insert(b);
+                }
+            }
+            let (sx, sy) = plot.iter().fold((0, 0), |a, p| (a.0 + p.0, a.1 + p.1));
+            taken.extend(crate::tasks::tapper::lay_grove(mem, farm, (sx / plot.len() as i64, sy / plot.len() as i64), &taken));
+            // the orchard's row, laid out once (by the house)
+            goals::orchard::lay_row(mem, farm, farm.spot("house_door").unwrap_or((farm.w / 2, farm.h / 2)), &taken);
+        }
     }
     // a day planned anew part way through (the bot was restarted) with the farm's morning round done already: the
     // farmer is not walked home from wherever the day had got to, to find nothing to do there
@@ -269,14 +305,37 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         let open_today = |s: &farming::SeedRun| s.not_before().is_some_and(|t| crate::data::calendar::shop("SeedShop").is_some_and(|p| p.open_at(&crate::world::Clock { time: t.max(w.clock.time), ..w.clock.clone() })));
         // money set aside for a rod to be bought again is not spent on seeds
         if let Some(run) = farming::SeedRun::new(keep.clone()).filter(|r| open_today(r) && w.player.money > spent) {
-            out.push(Box::new(run));
+            // a season's first days: the seeds are bought as the shop opens, with slots made for every kind of them
+            // (a pack with one slot free was sold ninety-eight pumpkin seeds and refused the cranberries, the yams
+            // and three kinds more), and sown at once, not at eleven at night
+            if w.clock.day <= farming::SOWING_DAYS && w.clock.time < SEEDS_BY - 200 {
+                let early = Sequence { label: run.name(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), SEED_ROOM)), Box::new(run)] };
+                out.push(Box::new(crate::tasks::town::Early { task: Box::new(early), by: SEEDS_BY }));
+                out.push(Box::new(crate::tasks::Waits { at: 900, task: Box::new(Chores::new(SOWN_BY)) }));
+                // (and the usual run after it, for what the early one was too late or too poor for)
+                out.extend(farming::SeedRun::new(keep.clone()).map(|again| Box::new(again) as Box<dyn Task>));
+            } else {
+                out.push(Box::new(run));
+            }
         }
     }
     out.extend(milestones::errands(w, i.data, i.progress, i.storage, mem, farm));
+    // the bridge on the beach, the travelling cart, the pendant; and the Vault's bundle when it can be paid
+    out.extend(goals::errands(w, i.data, i.progress, i.storage, mem));
+    out.extend(vault);
+    // the animals first thing: at six they are still indoors, where a round of sixteen is a walk along two walls; by
+    // ten they are all over a farm with nothing left on it to stop them, and the same round took an hour and fifty
+    // minutes of an afternoon
+    if let Some(n) = out.iter().position(|t| t.name() == "tend the animals") {
+        let round = out.remove(n);
+        out.insert(0, round);
+    }
     out.retain(|t| !t.shut_today(&w.clock));
     // the Fair: the best the farm has to show goes along for the grange display, and the day is spent there (its
     // prize counter has a stardrop)
-    if crate::data::calendar::big_festival(&w.clock).is_some_and(|f| f.name == "Stardew Valley Fair") {
+    // (not once its stardrop is eaten and its scarecrow stands: the day is the farm's and the Mines' then)
+    let fair_done = i.progress.stardrop("CF_Fair") && !mem.recall("rarecrow_110").is_null();
+    if !fair_done && crate::data::calendar::big_festival(&w.clock).is_some_and(|f| f.name == "Stardew Valley Fair") {
         let all = w.with_stored(i.storage);
         let asked = i.progress.quests.kept();
         let picks = crate::tasks::fest::grange_picks(all.items(), &|item| asked.iter().any(|(id, _)| id == item.bare_id()));
@@ -290,7 +349,10 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     if let Some(f) = crate::data::calendar::big_festival(&w.clock).filter(|f| BOOTHS.iter().any(|(name, _)| *name == f.name) && w.player.money >= PURSE) {
         let all = w.with_stored(i.storage);
         let wants: Vec<String> = economy::RARECROWS.iter().filter(|id| all.count(id) == 0 && mem.recall(&format!("rarecrow_{}", crate::world::item::bare(id))).is_null()).map(|id| id.to_string()).collect();
-        out.push(Box::new(crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: Box::new(Booth::new(f, wants)) }));
+        // (and what a stall sells by the dozen: the Egg Festival's strawberry seeds)
+        let growing: Vec<String> = mem.recall(farming::GROWING).as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let bulk = goals::seasons::stall_wants(f.name, &all, i.progress, &growing);
+        out.push(Box::new(crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: Box::new(Booth::new(f, wants).buying(bulk)) }));
     }
     // the town's rounds that can wait (the museum, Clint's geodes and ore, the Community Center's boards) are walked
     // on the town's days only: every morning one or another of them was due, and with them all a day's errands ran
@@ -372,6 +434,9 @@ fn with_gifts(a: &Activity, w: &World, storage: Option<&Storage>, keep: &Keep, t
     Box::new(Sequence { label: tasks.last().map_or_else(String::new, |t| t.name()), tasks })
 }
 
+/// Furnaces given a quartz to refine in one round, at most.
+const QUARTZ_LOADS: usize = 3;
+
 /// What to have in hand to feed the furnaces: five of an ore and a coal for each, an ore of each kind in turn (the
 /// sprinklers want copper, iron and gold alike), then a quartz for one left over.
 fn smelting(w: &World, storage: Option<&Storage>, smelting_quest: bool, furnaces: usize) -> Vec<(String, i64)> {
@@ -420,10 +485,13 @@ fn smelting(w: &World, storage: Option<&Storage>, smelting_quest: bool, furnaces
         }
     }
     // and a quartz (a fire quartz gives three), for the refined quartz several recipes want
+    // (up to three at a time while under five are by: one a round left the quality sprinklers, a refined quartz each,
+    // waiting on it day after day with a hundred quartz in the chest)
     if loads < furnaces.min(coal) && all.count("338") < 5 {
         if let Some(quartz) = ["82", "80"].into_iter().find(|q| all.count(q) > 0) {
-            needs.push((quartz.to_string(), 1));
-            loads += 1;
+            let n = (furnaces.min(coal) - loads).min(QUARTZ_LOADS).min(all.count(quartz) as usize);
+            needs.push((quartz.to_string(), n as i64));
+            loads += n;
         }
     }
     if loads > 0 {
@@ -484,7 +552,15 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
         let chest_wood = log.want_chest && a.kind == Kind::Lumber && w.count("388") < CHEST_WOOD;
         // friendship grows only so much a day (a talk, two gifts a week): a day without a round of visits is lost
         // (short of gold, only every third day: the hours fish for the seeds everything else waits on)
-        let visits = repeats == 0 && matches!(a.kind, Kind::Social(_)) && (!activities::poor(w) || w.clock.day % activities::POOR_VISITS_EVERY == 0);
+        // (from the first fall on, every day whatever the purse: two gifts a week for thirty-odd villagers are ten a
+        // day, and a year of every third day left the valley's hearts at three)
+        let visits = repeats == 0 && matches!(a.kind, Kind::Social(_)) && (!activities::poor(w) || w.clock.day % activities::POOR_VISITS_EVERY == 0 || w.clock.days_played > activities::POOR_VISITS_DAYS);
+        // (the more of the round's visits carry a gift, the more it is worth: with six and more, ahead of a hunt or a
+        // quest's block, which lose nothing by coming after it; the villagers are out and about only by day)
+        let gifts = match &a.kind {
+            Kind::Social(round) => round.iter().filter(|v| v.gift.is_some()).count().min(SOCIAL_GIFTS_MOST) as f64,
+            _ => 0.0,
+        };
         let short = (log.want_scarecrow && all.count("771") < SCARECROW_FIBER) || (log.want_furnace && all.count("390") < FURNACE_STONE);
         let materials = short && a.kind == Kind::Lumber && repeats == 0;
         // a cluttered farm: a block a day goes to clearing it, when the farmer is at home for it (months of trees
@@ -497,7 +573,7 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
         } else if materials {
             SCARECROW_VALUE
         } else if visits {
-            SOCIAL_DAILY * i.knobs.get("social_bias")
+            (SOCIAL_DAILY + SOCIAL_GIFT * gifts) * i.knobs.get("social_bias").max(1.0)
         } else {
             0.0
         };
@@ -621,7 +697,7 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
 }
 
 /// What each processing machine takes, in the order tried: (the name it is remembered under, inputs).
-const FED: [(&str, &[&str]); 4] = [("cheese_press", &["184", "186", "436", "438"]), ("mayonnaise", &["176", "180", "174", "182", "442"]), ("loom", &["440"]), ("oil_maker", &["430"])];
+const FED: [(&str, &[&str]); 4] = [("cheese_press", &["184", "186", "436", "438"]), ("mayonnaise", &["176", "180", "174", "182", "442", "305", "107"]), ("loom", &["440"]), ("oil_maker", &["430"])];
 
 /// One stored input for each standing machine that has none in the backpack.
 fn machine_inputs(w: &World, storage: Option<&Storage>, mem: &Memory) -> Vec<(String, i64)> {
@@ -664,8 +740,12 @@ pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
     if i.world.clock.time < farming::LAST_PLANTING && farming::seeds_to_plant(i.world, i.data) {
         out.push(Box::new(Chores::new(2400)));
     }
-    // (a furnace emptied and refilled twice a day makes two bars)
-    out.extend(tend_machines(i, mem, &keep));
+    // (a furnace emptied and refilled twice a day makes two bars; but not begun late: the round of thirty machines
+    // set all over the farm is an hour and more, and from half past nine it ended in bed after midnight, night after
+    // night)
+    if i.world.clock.time < MACHINES_EVENING_BY {
+        out.extend(tend_machines(i, mem, &keep));
+    }
     // tomorrow's floors of the Mines are paid for in health: on the way home, salads from the Saloon
     if let Some(shop) = provisions(i, PROVISIONS) {
         out.insert(0, shop);

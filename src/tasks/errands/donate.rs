@@ -310,7 +310,8 @@ impl Task for Bundles {
         if ctx.world.player.location != "CommunityCenter" && vault && self.areas.len() == 1 {
             let states = crate::data::bundles::states(&ctx.data.bundles, &ctx.progress.center.bundles);
             let least = states.iter().filter(|s| !s.complete() && s.bundle.area == "Vault").flat_map(|s| s.wanted()).filter(|it| it.is_gold()).map(|it| it.count).min();
-            if least.is_some_and(|gold| ctx.world.player.money < gold) {
+            // (by all the gold carried: what is held back for this very board is not "money to spend")
+            if least.is_some_and(|gold| ctx.world.player.purse < gold) {
                 crate::log_info!(crate::logging::Logger::new("sdvbot"), "the Vault's boards ask for more gold than is carried: not walked to");
                 return Step::Done;
             }

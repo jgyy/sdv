@@ -20,6 +20,40 @@ pub enum FishWeather {
 pub struct Haunt {
     pub location: String,
     pub seasons: Vec<Season>,
+    /// where the bobber must come down for it to bite at all (a goby: only at the foot of the forest's river), and
+    /// where the farmer must stand (a legend: on its own bank)
+    pub bobber: Option<Stretch>,
+    pub player: Option<Stretch>,
+    /// the part of the place's water its kind keeps to, and the parts it keeps out of (a river's fish: not the lake)
+    pub within: Option<Stretch>,
+    pub outside: Vec<Stretch>,
+}
+
+/// A stretch of a place in tiles, as the game's data gives it: (x, y, width, height).
+pub type Stretch = (i64, i64, i64, i64);
+
+/// Is this tile on the stretch?
+pub fn on(s: &Stretch, p: crate::world::Pos) -> bool {
+    p.0 >= s.0 && p.0 < s.0 + s.2 && p.1 >= s.1 && p.1 < s.1 + s.3
+}
+
+fn stretch(v: &Value) -> Option<Stretch> {
+    match v.list() {
+        [x, y, w, h, ..] => Some((x.int(), y.int(), w.int(), h.int())),
+        _ => None,
+    }
+}
+
+impl Haunt {
+    /// Does it bite with the bobber down on this tile?
+    pub fn lands(&self, p: crate::world::Pos) -> bool {
+        self.bobber.is_none_or(|s| on(&s, p)) && self.within.is_none_or(|s| on(&s, p)) && !self.outside.iter().any(|s| on(s, p))
+    }
+
+    /// The same water, fished the same way? (Fish that share it are met in one sitting.)
+    pub fn same_water(&self, other: &Haunt) -> bool {
+        (&self.location, self.bobber, self.player, self.within, &self.outside) == (&other.location, other.bobber, other.player, other.within, &other.outside)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +89,7 @@ impl FishInfo {
         }
     }
 
-    fn haunt_season(&self, haunt: &Haunt, season: Season) -> bool {
+    pub fn haunt_season(&self, haunt: &Haunt, season: Season) -> bool {
         if haunt.seasons.is_empty() {
             self.seasons.is_empty() || self.seasons.contains(&season)
         } else {
@@ -127,7 +161,14 @@ impl FishTable {
                         haunts: f["locations"]
                             .list()
                             .iter()
-                            .map(|h| Haunt { location: h["name"].text(), seasons: h["seasons"].list().iter().filter_map(|s| Season::parse(s.s())).collect() })
+                            .map(|h| Haunt {
+                                location: h["name"].text(),
+                                seasons: h["seasons"].list().iter().filter_map(|s| Season::parse(s.s())).collect(),
+                                bobber: stretch(&h["bobber"]),
+                                player: stretch(&h["player"]),
+                                within: stretch(&h["within"]),
+                                outside: h["outside"].list().iter().filter_map(stretch).collect(),
+                            })
                             .collect(),
                     };
                     (id.clone(), info)

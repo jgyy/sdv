@@ -15,11 +15,19 @@ pub struct Forage {
     goto: Option<GoTo>,
     skip: HashSet<(String, Pos)>,
     pub picked: i64,
+    /// the one thing the round is walked for: over once it is carried
+    pub seek: Option<String>,
 }
 
 impl Forage {
     pub fn new(round: Vec<String>, until: i64) -> Forage {
-        Forage { round, until, goto: None, skip: HashSet::new(), picked: 0 }
+        Forage { round, until, goto: None, skip: HashSet::new(), picked: 0, seek: None }
+    }
+
+    /// A round walked for one thing: it ends when that is in the pack.
+    pub fn seeking(mut self, id: &str) -> Forage {
+        self.seek = Some(id.to_string());
+        self
     }
 }
 
@@ -39,6 +47,9 @@ impl Task for Forage {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if let Some(wait) = busy(ctx.world) {
             return wait;
+        }
+        if self.seek.as_ref().is_some_and(|id| ctx.world.count(id) > 0) {
+            return Step::Done;
         }
         if let Some(goto) = self.goto.as_mut() {
             match goto.step(ctx) {
@@ -362,7 +373,7 @@ impl Task for Lumber {
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         // clearing the farm: the grass, and every wild tree whatever its age but the ones kept for the tappers
         if self.clean {
-            let spared = crate::tasks::tapper::spared(&w.here.trees, grid.spot("house_door").unwrap_or((grid.w / 2, grid.h / 2)));
+            let spared = crate::tasks::tapper::spared(&w.here.trees, grid.spot("house_door").unwrap_or((grid.w / 2, grid.h / 2)), &crate::tasks::tapper::grove(ctx.mem));
             let scythe = tool_slot(w, Tool::Weapon).is_some();
             let axe = !tired && tool_slot(w, Tool::Axe).is_some();
             // (a seed comes up for the pickaxe or the hoe as well: with the axe away at Clint's the day's new seeds
@@ -393,6 +404,8 @@ impl Task for Lumber {
                 }
             }
             self.stand = stand.map(|(_, from)| from);
+            // (wild trees only: what the farmer planted, the fruit trees and the grove, is never cleared. Read as "the
+            // trees by the house", six fruit trees went down with the weeds, and were not what was meant)
             for t in w.here.trees.iter().filter(|t| t.kind != "fruit" && !t.tapped && !self.skip.contains(&(t.x, t.y)) && !spared.contains(&(t.x, t.y))) {
                 let with = match (t.kind.as_str(), t.stage) {
                     ("tree", 0) => digger,
