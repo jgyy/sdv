@@ -94,6 +94,115 @@ impl Task for PickUp {
     }
 }
 
+/// What is carried for an order's drop box (a dumpster, a barrel, a fridge) put into it: the walk to the box, and
+/// the game's own putting-in of everything carried that the order takes.
+pub struct DropOff {
+    order: String,
+    location: String,
+    at: Pos,
+    goto: Option<GoTo>,
+    tries: i64,
+}
+
+impl DropOff {
+    pub fn new(order: &str, location: &str, at: Pos) -> DropOff {
+        DropOff { order: order.to_string(), location: location.to_string(), at, goto: None, tries: 0 }
+    }
+}
+
+impl Task for DropOff {
+    fn place(&self) -> Option<String> {
+        Some(self.location.clone())
+    }
+
+    fn spot(&self) -> Option<Pos> {
+        Some(self.at)
+    }
+
+    fn name(&self) -> String {
+        format!("fill the drop box of {}'s order", self.order)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        if w.player.location == self.location && distance(w.player.pos(), self.at) <= 2 {
+            self.tries += 1;
+            // (once is all: what the box took is gone from the pack, and a second asking finds nothing to give)
+            return if self.tries > 1 { Step::Done } else { Step::act("order_donate", json!({})) };
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::next_to(&self.location, self.at));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
+/// The gift box a farmhouse comes with (fifteen parsnip seeds; it stood unopened for two seasons): opened by a click,
+/// like any chest. What it holds is handed to the farmer, and the box goes.
+pub struct OpenGift {
+    at: Pos,
+    goto: Option<GoTo>,
+    tries: i64,
+}
+
+/// What the gift box is to the game: a chest (of no item id: "(O)-1").
+pub const GIFT_BOX: &str = "chest";
+/// Where the bot remembers the box's tile while it stands unopened.
+pub const GIFT_KEY: &str = "gift_box";
+
+impl OpenGift {
+    pub fn new(at: Pos) -> OpenGift {
+        OpenGift { at, goto: None, tries: 0 }
+    }
+}
+
+impl Task for OpenGift {
+    fn place(&self) -> Option<String> {
+        Some("FarmHouse".to_string())
+    }
+
+    fn name(&self) -> String {
+        "open the gift box in the farmhouse".to_string()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        let here = w.player.location == "FarmHouse";
+        if here && w.here.object_at(self.at.0, self.at.1).is_none() {
+            crate::log_info!(LOG, "the gift box is opened");
+            ctx.mem.forget(GIFT_KEY);
+            ctx.mem.save();
+            return Step::Done;
+        }
+        if self.tries >= 4 {
+            return Step::Fail(format!("the gift box at {:?} would not open", self.at));
+        }
+        if here && distance(w.player.pos(), self.at) <= 1 {
+            self.tries += 1;
+            ctx.maps.touch("FarmHouse");
+            return interact(self.at, None);
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::next_to("FarmHouse", self.at));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
 /// Walk into `location` carrying `item` between `from` and `to` (hhmm), for the event that finishes quest `quest`,
 /// and wait out the event.
 pub struct CarryIn {
@@ -146,6 +255,11 @@ impl Task for CarryIn {
             return wait;
         }
         if ctx.world.count(&self.item) == 0 {
+            // (inside, and the thing gone: the event took it, which is the errand done. It was logged as given up.)
+            if ctx.world.player.location == self.location {
+                crate::log_info!(LOG, "the {} was handed over in {} (quest {})", self.item, self.location, self.quest);
+                return Step::Done;
+            }
             return Step::Fail(format!("no {} carried", self.item));
         }
         // before the hour: outside, waiting (in there already, out again: only walking in starts the event)
@@ -200,6 +314,10 @@ pub struct Between {
 impl Task for Between {
     fn place(&self) -> Option<String> {
         self.task.place()
+    }
+
+    fn spot(&self) -> Option<Pos> {
+        self.task.spot()
     }
 
     fn name(&self) -> String {
@@ -332,6 +450,10 @@ impl Task for AcceptDaily {
         Some(BOARD.0.to_string())
     }
 
+    fn spot(&self) -> Option<Pos> {
+        Some(BOARD.1)
+    }
+
     fn name(&self) -> String {
         "take the Help Wanted notice".to_string()
     }
@@ -435,6 +557,10 @@ impl Task for AcceptOrder {
         Some(ORDER_BOARD.0.to_string())
     }
 
+    fn spot(&self) -> Option<Pos> {
+        Some(ORDER_BOARD.1)
+    }
+
     fn name(&self) -> String {
         format!("take {}'s special order", self.key)
     }
@@ -505,6 +631,10 @@ impl Task for QuestErrand {
 
     fn place(&self) -> Option<String> {
         self.0.place()
+    }
+
+    fn spot(&self) -> Option<Pos> {
+        self.0.spot()
     }
 
     fn wants(&self) -> Vec<(String, i64)> {

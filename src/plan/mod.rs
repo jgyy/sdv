@@ -70,23 +70,54 @@ pub struct DayLog {
     pub stayed_full: i64,
     /// blocks run today by kind
     pub kinds: HashMap<&'static str, i64>,
-    /// the farm's debris: (when first counted, this morning)
+    /// the farm's junk: (when first counted, what of it can be cleared now)
     pub junk: (i64, i64),
     /// the kinds of block begun today ahead of the errands, for quests off the board
     pub urgent: Vec<&'static str>,
     /// only blocks of these kinds worth a quest are picked (the morning's block for a quest off the board)
     pub only: Vec<&'static str>,
+    /// game minutes the walk from where the farmer stands takes to each place a block may be at (looked up before a
+    /// block is chosen; none known: nothing is counted)
+    pub walks: HashMap<String, i64>,
+    /// ... and from each of those places home to the farm
+    pub home: HashMap<String, i64>,
 }
 
-/// The morning's clearing of a cluttered farm ends by then (hhmm).
-pub const CLEAN_MORNING_UNTIL: i64 = 1000;
-/// The farm is cleared until no more than this share of the debris first counted is left.
-pub const CLEAN_TO: f64 = 0.1;
-/// What a block of clearing the farm is worth while it is cluttered: ahead of most else (the second block of the day
-/// is worth `REPEAT` of it).
-pub const CLEAN_VALUE: f64 = 3.0;
+/// The farmer is home by this (hhmm): a bed found after midnight gives back less of the next day's strength.
+pub const HOME_BY: i64 = 2330;
 
-/// The farm's debris: weeds, stones, twigs, and the big stumps, logs and boulders (four tiles each).
+/// The places a block may be at, for [`DayLog::walks`].
+pub const BLOCK_PLACES: [&str; 9] = ["Farm", "Town", "Beach", "Mountain", "Forest", "Woods", "Mine", "Saloon", "BathHouse_Entry"];
+/// A block is not begun for less than this many minutes at its place once the walk there is done.
+const WORTH_THE_WALK: i64 = 60;
+
+/// The morning's clearing of a cluttered farm ends by then (hhmm).
+pub const CLEAN_MORNING_UNTIL: i64 = 1200;
+/// ... and by then on a day the board's order must be hunted for.
+pub const CLEAN_RUSHED_UNTIL: i64 = 900;
+/// The share of the day's strength the morning's clearing leaves for the rest of the day. (A quarter: the trees are
+/// what the strength is for while they stand, hundreds of them seeding more each night; the rod runs on what the
+/// Saloon sells, which pays for itself four times over.)
+pub const CLEAN_MORNING_RESERVE: f64 = 0.25;
+/// What a block of clearing the farm is worth while it is cluttered and the farmer at home: ahead of most else.
+pub const CLEAN_VALUE: f64 = 3.0;
+/// Slots made free before the farm is left for the day.
+pub const DAY_ROOM: i64 = 9;
+/// Field snacks made of a morning for the clearing, at most (with those carried over).
+pub const SNACKS_A_DAY: i64 = 6;
+pub const FIELD_SNACK: &str = "(O)403";
+/// What is eaten for strength while the farm is cleared costs no more than this to sell (a field snack is 20g).
+pub const FUEL_PRICE: i64 = 30;
+/// The evening's clearing, once the day's goods are put away, ends by then (hhmm), and leaves this share of strength.
+pub const CLEAN_EVENING_UNTIL: i64 = 2330;
+pub const CLEAN_EVENING_RESERVE: f64 = 0.04;
+/// Where the clearing notes what it had to leave standing: {"left": pieces, "axe": level, "pick": level, "day": day}.
+pub const FARM_REST: &str = "farm_rest";
+/// Days the note of what could not be cleared stands before the farm is looked over again.
+const REST_DAYS: i64 = 7;
+
+/// The farm's junk, all of it: weeds, stones, twigs, grass, the wild trees whatever their age (a tapped one is no
+/// junk), and the big stumps, logs and boulders (four tiles each).
 pub fn farm_junk(farm: &Grid) -> i64 {
     use crate::world::map::Tile;
     let mut n = 0;
@@ -94,7 +125,7 @@ pub fn farm_junk(farm: &Grid) -> i64 {
     for y in 0..farm.h {
         for x in 0..farm.w {
             match farm.at(x, y) {
-                Tile::Weed | Tile::Stone | Tile::Twig => n += 1,
+                Tile::Weed | Tile::Stone | Tile::Twig | Tile::Grass | Tile::Sprout | Tile::Tree => n += 1,
                 Tile::Clump => clumps += 1,
                 _ => {}
             }
@@ -103,10 +134,22 @@ pub fn farm_junk(farm: &Grid) -> i64 {
     n + clumps / 4
 }
 
+/// The farm's junk as the day's planning sees it: (the first count, what can be cleared now). What the last clearing
+/// had to leave (a boulder waiting for a better pickaxe, the trees kept for the tappers) is not counted again until
+/// the tools are better or a week has gone by.
+pub fn junk_now(mem: &Memory, w: &World) -> (i64, i64) {
+    let junk = mem.recall("farm_junk").as_i64().unwrap_or(0);
+    let rest = mem.recall(FARM_REST);
+    let level = |t: Tool| w.tool(t).map_or(-1, |i| i.level);
+    let stands = rest["axe"].as_i64() == Some(level(Tool::Axe)) && rest["pick"].as_i64() == Some(level(Tool::Pickaxe)) && rest["day"].as_i64().is_some_and(|d| mem.day - d < REST_DAYS);
+    let left = if stands { rest["left"].as_i64().unwrap_or(0) } else { 0 };
+    (mem.recall("farm_junk_start").as_i64().unwrap_or(0), (junk - left).max(0))
+}
+
 impl DayLog {
-    /// Is the farm still cluttered (more than [`CLEAN_TO`] of its first count left)?
+    /// Is there junk on the farm that can be cleared now?
     pub fn cluttered(&self) -> bool {
-        self.junk.0 > 0 && self.junk.1 as f64 > self.junk.0 as f64 * CLEAN_TO
+        self.junk.1 > 0
     }
 }
 
@@ -141,6 +184,18 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     if w.player.has("mail_waiting") {
         out.push(Box::new(Mailbox::new()));
     }
+    // the gift box the farmhouse came with, while it stands there unopened (seen from inside, on waking)
+    // (the only chest ever inside the house: the bot's own stand on the farm. Remembered once seen: a day planned
+    // again from outside the house still knows of it)
+    if w.player.location == "FarmHouse" {
+        match w.here.objects.iter().find(|o| o.kind == crate::tasks::quest::GIFT_BOX) {
+            Some(gift) => mem.note(crate::tasks::quest::GIFT_KEY, serde_json::json!([gift.x, gift.y])),
+            None => mem.forget(crate::tasks::quest::GIFT_KEY),
+        }
+    }
+    if let Some(at) = crate::tasks::plot::from_json(&serde_json::json!([mem.recall(crate::tasks::quest::GIFT_KEY)])).first().filter(|_| w.free_slots() > 0) {
+        out.push(Box::new(crate::tasks::quest::OpenGift::new(*at)));
+    }
     let watched = mem.recall(crate::tasks::upkeep::WATCHED).as_i64() == Some(mem.day);
     if calendar::queen_of_sauce(&w.clock) && !watched && i.progress.known_cooking.len() < i.progress.cooking.total() as usize {
         out.push(Box::new(WatchTv::new()));
@@ -159,7 +214,14 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         let fed = irrigation::reconcile(mem, farm);
         // (a purse emptied by a purchase is no reason to give up tilled ground: the plot shrinks only as sprinklers take over)
         let had = crate::tasks::plot::from_json(mem.recall("plot")).len().saturating_sub(fed);
-        let target = fed + farming::plot_target(w, i.knobs, fed, had) + if w.player.money >= farming::RICH { farming::sample_tiles(w, i.data, i.progress) } else { 0 };
+        // (and a tile for every seed carried that can still ripen and has none: the samples bought on the first of
+        // fall, one of each crop the collection wants and the amaranth Marnie asked for, sat in the pack for a week
+        // because the plot was full)
+        let sown = |it: &crate::world::Item| it.is_seed() && i.data.crops.by_seed(it.bare_id()).is_some_and(|c| !c.trellis && c.grows_in(w.clock.season) && c.harvests(c.days_available(w.clock.season, w.clock.day), 0.0) > 0);
+        let carried: usize = w.items().filter(|it| sown(it)).map(|it| it.stack.max(0) as usize).sum();
+        let empty = mem.recall(crate::tasks::farm::FREE_TILES)[1].as_u64().unwrap_or(0) as usize;
+        let seeds = carried.saturating_sub(empty).min(farming::SAMPLE_ROOM);
+        let target = fed + farming::plot_target(w, i.knobs, fed, had) + seeds + if w.player.money >= farming::RICH { farming::sample_tiles(w, i.data, i.progress) } else { 0 };
         farming::ensure_plot(mem, farm, target);
     }
     // a day planned anew part way through (the bot was restarted) with the farm's morning round done already: the
@@ -168,10 +230,30 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     if !tended {
         out.push(Box::new(Chores::new(CHORES_BY)));
     }
-    // a cluttered farm: the morning on it after the chores goes on clearing (the farmer is there anyway)
-    let junk = (mem.recall("farm_junk_start").as_i64().unwrap_or(0), mem.recall("farm_junk").as_i64().unwrap_or(0));
-    if (DayLog { junk, ..DayLog::default() }).cluttered() && w.clock.time < CLEAN_MORNING_UNTIL {
-        out.push(Box::new(Lumber::clean("Farm", CLEAN_MORNING_UNTIL, 0.5)));
+    // a cluttered farm: the morning on it after the chores goes on clearing (the farmer is there anyway, and the
+    // shops are shut till nine)
+    if junk_now(mem, w).1 > 0 && w.clock.time < CLEAN_MORNING_UNTIL && !(quests::rushed(i.progress) && w.clock.time >= CLEAN_RUSHED_UNTIL) {
+        // fuel for it out of what the felled trees leave: an acorn, a maple seed and a pine cone make a field snack,
+        // forty-five points of strength, some twenty-eight blows of the axe (two of each seed are kept by)
+        let all = w.with_stored(i.storage);
+        let sets = ["309", "310", "311"].iter().map(|id| all.count(id) - 2).min().unwrap_or(0);
+        let snacks = sets.min(SNACKS_A_DAY - all.count(FIELD_SNACK));
+        if snacks > 0 && i.progress.known_crafting.iter().any(|r| r == "Field Snack") {
+            let needs: Vec<(String, i64)> = ["309", "310", "311"].iter().map(|id| (id.to_string(), snacks)).collect();
+            // (with slots for the three kinds of seed and for the snacks: after the morning's harvest the craft
+            // found "no room in the backpack", twice)
+            out.push(Box::new(Tidy::with_room(keep.clone(), DAY_ROOM)));
+            out.push(milestones::fetching(needs, Box::new(crate::tasks::craft::Craft::new("Field Snack", false, snacks))));
+        }
+        // (a short morning of it while the board's order is in its last days: the hunt wants the day)
+        // (and on a festival's day: the Fair is walked into by early afternoon at the latest)
+        let festival = crate::data::calendar::big_festival(&w.clock).is_some_and(|f| f.open < 1700);
+        let until = if quests::rushed(i.progress) || festival { CLEAN_RUSHED_UNTIL } else { CLEAN_MORNING_UNTIL };
+        out.push(Box::new(Lumber::clean("Farm", until, CLEAN_MORNING_RESERVE)));
+        // (and what it filled the pack with, wood and sap and hardwood, is put away before the farm is left: the
+        // full pack was noticed in town at noon, and walked home with; room for the whole day is made while the
+        // chests are at hand)
+        out.push(Box::new(Tidy::with_room(keep.clone(), DAY_ROOM)));
     }
     // a lost fishing rod is bought again before any seeds
     let mut spent = 0;
@@ -201,6 +283,14 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         let fetch = Box::new(Fetch::optional(picks.iter().map(|item| (item.bare_id().to_string(), 1)).collect()));
         let fair = Box::new(Sequence { label: crate::tasks::fest::FAIR.to_string(), tasks: vec![fetch, Box::new(crate::tasks::fest::Fair::default())] });
         out.push(Box::new(crate::tasks::quest::Between { from: 900, to: 1400, task: fair }));
+    }
+    // a festival with a booth that sells what the collections ask for (a recipe, a scarecrow of the set): walked into
+    // in its hours, with gold for at least the recipe
+    use crate::tasks::fest::booth::{Booth, BOOTHS, PURSE};
+    if let Some(f) = crate::data::calendar::big_festival(&w.clock).filter(|f| BOOTHS.iter().any(|(name, _)| *name == f.name) && w.player.money >= PURSE) {
+        let all = w.with_stored(i.storage);
+        let wants: Vec<String> = economy::RARECROWS.iter().filter(|id| all.count(id) == 0 && mem.recall(&format!("rarecrow_{}", crate::world::item::bare(id))).is_null()).map(|id| id.to_string()).collect();
+        out.push(Box::new(crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: Box::new(Booth::new(f, wants)) }));
     }
     // the town's rounds that can wait (the museum, Clint's geodes and ore, the Community Center's boards) are walked
     // on the town's days only: every morning one or another of them was due, and with them all a day's errands ran
@@ -292,6 +382,24 @@ fn smelting(w: &World, storage: Option<&Storage>, smelting_quest: bool, furnaces
     let mut needs: Vec<(String, i64)> = Vec::new();
     let mut loads = 0;
     let coal = all.count("382") as usize;
+    // the bars the next step of the axe or the pickaxe waits for come first, in every furnace: an ore of each kind
+    // in turn made one iron bar a day, and the steel axe (five) waited a week with seventeen ore lying by
+    if let Some((bar, wanted)) = economy::tool_bars(&all) {
+        let ore = match bar {
+            "334" => "378",
+            "335" => "380",
+            _ => "384",
+        };
+        let mut short = wanted - all.count(bar);
+        while short > 0 && loads < furnaces.min(coal) && all.count(ore) >= (loads as i64 + 1) * 5 {
+            match needs.iter_mut().find(|(id, _)| id == ore) {
+                Some((_, n)) => *n += 5,
+                None => needs.push((ore.to_string(), 5)),
+            }
+            loads += 1;
+            short -= 1;
+        }
+    }
     'feeding: loop {
         let before = loads;
         for ore in order {
@@ -346,11 +454,15 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
     let room_keep = keep.clone();
     let tired = w.player.energy() < 0.2;
     let mut best: Option<(f64, Activity)> = None;
+    // (when the block chosen must end for the walk home)
+    let mut home_by = minutes_of(HOME_BY);
     // wood in the chest counts: what is gathered for the house need not all be carried
     let all = w.with_stored(i.storage);
     // (not discounted by what the chest holds: a gift is not chosen from what a recipe or bundle waits for there)
     let gift_keep = Keep::build(&all, i.data, i.progress, i.storage.is_some());
-    for a in activities::candidates(&all, i.data, i.progress, i.knobs, &gift_keep) {
+    let offered = activities::candidates(&all, i.data, i.progress, i.knobs, &gift_keep);
+    let soak = offered.iter().find(|a| a.kind == Kind::Spa && !log.exhausted.contains(&a.label())).cloned();
+    for a in offered {
         if w.clock.time < a.from - 100 || w.clock.time >= a.to {
             continue;
         }
@@ -375,8 +487,9 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
         let visits = repeats == 0 && matches!(a.kind, Kind::Social(_)) && (!activities::poor(w) || w.clock.day % activities::POOR_VISITS_EVERY == 0);
         let short = (log.want_scarecrow && all.count("771") < SCARECROW_FIBER) || (log.want_furnace && all.count("390") < FURNACE_STONE);
         let materials = short && a.kind == Kind::Lumber && repeats == 0;
-        // a cluttered farm: a block a day goes to clearing it
-        let clean = log.cluttered() && a.kind == Kind::Lumber && repeats < 2;
+        // a cluttered farm: a block a day goes to clearing it, when the farmer is at home for it (months of trees
+        // are not worth a walk home from town and back every day)
+        let clean = log.cluttered() && a.kind == Kind::Lumber && repeats < 1 && matches!(w.player.location.as_str(), "Farm" | "FarmHouse");
         let floor = if clean {
             CLEAN_VALUE
         } else if chest_wood {
@@ -389,19 +502,40 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
             0.0
         };
         let v = a.value.max(floor) * REPEAT.powi(repeats as i32);
+        // the walk there is time the block does not have: a place an hour off is worth that much less, and not
+        // gone to at all for half an hour's work (from the farm at half past eight, "fish at the Mountain until
+        // ten" was fifty minutes' walk each way for three casts)
+        let walk = a.kind.place().and_then(|p| log.walks.get(p)).copied().unwrap_or(0);
+        // (and the walk home after it is the block's too: fishing in town until eleven put the farmer to bed past
+        // midnight. A block ends in time to be home by half past eleven)
+        let back = a.kind.place().and_then(|p| log.home.get(p)).copied().unwrap_or(0);
+        let ends = minutes_of(cap.unwrap_or(HOME_TIME).min(HOME_TIME - early)).min(minutes_of(a.to)).min(minutes_of(w.clock.time) + (a.hours * 60.0) as i64).min(minutes_of(HOME_BY) - back);
+        let there = ends - minutes_of(w.clock.time) - walk;
+        if (walk > 0 || back > 0) && there < WORTH_THE_WALK {
+            continue;
+        }
+        let v = if walk > 0 { v * there as f64 / (there + walk) as f64 } else { v };
         if best.as_ref().is_none_or(|(b, _)| v > *b) {
             best = Some((v, a));
+            home_by = minutes_of(HOME_BY) - back;
         }
     }
     let (_, a) = best?;
+    // worn out, and what was chosen is a trip down the Mines: the bathhouse first (it stands beside them, and an hour
+    // and a half there fills the bar; the trip is chosen again after). A hunt begun on a quarter of a day's strength
+    // was over in two floors.
+    let a = match soak {
+        Some(soak) if matches!(a.kind, Kind::Mine { .. }) && w.player.energy() < activities::SPA_ENERGY => soak,
+        _ => a,
+    };
     let end = minutes_of(cap.unwrap_or(HOME_TIME).min(HOME_TIME - early));
-    let until = time_of((minutes_of(w.clock.time) + (a.hours * 60.0) as i64).min(minutes_of(a.to)).min(end));
+    let until = time_of((minutes_of(w.clock.time) + (a.hours * 60.0) as i64).min(minutes_of(a.to)).min(end).min(home_by));
     *log.blocks.entry(a.label()).or_insert(0) += 1;
     *log.kinds.entry(a.kind.name()).or_insert(0) += 1;
     let label = a.label();
     log.last = label.clone();
     let task = if a.kind == Kind::Lumber && log.cluttered() {
-        crate::log_info!(crate::logging::Logger::new("sdvbot"), "the farm is cluttered: {} of {} pieces of debris left", log.junk.1, log.junk.0);
+        crate::log_info!(crate::logging::Logger::new("sdvbot"), "the farm is cluttered: {} pieces of junk to clear ({} when first counted)", log.junk.1, log.junk.0);
         Box::new(Lumber::clean("Farm", until, if w.player.energy() > 0.5 { 0.25 } else { 0.12 }))
     } else {
         activity_task(&a, until, &all)
@@ -438,6 +572,8 @@ pub fn urgent_block(i: &Inputs, log: &mut DayLog, shops: Option<i64>) -> Option<
             Ask::Gather => Some("lumber"),
             _ => None,
         })
+        // (and the board's order in its last days, with monsters still to slay: its hunt goes ahead of the errands too)
+        .chain(quests::rush_kinds(i.progress))
         // (a block of each kind: with the carp caught, the stone Robin asked for the same day was never dug)
         .filter(|kind| !log.urgent.contains(kind))
         .collect();
@@ -549,6 +685,10 @@ pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
     }
     keep.discount(i.storage);
     out.push(Box::new(Tidy::new(keep, true)));
+    // strength left at bedtime is lost: with the day's goods put away, it goes on the farm's junk
+    if junk_now(mem, i.world).1 > 0 && i.world.clock.time < CLEAN_EVENING_UNTIL - 30 && i.world.player.energy() > CLEAN_EVENING_RESERVE * 2.0 {
+        out.push(Box::new(Lumber::clean("Farm", CLEAN_EVENING_UNTIL, CLEAN_EVENING_RESERVE)));
+    }
     out.push(Box::new(Sleep::new()));
     out
 }

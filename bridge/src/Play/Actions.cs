@@ -88,6 +88,7 @@ namespace SdvBotBridge
                 case "quest_rewards": return Quests.ClaimRewards();
                 case "accept_daily": return Quests.AcceptDaily();
                 case "accept_order": return Quests.AcceptOrder(Util.Str(body, "key"));
+                case "order_donate": return Quests.Donate();
                 case "cc_restore": return Quests.RestoreAreas();
                 case "festival_use": return Festival.Use(body);
                 case "festival_grange": return Festival.Grange(body);
@@ -869,6 +870,8 @@ namespace SdvBotBridge
                 Settings.Volume = Math.Clamp((float)body["volume"].ToObject<double>(), 0f, 1f);
             if (body["speed"] != null)
                 Speed.Set((int)Math.Round(body["speed"].ToObject<double>()));
+            if (body["fps"] != null)
+                Speed.Frame(Util.Int(body, "fps", 0));
             Settings.Apply(config);
             return new JObject { ["status"] = "ok", ["speed"] = Speed.Factor };
         }

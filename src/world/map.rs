@@ -8,6 +8,8 @@
 //! | `,` | soil that can be tilled | yes |
 //! | `=` | tilled soil (crops on it are walked over) | yes |
 //! | `+` | an object the player walks over (flooring, a passable forage) | yes |
+//! | `g` | grass (the scythe cuts it) | yes |
+//! | `s` | a wild tree's seed or sprout (an axe takes it out) | yes |
 //! | `T` | a crop on a trellis | no |
 //! | `W` | weeds (any tool) | no |
 //! | `S` | a stone (pickaxe) | no |
@@ -30,6 +32,8 @@ pub enum Tile {
     Soil,
     Tilled,
     Walkable,
+    Grass,
+    Sprout,
     Trellis,
     Weed,
     Stone,
@@ -48,6 +52,8 @@ impl Tile {
             ',' => Tile::Soil,
             '=' => Tile::Tilled,
             '+' => Tile::Walkable,
+            'g' => Tile::Grass,
+            's' => Tile::Sprout,
             'T' => Tile::Trellis,
             'W' => Tile::Weed,
             'S' => Tile::Stone,
@@ -68,6 +74,8 @@ impl Tile {
             Tile::Soil => ',',
             Tile::Tilled => '=',
             Tile::Walkable => '+',
+            Tile::Grass => 'g',
+            Tile::Sprout => 's',
             Tile::Trellis => 'T',
             Tile::Weed => 'W',
             Tile::Stone => 'S',
@@ -80,7 +88,12 @@ impl Tile {
     }
 
     pub fn passable(self) -> bool {
-        matches!(self, Tile::Floor | Tile::Soil | Tile::Tilled | Tile::Walkable)
+        matches!(self, Tile::Floor | Tile::Soil | Tile::Tilled | Tile::Walkable | Tile::Grass | Tile::Sprout)
+    }
+
+    /// Bare ground: nothing stands or lies on it but, at most, grass or a tree's seed (which a tool takes off).
+    pub fn ground(self) -> bool {
+        matches!(self, Tile::Floor | Tile::Soil | Tile::Grass | Tile::Sprout)
     }
 
     /// Debris a basic tool clears (weeds, stones, twigs).

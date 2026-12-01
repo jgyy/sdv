@@ -53,16 +53,17 @@ namespace SdvBotBridge
             {
                 case HoeDirt hd:
                     return hd.crop != null && hd.crop.raisedSeeds.Value ? 'T' : '=';
-                // a wild tree can be felled ('F'); a seed is walked over; a tapped tree and a fruit tree are never cut,
-                // so they read as objects
+                // a wild tree can be felled ('F': its stump too); a seed or sprout is walked over ('s'); a tapped tree
+                // and a fruit tree are never cut, so they read as objects
                 case Tree t:
-                    return t.isPassable() ? '.' : t.tapped.Value ? 'O' : 'F';
+                    return t.isPassable() ? 's' : t.tapped.Value ? 'O' : 'F';
                 case FruitTree:
                     return 'O';
                 case Flooring:
                     return '+';
+                // grass is walked through ('g'): the scythe cuts it
                 case Grass:
-                    return '.';
+                    return 'g';
                 default:
                     return tf.isPassable() ? '.' : 'O';
             }
@@ -212,6 +213,38 @@ namespace SdvBotBridge
                 else if (w.Length >= 1 && w[0] == "WarpCommunityCenter")
                 {
                     exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = "CommunityCenter", ["tx"] = 32, ["ty"] = 23, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
+                }
+            }
+            // the minecarts (running once the Boiler Room is restored): a cart is a way to every other stop of its
+            // network, taken by a click on it and an answer (the stop's id). The Mines' cart is an action tile; the
+            // Bus Stop's, the town's and the quarry's are known to the game by their tiles (958, 1080, 1081).
+            var carts = new List<(int x, int y, string network, string here)>();
+            foreach (var (x, y, action) in actions ?? Actions(loc))
+            {
+                string[] w = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (w.Length >= 1 && w[0] == "MinecartTransport" && carts.Count == 0)
+                    carts.Add((x, y, w.Length >= 2 ? w[1] : "Default", w.Length >= 3 ? w[2] : null));
+            }
+            string stop = loc.Name switch { "BusStop" => "Bus", "Town" => "Town", "Mountain" => "Quarry", _ => null };
+            var buildings = loc.Map?.GetLayer("Buildings");
+            for (int y = 0; stop != null && buildings != null && y < buildings.LayerHeight && carts.Count == 0; y++)
+                for (int x = 0; x < buildings.LayerWidth && carts.Count == 0; x++)
+                    if (loc.getTileIndexAt(x, y, "Buildings", null) is 958 or 1080 or 1081)
+                        carts.Add((x, y, "Default", stop));
+            // (the quarry's stop is cut off from the mountain until its bridge is mended: a way "to the Mountain"
+            // that ends on the wrong side of the gap is no way)
+            bool quarry = Game1.MasterPlayer.mailReceived.Contains("ccCraftsRoom");
+            foreach (var (x, y, network, here) in carts)
+            {
+                if (!DataLoader.Minecarts(Game1.content).TryGetValue(network, out var net) || net.Destinations == null || !GameStateQuery.CheckConditions(net.UnlockCondition, loc))
+                    continue;
+                foreach (var dest in net.Destinations)
+                {
+                    if (dest.Id == here || string.IsNullOrWhiteSpace(dest.TargetLocation) || dest.Price > 0 || !GameStateQuery.CheckConditions(dest.Condition, loc))
+                        continue;
+                    if ((dest.Id == "Quarry" || here == "Quarry") && !quarry)
+                        continue;
+                    exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = dest.TargetLocation, ["tx"] = dest.TargetTile.X, ["ty"] = dest.TargetTile.Y, ["door"] = true, ["open"] = 0, ["close"] = 2600, ["answer"] = dest.Id });
                 }
             }
             foreach (var b in loc.buildings)

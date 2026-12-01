@@ -530,7 +530,11 @@ impl Task for Tidy {
                 c
             }
         };
-        let room = self.room.unwrap_or(if self.evening { ROOM + 2 } else { ROOM });
+        // (away from the farm an errand's "make room" is no reason to walk home while a slot is free: bait that stacks
+        // on the bait carried was walked home for from the town square, an hour each way, and Willy had shut. At home
+        // the bin and the chest are a few steps off, and the usual room is made)
+        let home = matches!(ctx.world.player.location.as_str(), "Farm" | "FarmHouse");
+        let room = self.room.unwrap_or(if self.evening { ROOM + 2 } else if home { ROOM } else { 1 });
         if self.stage.is_none() && !self.stored {
             if !self.evening && ctx.world.free_slots() >= room {
                 return Step::Done;
@@ -667,16 +671,25 @@ pub struct Fetch {
     /// what follows goes ahead without it when there is no room
     optional: bool,
     passes: i64,
+    /// only when the farmer is at home as it begins: no walk back to the chest from wherever the day has got to
+    at_home: bool,
 }
 
 impl Fetch {
     pub fn new(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: false, passes: 0 }
+        Fetch { needs, inner: None, optional: false, passes: 0, at_home: false }
     }
 
     /// A fetch the errand can do without.
     pub fn optional(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: true, passes: 0 }
+        Fetch { needs, inner: None, optional: true, passes: 0, at_home: false }
+    }
+
+    /// An optional fetch made only from home: begun anywhere else it is passed over. (An afternoon's round of
+    /// deliveries walked from the museum back to the farm for one more quest's item, an hour, and then found the one
+    /// villager it had come out for behind a shut door.)
+    pub fn at_home(needs: Vec<(String, i64)>) -> Fetch {
+        Fetch { needs, inner: None, optional: true, passes: 0, at_home: true }
     }
 }
 
@@ -694,6 +707,9 @@ impl Task for Fetch {
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if self.at_home && self.inner.is_none() && self.passes == 0 && !matches!(ctx.world.player.location.as_str(), "Farm" | "FarmHouse") {
+            return Step::Done;
+        }
         if self.inner.is_none() {
             let storage = ctx.game.chests().ok().and_then(|v| Storage::parse(&v));
             let Some(storage) = storage else { return Step::Done };

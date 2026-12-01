@@ -95,6 +95,12 @@ pub trait Game {
     fn state(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/state")
     }
+    /// The state once `units` of game time have gone by (120 to a second of the bot's patience), or sooner when
+    /// something new has come up: the wait is spent inside the game, which runs as fast as it can meanwhile and never
+    /// ahead of the bot. `None`: this game cannot wait (the caller sleeps, then looks).
+    fn state_after(&mut self, _units: i64) -> Option<Result<Value, GameUnavailable>> {
+        None
+    }
     fn map(&mut self, location: &str) -> Result<Value, GameUnavailable> {
         self.get(&format!("/map?location={}", base::url_quote(location)))
     }
@@ -211,6 +217,9 @@ impl Client {
             out.entry("error").or_insert_with(|| json!(format!("HTTP {code}")));
             return Ok(Value::Object(out));
         }
+        if let Some(pulse) = parsed.as_ref().ok().and_then(|v| v["pulse"].as_i64()) {
+            base::set_pulse(pulse);
+        }
         match parsed {
             Ok(v @ Value::Object(_)) => Ok(v),
             Ok(v) => Ok(json!({ "value": v })),
@@ -226,6 +235,15 @@ impl Game for Client {
 
     fn act(&mut self, action: &Action) -> Result<Value, GameUnavailable> {
         self.request("/act", Some(&action.body()))
+    }
+
+    fn state_after(&mut self, units: i64) -> Option<Result<Value, GameUnavailable>> {
+        let answer = self.request(&format!("/state?after={}", units.max(0)), None);
+        // (the wait is not the game being slow to answer)
+        if let Ok(mut waited) = WAITED.lock() {
+            *waited = Default::default();
+        }
+        Some(answer)
     }
 }
 

@@ -25,6 +25,18 @@ pub fn candidates(trees: &[TreeAt]) -> Vec<&TreeAt> {
     trees.iter().filter(|t| t.kind == "tree" && t.stage >= 5 && !t.tapped && SPECIES.contains(&t.species.as_str()) && !done.contains(&t.species.as_str())).collect()
 }
 
+/// The trees kept standing when the farm is cleared: for each species with no tapper yet, the most grown one, nearest
+/// to `near` (the house).
+pub fn spared(trees: &[TreeAt], near: Pos) -> Vec<Pos> {
+    let done: Vec<&str> = trees.iter().filter(|t| t.tapped).map(|t| t.species.as_str()).collect();
+    SPECIES
+        .iter()
+        .filter(|s| !done.contains(*s))
+        .filter_map(|s| trees.iter().filter(|t| t.kind == "tree" && !t.tapped && t.species == *s).max_by_key(|t| (t.stage.min(5), -distance((t.x, t.y), near))))
+        .map(|t| (t.x, t.y))
+        .collect()
+}
+
 /// Put the tapper carried on a farm tree.
 #[derive(Default)]
 pub struct SetTapper {
@@ -103,5 +115,8 @@ mod tests {
         let trees = vec![tree(1, "1", 5, true), tree(2, "1", 5, false), tree(3, "2", 3, false), tree(4, "3", 5, false)];
         let c: Vec<i64> = candidates(&trees).iter().map(|t| t.x).collect();
         assert_eq!(c, vec![4], "oak is tapped, the maple not grown");
+        // cleared, the farm keeps a tree for each tapper still to come: the grown one, nearest the house
+        let more = vec![tree(1, "1", 5, true), tree(2, "1", 5, false), tree(3, "2", 3, false), tree(9, "2", 5, false), tree(4, "3", 5, false), tree(6, "3", 5, false)];
+        assert_eq!(spared(&more, (7, 1)), vec![(9, 1), (6, 1)]);
     }
 }

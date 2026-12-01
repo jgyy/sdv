@@ -29,6 +29,8 @@ pub const SAMPLE: i64 = 5;
 const CHEAP_SEED: i64 = 20;
 /// The share of the purse that goes on seeds while the farm is short of gold.
 const POOR_BUDGET: f64 = 0.9;
+/// The days of a season in which the purse goes into the ground as if short of gold.
+const SOWING_DAYS: i64 = 5;
 /// Tiles watered by hand at the very most.
 const HAND_MOST: f64 = 60.0;
 /// What a crop must earn a day, a tile, to be worth watering by hand, once the farmer fishes at this level.
@@ -178,12 +180,45 @@ pub fn sample_tiles(world: &World, data: &GameData, progress: &Progress) -> usiz
     (wanted * SAMPLE as usize).min(SAMPLE_ROOM)
 }
 
+/// A crop to fill tiles with: what its seed costs, what a tile of it earns a day, and the most tiles it may take.
+#[derive(Clone, Copy, Debug)]
+struct Choice {
+    price: i64,
+    a_day: f64,
+    most: i64,
+}
+
+/// How many of which crops (index into `choices`, count) earn the most a day on `tiles` tiles for `gold`. With two
+/// limits (tiles and gold) the best plan never needs more than two crops, so every pair is tried.
+fn mix(choices: &[Choice], tiles: i64, gold: i64) -> Vec<(usize, i64)> {
+    let mut best: (f64, Vec<(usize, i64)>) = (0.0, Vec::new());
+    for (i, a) in choices.iter().enumerate() {
+        for x in 0..=tiles.min(a.most).min(gold / a.price) {
+            let (room, left) = (tiles - x, gold - x * a.price);
+            // the tiles and gold left over go to the one other crop that makes the most of them
+            let other = choices.iter().enumerate().filter(|(j, _)| *j != i).map(|(j, b)| (j, room.min(b.most).min(left / b.price))).max_by(|p, q| (p.1 as f64 * choices[p.0].a_day).total_cmp(&(q.1 as f64 * choices[q.0].a_day)));
+            let (j, y) = other.unwrap_or((i, 0));
+            let earns = x as f64 * a.a_day + y as f64 * choices[j].a_day;
+            if earns > best.0 {
+                best = (earns, [(i, x), (j, y)].into_iter().filter(|(_, n)| *n > 0).collect());
+            }
+        }
+    }
+    best.1
+}
+
 /// Seeds to buy at `shop` for `free` empty tiles: the best crop for most of them, a few of each needed one.
 /// `fed`: how many of the empty tiles a sprinkler waters.
 pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: &Knobs, shop: &str, free: usize, fed: usize, growing: &[String]) -> Vec<Want> {
-    // (last season's seeds in the backpack take no room in the plot)
-    let in_season = |seed: &str| data.crops.by_seed(seed).is_none_or(|c| c.grows_in(world.clock.season));
-    let carried: i64 = world.items().filter(|i| i.is_seed() && in_season(i.bare_id())).map(|i| i.stack).sum();
+    // (only seeds that will go into the ground count as carried: last season's take no room in the plot, and neither
+    // does a packet that is no crop at all. Three mossy tree seeds and six packets of flowers, never sown, stood for
+    // nine seeds "in hand" and nine tilled tiles lay bare for days)
+    let (season, day) = (world.clock.season, world.clock.day);
+    let sown = |i: &crate::world::Item| {
+        data.crops.by_seed(i.bare_id()).is_some_and(|c| c.grows_in(season) && c.harvests(c.days_available(season, day), 0.0) > 0)
+            || (crate::tasks::farm::MIXED_SEEDS.contains(&i.id.as_str()) && crate::tasks::farm::mixed_grow(&world.clock))
+    };
+    let carried: i64 = world.items().filter(|i| i.is_seed() && sown(i)).map(|i| i.stack).sum();
     // (carried seeds fill tiles, but a crop the collection still wants is bought even so: it goes in first)
     let mut free = free as i64;
     let mut room = free - carried;
@@ -192,7 +227,10 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
     let spare = world.player.money - crate::plan::milestones::backpack_due(world).unwrap_or(0) - crate::plan::milestones::sword_to_buy(world).map_or(0, |(_, price)| price);
     // (short of gold, nearly all of it goes into the ground: nothing else doubles it in a week)
     let poor = crate::plan::activities::poor(world);
-    let budget = (spare as f64 * if poor { knobs.get("seed_budget").max(POOR_BUDGET) } else { knobs.get("seed_budget") }) as i64;
+    // (and in a season's first days whatever the purse: a seed in the ground on the first pays back three times over
+    // by the last, and one bought a week late half of that; just over the line of "poor", half the purse stayed home)
+    let sowing = world.clock.day <= SOWING_DAYS;
+    let budget = (spare as f64 * if poor || sowing { knobs.get("seed_budget").max(POOR_BUDGET) } else { knobs.get("seed_budget") }) as i64;
     let quality = 1.0 + world.player.skills.farming as f64 * 0.03;
     let options = on_sale(world, data, shop, quality);
     if options.is_empty() {
@@ -240,23 +278,32 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
             left -= n * price;
         }
     }
-    // the most profitable crop (not on a trellis: the plot is walked through) for the rest
-    if let Some((best, a_day)) = options.iter().find(|(c, p)| !c.trellis && *p > 0.0) {
-        let price = best.shops.get(shop).copied().unwrap_or(0).max(1);
-        // (a tile watered by hand takes a minute or two of every morning and two points of energy: a rod's worth of
-        // a dozen gold a day, once the farmer can fish. A crop that earns less goes only where a sprinkler waters it:
-        // a hundred and ten tiles by hand were three hours and half the day's strength, for corn at six gold a day)
-        let by_hand = *a_day >= HAND_WORTH || world.player.skills.fishing < HAND_SKILL;
-        let tiles = if by_hand { free } else { free.min(fed as i64) };
-        let n = tiles.min(room).min(left / price);
-        if n > 0 {
-            match out.iter_mut().find(|w| w.id.as_deref() == Some(&format!("(O){}", best.seed))) {
-                Some(w) => {
-                    w.count += n;
-                    w.budget += n * price;
-                }
-                None => out.push(Want::id(&format!("(O){}", best.seed), n, n * price)),
+    // the rest of the tiles: the crop that pays best a tile where the gold fills them all with it, else the two crops
+    // that together make the most of both (thirty-three tiles of cranberries and sixty-seven bare ones, seen, earn
+    // less than half of what ninety pumpkins do for the same gold). Not on a trellis: the plot is walked through.
+    // (a tile watered by hand takes a minute or two of every morning and two points of energy: a rod's worth of
+    // a dozen gold a day, once the farmer can fish. A crop that earns less goes only where a sprinkler waters it:
+    // a hundred and ten tiles by hand were three hours and half the day's strength, for corn at six gold a day)
+    let tiles = free.min(room).max(0);
+    let fed = (fed as i64).min(tiles);
+    let choices: Vec<Choice> = options
+        .iter()
+        .filter(|(c, p)| !c.trellis && *p > 0.0)
+        .map(|(c, a_day)| {
+            let by_hand = *a_day >= HAND_WORTH || world.player.skills.fishing < HAND_SKILL;
+            Choice { price: c.shops.get(shop).copied().unwrap_or(0).max(1), a_day: *a_day, most: if by_hand { tiles } else { fed } }
+        })
+        .collect();
+    let seeds: Vec<&str> = options.iter().filter(|(c, p)| !c.trellis && *p > 0.0).map(|(c, _)| c.seed.as_str()).collect();
+    for (i, n) in mix(&choices, tiles, left) {
+        let id = format!("(O){}", seeds[i]);
+        let cost = n * choices[i].price;
+        match out.iter_mut().find(|w| w.id.as_deref() == Some(&id)) {
+            Some(w) => {
+                w.count += n;
+                w.budget += cost;
             }
+            None => out.push(Want::id(&id, n, cost)),
         }
     }
     out
@@ -305,6 +352,22 @@ mod tests {
     }
 
     #[test]
+    fn short_of_gold_the_tiles_are_filled_with_a_mix() {
+        let dear = Choice { price: 240, a_day: 20.0, most: 100 };
+        let mid = Choice { price: 100, a_day: 16.0, most: 100 };
+        let cheap = Choice { price: 20, a_day: 10.0, most: 30 };
+        // gold for all: the best a tile on every tile
+        assert_eq!(mix(&[dear, mid, cheap], 100, 50_000), vec![(0, 100)]);
+        // 9,000g: not 37 of the dearest and bare ground, but the two that fill the tiles between them
+        let plan = mix(&[dear, mid, cheap], 100, 9000);
+        let (tiles, cost): (i64, i64) = plan.iter().fold((0, 0), |a, (i, n)| (a.0 + n, a.1 + n * [dear, mid, cheap][*i].price));
+        assert!(tiles >= 95 && cost <= 9000, "{plan:?}");
+        // a crop not worth watering by hand stays within the sprinklers' tiles
+        assert!(mix(&[cheap], 100, 9000) == vec![(0, 30)]);
+        assert!(mix(&[], 10, 100).is_empty() && mix(&[dear], 10, 100).is_empty());
+    }
+
+    #[test]
     fn old_seeds_take_no_room() {
         let d = data();
         let w = World::parse(&json!({"time": {"day": 1, "season": "spring"}, "player": {"money": 2000}, "inventory": [
@@ -312,7 +375,7 @@ mod tests {
             {"slot": 1, "id": "(O)472", "type": "object", "category": -74, "stack": 4}
         ]}));
         let count = |w: &World| seeds_to_buy(w, &d, &Progress::default(), &Knobs::default(), "SeedShop", 10, 0, &[]).iter().map(|w| w.count).sum::<i64>();
-        assert_eq!(count(&w), 3, "seven seeds in hand will grow");
+        assert_eq!(count(&w), 6, "four seeds in hand will grow; a packet that is no crop takes no tile");
         let summer = World::parse(&json!({"time": {"day": 1, "season": "summer"}}));
         assert!(!d.crops.by_seed("472").unwrap().grows_in(summer.clock.season));
     }

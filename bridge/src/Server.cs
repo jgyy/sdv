@@ -22,6 +22,11 @@ namespace SdvBotBridge
         public JObject Body = new JObject();
         /// <summary>What an action did, set when it was applied.</summary>
         public JObject Result;
+        /// <summary>"Answer once this much game time has gone by" (the bot's wait, in ModEntry.Pulse units; 0: at once).</summary>
+        public long After;
+        /// <summary>The pulse at which a waiting request is answered, and what the game looked like when it began to wait.</summary>
+        public long Due;
+        public int Mark;
         private JObject answer;
         private readonly ManualResetEventSlim done = new ManualResetEventSlim(false);
 
@@ -40,14 +45,17 @@ namespace SdvBotBridge
     {
         private readonly HttpListener listener = new HttpListener();
         private readonly ConcurrentQueue<Request> queue;
+        /// <summary>Set whenever a request has been queued: the game thread waits on it for the bot's next word.</summary>
+        private readonly AutoResetEvent arrived;
         private readonly IMonitor monitor;
         private Thread thread;
         private volatile bool running;
 
-        public Server(string host, int port, ConcurrentQueue<Request> queue, IMonitor monitor)
+        public Server(string host, int port, ConcurrentQueue<Request> queue, AutoResetEvent arrived, IMonitor monitor)
         {
             listener.Prefixes.Add($"http://{host}:{port}/");
             this.queue = queue;
+            this.arrived = arrived;
             this.monitor = monitor;
         }
 
@@ -118,7 +126,10 @@ namespace SdvBotBridge
                     string text = reader.ReadToEnd();
                     req.Body = string.IsNullOrWhiteSpace(text) ? new JObject() : JObject.Parse(text);
                 }
+                if (long.TryParse(req.Query("after"), out long after) && after > 0)
+                    req.After = Math.Min(after, 600);
                 queue.Enqueue(req);
+                arrived.Set();
                 // a hung game never answers: the bot times out and its supervisor restarts the game
                 answer = req.Wait(30000) ?? Util.Error("the game did not answer in time");
                 if ((string)answer["status"] == "error")

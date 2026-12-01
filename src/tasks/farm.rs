@@ -57,7 +57,13 @@ const SEED_PRICE: usize = 80;
 pub const FREE_TILES: &str = "free_tiles";
 
 /// Mixed Seeds: they grow into one of the season's crops.
-const MIXED_SEEDS: &str = "(O)770";
+/// Packets that come up as some crop or flower of the season: sown like any seed in a season's first half.
+pub const MIXED_SEEDS: [&str; 2] = ["(O)770", "(O)MixedFlowerSeeds"];
+
+/// Do mixed packets still have the season to grow in?
+pub fn mixed_grow(clock: &crate::world::Clock) -> bool {
+    clock.season != crate::world::Season::Winter && clock.day <= 14
+}
 
 /// Plot tiles a crop on a trellis may take: corners, with two sides off the plot (the plot is still walked through).
 pub fn trellis_tiles(plot: &[Pos]) -> HashSet<Pos> {
@@ -70,10 +76,7 @@ pub fn trellis_tiles(plot: &[Pos]) -> HashSet<Pos> {
 pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData, progress: &Progress, trellis_room: bool) -> Option<&'a Item> {
     let season = world.clock.season;
     let day = world.clock.day;
-    let mixed = || {
-        let growing = season != crate::world::Season::Winter && day <= 14;
-        world.items().find(|i| growing && i.id == MIXED_SEEDS)
-    };
+    let mixed = || world.items().find(|i| mixed_grow(&world.clock) && MIXED_SEEDS.contains(&i.id.as_str()));
     world
         .items()
         .filter(|i| i.is_seed())
@@ -137,8 +140,11 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
                         out.push((Job::Till, at));
                     }
                     Tile::Weed => out.push((Job::Clear(Tool::Weapon), at)),
-                    // grass over tillable ground reads as floor: it is cut before the hoe can break the soil
+                    // grass over tillable ground is cut before the hoe can break the soil
+                    Tile::Grass => out.push((Job::Clear(Tool::Weapon), at)),
                     Tile::Floor if grid.diggable(at.0, at.1) => out.push((Job::Clear(Tool::Weapon), at)),
+                    // (a wild tree's seed or sprout: the axe takes it out whatever its age)
+                    Tile::Sprout if world.tool(Tool::Axe).is_some() => out.push((Job::Clear(Tool::Axe), at)),
                     Tile::Stone if world.tool(Tool::Pickaxe).is_some() => out.push((Job::Clear(Tool::Pickaxe), at)),
                     Tile::Twig if world.tool(Tool::Axe).is_some() => out.push((Job::Clear(Tool::Axe), at)),
                     _ => {}
@@ -167,6 +173,9 @@ pub struct Chores {
     pub actions: i64,
     /// looks from which next to nothing could be walked to
     blind: i64,
+    /// room being made in a pack the harvest filled, and how often that was done
+    tidy: Option<crate::tasks::upkeep::Tidy>,
+    tidied: i64,
 }
 
 /// Tiles within reach from where the farmer stands that say the farmer stands on real ground.
@@ -178,7 +187,7 @@ impl Chores {
     }
 
     pub fn at(location: &str, deadline: i64) -> Chores {
-        Chores { location: location.to_string(), goto: None, job: None, tries: 0, skip: HashSet::new(), deadline, actions: 0, blind: 0 }
+        Chores { location: location.to_string(), goto: None, job: None, tries: 0, skip: HashSet::new(), deadline, actions: 0, blind: 0, tidy: None, tidied: 0 }
     }
 
     /// The step that does `job` on `at`, standing next to it.
@@ -218,6 +227,12 @@ impl Task for Chores {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if let Some(wait) = busy(ctx.world) {
             return wait;
+        }
+        if let Some(tidy) = self.tidy.as_mut() {
+            match tidy.step(ctx) {
+                Step::Done | Step::Fail(_) => self.tidy = None,
+                other => return other,
+            }
         }
         let world = ctx.world;
         if world.player.location != self.location {
@@ -265,6 +280,17 @@ impl Task for Chores {
                 self.tries = 0;
             } else if distance(world.player.pos(), at) == 1 {
                 self.tries += 1;
+                // a harvest the pack has no slot for (a crop's gold-starred ones want a slot of their own): the bin
+                // and the chest are a few steps off, and the crop left standing is lost when the season turns
+                if self.tries > 3 && job == Job::Harvest && world.free_slots() <= 0 && self.tidied < 3 {
+                    self.tidied += 1;
+                    self.tries = 0;
+                    self.job = None;
+                    crate::log_info!(crate::logging::Logger::new("sdvbot.farm"), "the pack is full in the middle of the harvest: making room");
+                    let keep = crate::plan::keep::Keep::build(world, ctx.data, ctx.progress, !ctx.mem.recall("chest").is_null());
+                    self.tidy = Some(crate::tasks::upkeep::Tidy::new(keep, false));
+                    return Step::Wait(0.0);
+                }
                 if self.tries > 3 {
                     self.skip.insert(at);
                     self.job = None;

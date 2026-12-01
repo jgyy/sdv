@@ -367,7 +367,7 @@ pub struct Dirt {
 pub struct TreeAt {
     pub x: i64,
     pub y: i64,
-    /// tree, fruit
+    /// tree, fruit, stump (what a felled wild tree leaves)
     pub kind: String,
     pub stage: i64,
     pub fruit: i64,
@@ -428,6 +428,8 @@ pub struct Place {
     pub objects: Vec<Thing>,
     pub dirt: Vec<Dirt>,
     pub trees: Vec<TreeAt>,
+    /// tiles of grass
+    pub grass: Vec<Pos>,
     pub clumps: Vec<Clump>,
     pub npcs: Vec<Being>,
     pub monsters: Vec<Being>,
@@ -628,7 +630,8 @@ impl World {
                     tokens: f["tokens"].int(),
                     judged: f["judged"].flag(),
                     grange: f["grange"].int(),
-                    spots: f["spots"].list().iter().map(|t| (t["kind"].text(), at(t))).collect(),
+                    // (a counter is told by what its tile says: "action OpenShop ..." rather than a booth's kind)
+                    spots: f["spots"].list().iter().map(|t| (if t["action"].is_null() { t["kind"].text() } else { format!("action {}", t["action"].s()) }, at(t))).collect(),
                     actors: f["actors"].list().iter().map(|t| (t["name"].text(), at(t))).collect(),
                 }
             }),
@@ -701,6 +704,7 @@ impl World {
                     .iter()
                     .map(|t| TreeAt { x: t["x"].int(), y: t["y"].int(), kind: t["kind"].text(), stage: t["stage"].int(), fruit: t["fruit"].int(), tapped: t["tapped"].flag(), species: t["species"].text() })
                     .collect(),
+                grass: pos_list(&h["grass"]),
                 clumps: h["clumps"]
                     .list()
                     .iter()

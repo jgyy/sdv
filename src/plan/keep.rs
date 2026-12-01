@@ -57,7 +57,7 @@ const PANTRY_IDS: [&str; 5] = ["245", "246", "247", "419", "423"];
 const STARDROP_IDS: [&str; 2] = ["417", "347"];
 
 /// Acorn, maple seed, pine cone, mahogany seed.
-pub const TREE_SEEDS: [&str; 4] = ["309", "310", "311", "292"];
+pub const TREE_SEEDS: [&str; 5] = ["309", "310", "311", "292", "MossySeed"];
 
 /// Food kept for the Mines (a day down there with the first sword costs a hundred health and more; ten spring onions
 /// gave back fifty, and the trip ended at two in the afternoon).

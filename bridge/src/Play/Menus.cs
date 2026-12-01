@@ -274,12 +274,18 @@ namespace SdvBotBridge
             string id = Util.Str(body, "id");
             string name = Util.Str(body, "name");
             int count = Math.Max(1, Util.Int(body, "count", 1));
-            var item = sm.forSale.FirstOrDefault(s => !string.IsNullOrEmpty(id) && s.QualifiedItemId == id)
+            // (a shop may sell a thing and its recipe under one id: Spirit's Eve has the Jack-O-Lantern for 750g and
+            // its recipe for 2,000g, and asked for by id alone the lantern was sold for the recipe. "recipe" says which)
+            bool recipe = Util.Bool(body, "recipe");
+            var item = sm.forSale.FirstOrDefault(s => !string.IsNullOrEmpty(id) && s.QualifiedItemId == id && s.IsRecipe == recipe)
+                       ?? sm.forSale.FirstOrDefault(s => !string.IsNullOrEmpty(id) && s.QualifiedItemId == id)
                        ?? sm.forSale.FirstOrDefault(s => !string.IsNullOrEmpty(name) && (string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase) || string.Equals(s.DisplayName, name, StringComparison.OrdinalIgnoreCase)));
             if (item == null)
                 return Util.Error($"the shop has no {id}{name}");
             var p = Game1.player;
             int before = p.Money;
+            // (a counter may be paid in star tokens or club coins: the Fair's scarecrow was bought and answered "could not buy")
+            int tokens = p.festivalScore, coins = p.clubCoins;
             var purchase = ModEntry.Instance.Helper.Reflection.GetMethod(sm, "tryToPurchaseItem");
             int bought = 0;
             while (bought < count && sm.itemPriceAndStock.ContainsKey(item))
@@ -308,7 +314,7 @@ namespace SdvBotBridge
                 if (item.IsRecipe || item is StardewValley.Tool)
                     break;
             }
-            if (p.Money == before)
+            if (p.Money == before && p.festivalScore == tokens && p.clubCoins == coins)
                 return Util.Error("could not buy (money, stock or space)");
             return new JObject { ["status"] = "ok", ["bought"] = bought, ["money"] = p.Money };
         }

@@ -41,9 +41,21 @@ namespace SdvBotBridge
                         ["done"] = ob.GetCount(),
                         ["count"] = ob.GetMaxCount(),
                         ["complete"] = ob.IsComplete(),
-                        // a delivery: to whom, and the context tags an item must carry (any one set of them)
-                        ["target"] = (ob as StardewValley.SpecialOrders.Objectives.DeliverObjective)?.targetName.Value,
-                        ["tags"] = ob is StardewValley.SpecialOrders.Objectives.DeliverObjective d ? new JArray(d.acceptableContextTagSets.ToList()) : null,
+                        // a delivery: to whom; a hunt: which monsters (their names, comma-separated); and the context
+                        // tags an item must carry (any one set of them) to be delivered, caught, gathered or shipped
+                        ["target"] = ob is StardewValley.SpecialOrders.Objectives.DeliverObjective dl ? dl.targetName.Value
+                            : ob is StardewValley.SpecialOrders.Objectives.SlayObjective sl ? string.Join(",", sl.targetNames) : null,
+                        ["tags"] = ob switch
+                        {
+                            StardewValley.SpecialOrders.Objectives.DeliverObjective d => new JArray(d.acceptableContextTagSets.ToList()),
+                            StardewValley.SpecialOrders.Objectives.FishObjective f => new JArray(f.acceptableContextTagSets.ToList()),
+                            StardewValley.SpecialOrders.Objectives.CollectObjective c => new JArray(c.acceptableContextTagSets.ToList()),
+                            StardewValley.SpecialOrders.Objectives.ShipObjective s => new JArray(s.acceptableContextTagSets.ToList()),
+                            StardewValley.SpecialOrders.Objectives.DonateObjective dn => new JArray(dn.acceptableContextTagSets.ToList()),
+                            _ => null,
+                        },
+                        // a drop box: where it stands (the tile whose action opens it), and every object it takes
+                        ["box"] = ob is StardewValley.SpecialOrders.Objectives.DonateObjective box ? DropBox(box) : null,
                     })),
                 });
             }
@@ -191,6 +203,90 @@ namespace SdvBotBridge
             P.acceptedDailyQuest.Set(true);
             (Game1.currentLocation as Town)?.checkedBoard();
             return new JObject { ["status"] = "ok", ["quest"] = Describe(q) };
+        }
+
+        /// <summary>A drop box of an order: its location and tile, and the objects it accepts (bare ids).</summary>
+        private static JObject DropBox(StardewValley.SpecialOrders.Objectives.DonateObjective box)
+        {
+            var o = new JObject { ["id"] = box.dropBox.Value, ["location"] = box.dropBoxGameLocation.Value };
+            var loc = Game1.getLocationFromName(box.dropBoxGameLocation.Value);
+            var layer = loc?.Map?.GetLayer("Buildings");
+            for (int y = 0; layer != null && y < layer.LayerHeight && o["x"] == null; y++)
+            {
+                for (int x = 0; x < layer.LayerWidth; x++)
+                {
+                    string a = loc.doesTileHaveProperty(x, y, "Action", "Buildings");
+                    if (a != null && a.StartsWith("DropBox ") && a.Substring(8).Trim() == box.dropBox.Value)
+                    {
+                        o["x"] = x;
+                        o["y"] = y;
+                        break;
+                    }
+                }
+            }
+            // (tried at gold quality: an order for gold-starred crops takes the crop, and the box itself looks at the star)
+            var accepts = new JArray();
+            foreach (string id in ItemRegistry.GetObjectTypeDefinition().GetAllIds())
+            {
+                try
+                {
+                    var item = ItemRegistry.Create("(O)" + id, 1, 2, true);
+                    if (item != null && box.IsValidItem(item))
+                        accepts.Add(id);
+                }
+                catch (Exception)
+                {
+                }
+            }
+            o["accepts"] = accepts;
+            return o;
+        }
+
+        /// <summary>Into the drop box the farmer stands by: everything carried that an order under way takes there, as
+        /// its menu would let a player put in (no more than the order still asks for), and the menu's close.</summary>
+        public static JObject Donate()
+        {
+            var loc = Game1.currentLocation;
+            var at = P.TilePoint;
+            string box = null;
+            for (int dx = -2; dx <= 2 && box == null; dx++)
+                for (int dy = -2; dy <= 2 && box == null; dy++)
+                {
+                    string a = loc?.doesTileHaveProperty(at.X + dx, at.Y + dy, "Action", "Buildings");
+                    if (a != null && a.StartsWith("DropBox "))
+                        box = a.Substring(8).Trim();
+                }
+            if (box == null)
+                return Util.Error("not at a drop box");
+            int given = 0;
+            foreach (var order in P.team.specialOrders)
+            {
+                if (!order.UsesDropBox(box))
+                    continue;
+                for (int i = 0; i < P.Items.Count; i++)
+                {
+                    var item = P.Items[i];
+                    if (item == null || !order.HighlightAcceptableItems(item))
+                        continue;
+                    int n = Math.Min(item.Stack, order.GetAcceptCount(item));
+                    if (n <= 0)
+                        continue;
+                    var part = item.getOne();
+                    part.Stack = n;
+                    var same = order.donatedItems.FirstOrDefault(d => d != null && d.canStackWith(part) && d.Stack + n <= d.maximumStackSize());
+                    if (same != null)
+                        same.Stack += n;
+                    else
+                        order.donatedItems.Add(part);
+                    item.Stack -= n;
+                    if (item.Stack <= 0)
+                        P.Items[i] = null;
+                    given += n;
+                    order.UpdateDonationCounts();
+                }
+                order.ConfirmCompleteDonations();
+            }
+            return given > 0 ? new JObject { ["status"] = "ok", ["given"] = given } : Util.Error($"nothing carried goes into the {box} box");
         }
 
         /// <summary>The town board's accept button for one of its two orders, from in front of the board.</summary>

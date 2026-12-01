@@ -156,7 +156,24 @@ impl Task for Place {
             return Step::Done;
         }
         let Some(slot) = w.slot_of(&self.id) else { return Step::Fail(format!("no {} carried", self.id)) };
-        // a sapling grows only with the ground about it bare: grass there (floor over soil) is cut first
+        // the spot was taken since the morning's plan (two errands planned apart chose the same ground, and the first
+        // one's chest stands there): a chest or machine goes on the nearest free one instead
+        if w.player.location == self.location && self.location == "Farm" && self.id.starts_with("(BC)") && w.here.object_at(self.at.0, self.at.1).is_some() {
+            let grid = match ctx.here() {
+                Ok(g) => g,
+                Err(e) => return Step::Fail(e.0),
+            };
+            let mut avoid: std::collections::HashSet<Pos> = crate::tasks::plot::from_json(ctx.mem.recall("plot")).into_iter().collect();
+            avoid.extend(crate::tasks::plot::from_json(ctx.mem.recall(BAD_SPOTS)));
+            avoid.insert(self.at);
+            let Some(at) = crate::plan::milestones::free_spot(&grid, self.at, &avoid) else { return Step::Fail(format!("{:?} is taken and no free spot is near", self.at)) };
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "{:?} is taken: the {} goes to {at:?}", self.at, self.id);
+            self.at = at;
+            self.goto = None;
+            self.tries = 0;
+            return Step::Wait(0.0);
+        }
+        // a sapling grows only with the ground about it bare: grass there is cut first
         if self.sapling && w.player.location == self.location && self.cuts < GRASS_CUTS {
             let grid = match ctx.here() {
                 Ok(g) => g,
@@ -165,7 +182,7 @@ impl Task for Place {
             let (x, y) = self.at;
             let grass = (-1..=1)
                 .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
-                .find(|p| grid.at(p.0, p.1) == crate::world::map::Tile::Floor && grid.diggable(p.0, p.1));
+                .find(|p| grid.at(p.0, p.1) == crate::world::map::Tile::Grass);
             if let (Some(tuft), Some(blade)) = (grass, crate::tasks::farm::scythe(w).map(|s| s.slot)) {
                 if distance(w.player.pos(), tuft) == 1 {
                     self.cuts += 1;

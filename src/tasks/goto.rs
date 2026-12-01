@@ -53,6 +53,8 @@ pub const STUCK_GIVE_UP: i64 = 7;
 /// The floor inside the Hospital's front door, and how often the game's walker is asked for it.
 const HOSPITAL_DOOR: Pos = (10, 19);
 const HOSPITAL_TRIES: i64 = 4;
+/// Times a walk asks the game's own path follower for the way out of a place its map shuts it in.
+const RESCUE_TRIES: i64 = 6;
 /// Walks after which a target is given up, however much ground each covered (a way in and out of the same place).
 pub const TOO_MANY_WALKS: i64 = 250;
 
@@ -83,6 +85,7 @@ pub struct GoTo {
     goal_tile: Option<(String, Pos, bool)>,
     /// walks sent (for the log)
     pub walks: i64,
+    rescues: i64,
     swings: i64,
     /// the path last sent
     path: Vec<Pos>,
@@ -121,7 +124,7 @@ pub const RIDEABLE: [&str; 11] = ["Farm", "Town", "Forest", "Mountain", "Beach",
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false, planned: None, exit: None, hurried: None, seen: None, came_from: None, ride_checked: None, ride_tries: 0 }
+        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, rescues: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false, planned: None, exit: None, hurried: None, seen: None, came_from: None, ride_checked: None, ride_tries: 0 }
     }
 
     pub fn tile(location: &str, at: Pos) -> GoTo {
@@ -222,6 +225,28 @@ impl GoTo {
         self.sent_from((here.to_string(), pos));
         ctx.maps.touch(here);
         Some(interact(at, None))
+    }
+
+    /// No way out of an indoor place by the bot's map: walk to its nearest exit by the game's own path follower (a
+    /// few times a walk), and say what the map looked like.
+    fn rescue(&mut self, grid: &Grid, ctx: &mut Ctx, here: &str, pos: Pos) -> Option<Step> {
+        if ctx.world.here.outdoors || self.rescues >= RESCUE_TRIES {
+            return None;
+        }
+        let graph = ctx.graph().ok()?;
+        let exit = graph.links.get(here).into_iter().flatten().map(|l| l.exit()).min_by_key(|e| distance(*e, pos))?;
+        // (a warp lies on the map's edge or just past it: the tile before it is walked to)
+        let door = (exit.0.clamp(0, grid.w - 1), exit.1.clamp(0, grid.h - 1));
+        self.rescues += 1;
+        if self.rescues == 1 {
+            let lying: Vec<String> = ctx.world.here.objects.iter().map(|o| format!("{} {} {:?}", o.kind, o.name, (o.x, o.y))).collect();
+            crate::log_warning!(crate::logging::Logger::new("sdvbot.goto"), "no way out of {here} from {pos:?} by the map (exit {exit:?}); objects {lying:?}; the map:\n{}", grid.rows().join("\n"));
+        }
+        self.sent_from((here.to_string(), pos));
+        if pos == door {
+            return Some(Step::act("warp", json!({})));
+        }
+        Some(Step::act("walk_to", json!({"x": door.0, "y": door.1})))
     }
 
     /// The tool slot that cuts the debris at `at` (a tree only when it is a wild one, never a fruit tree or a tapped one).
@@ -337,7 +362,7 @@ impl GoTo {
 
     /// Has the walk under way stopped getting anywhere? Then the tile ahead is to be gone round.
     fn jammed(&mut self, pos: Pos) -> bool {
-        let now = base::monotonic();
+        let now = base::clock();
         match self.standing {
             Some((at, since)) if at == pos => {
                 if now - since < WALK_PATIENCE {
@@ -647,6 +672,12 @@ impl GoTo {
             if let Some(step) = self.unblock(&grid, ctx, here) {
                 return step;
             }
+            // shut in by the bot's own map (a whole day was stood through in the coop, every errand given up at
+            // once for want of a way out): the game's own path follower is asked for the way to the nearest exit,
+            // and the warp there is taken as walking onto it would
+            if let Some(step) = self.rescue(&grid, ctx, here, pos) {
+                return step;
+            }
             return Step::Fail(format!("no route from {here} to {goal}"));
         };
         if self.planned.is_none() {
@@ -658,7 +689,7 @@ impl GoTo {
         if link.door {
             if distance(pos, exit) == 1 {
                 let door = (here.to_string(), exit);
-                let now = base::monotonic();
+                let now = base::clock();
                 let (at, tries) = self.knock.as_ref().filter(|k| k.0 == door).map_or((0.0, 0), |k| (k.1, k.2));
                 if tries > 0 && now - at < DOOR_PATIENCE {
                     return Step::Wait(0.1);
@@ -676,6 +707,10 @@ impl GoTo {
                 // the desert's bus home asks its question when stepped on, not when clicked
                 if here == "Desert" && exit == crate::tasks::bus::DESERT_BUS_DOOR {
                     return Step::act("walk", json!({ "path": [[exit.0, exit.1]] }));
+                }
+                // (a minecart asks where to: the answer is the stop this way goes by)
+                if let Some(stop) = &link.answer {
+                    ctx.maps.cart = Some((stop.clone(), now));
                 }
                 return interact(exit, None);
             }

@@ -30,6 +30,8 @@ use crate::world::map::distance;
 use crate::world::{Fishing, Item, ItemKind, Pos, Storage, Tool, World, MEAL_PRICE};
 use crate::{log_debug, log_info, log_warning};
 
+mod gap;
+mod guard;
 mod journal;
 mod meals;
 mod pack;
@@ -38,6 +40,8 @@ static LOG: Logger = Logger::new("sdvbot");
 
 /// Eat below this share of energy or health, anything worth no more than [`SNACK_PRICE`].
 const EAT_ENERGY: f64 = 0.15;
+/// The speed the bot's waits were tuned at: a wait is so many of its seconds, 120 of the game's pulse units each.
+const PACE: f64 = 2.0;
 const EAT_HEALTH: f64 = 0.4;
 const SNACK_PRICE: i64 = 90;
 /// How early an errand sets off for a shop not yet open (hhmm): waiting at the door beats a long block started just
@@ -120,9 +124,10 @@ pub struct BotArgs {
     pub freeze_timeout: f64,
     /// seconds the player may stay frozen (a tool swing that never ends, no menu or cutscene) before it is freed
     pub unstick_after: f64,
-    /// how many times faster than normal the game runs (the bridge runs extra updates each frame; the bot looks
-    /// again that much sooner)
+    /// how many times faster than normal the game may run (the bridge runs extra updates between two pictures, in
+    /// step with the bot), and the pictures drawn a second (0: the screen's own rate)
     pub speed: f64,
+    pub fps: i64,
     /// the save to load (default: the first the title screen lists)
     pub save: Option<String>,
     /// names for a new farm when there is no save
@@ -139,7 +144,8 @@ impl Default for BotArgs {
             stuck_timeout: 240.0,
             freeze_timeout: 90.0,
             unstick_after: 10.0,
-            speed: 2.0,
+            speed: 50.0,
+            fps: 0,
             save: None,
             farmer: "Rusty".to_string(),
             farm: "Ferris".to_string(),
@@ -207,6 +213,11 @@ pub struct Bot {
     pub day: i64,
     /// villagers stopped for a word on the way today
     chatted: std::collections::HashSet<String>,
+    /// what fills the wait for a door to open: (its kind, when it began), and the kinds that found nothing to do today
+    gap: Option<(&'static str, i64)>,
+    gap_tried: std::collections::HashSet<&'static str>,
+    /// steps to the errand `nearest_errand` last put first
+    front_steps: i64,
     /// days started since the bot started (for `--days`)
     pub days_started: i64,
     pub actions: i64,
@@ -217,6 +228,7 @@ pub struct Bot {
     journal: journal::Journal,
     /// when the farmer last ate (the bot's clock)
     ate_at: f64,
+    guard: guard::Guard,
     /// dead time and repeated actions, for the log
     stalls: crate::stalls::Stalls,
     /// where a walk was last seen, and since when
@@ -254,6 +266,9 @@ impl Bot {
             maps: Maps::default(),
             queue: VecDeque::new(),
             chatted: Default::default(),
+            gap: None,
+            gap_tried: Default::default(),
+            front_steps: 0,
             later: Vec::new(),
             current: None,
             block: None,
@@ -269,12 +284,13 @@ impl Bot {
             stalls: Default::default(),
             journal: Default::default(),
             ate_at: 0.0,
+            guard: Default::default(),
             walk_at: None,
             menu_since: None,
             closed: None,
             new_day_looks: 0,
             opening_looks: 0,
-            clock: base::monotonic,
+            clock: base::clock,
             sleeper: base::sleep,
             step_limit: None,
             steps: 0,
@@ -285,12 +301,13 @@ impl Bot {
         (self.clock)()
     }
 
-    /// A wait meant for a game at normal speed, for this game: shorter by its speed (but at least a frame or so).
+    /// A wait meant for a game at normal speed, in the bot's own seconds: half as long (the bot was tuned on a game
+    /// at double speed, and its seconds are the game's time since: see `base::clock`), but at least a frame or so.
     fn scaled(&self, seconds: f64) -> f64 {
         if seconds <= 0.0 {
             return 0.0;
         }
-        (seconds / self.args.speed.max(1.0)).max(0.02)
+        (seconds / PACE).max(0.02)
     }
 
     fn act(&mut self, action: &Action) -> Result<Value, BotError> {
@@ -316,7 +333,7 @@ impl Bot {
 
     /// Play until `days` more days have started (forever if None).
     pub fn run(&mut self, days: Option<i64>) -> Result<(), BotError> {
-        let start = self.days_started;
+        let (start, mut wait) = (self.days_started, 0.0);
         loop {
             if base::stopped() {
                 return Err(BotError::Interrupted);
@@ -331,14 +348,21 @@ impl Bot {
             if self.step_limit.is_some_and(|limit| self.steps > limit) {
                 return Err(BotError::Stuck(format!("{} looks without finishing", self.steps - 1)));
             }
-            let began = self.now();
-            let raw = self.game.borrow_mut().state()?;
+            // the wait before this look is spent inside the game, in its own time (a game that cannot: slept through)
+            let waited = self.game.borrow_mut().state_after((wait * PACE * 60.0).round() as i64);
+            let raw = match waited {
+                Some(raw) => raw?,
+                None => {
+                    if wait > 0.0 {
+                        (self.sleeper)(wait)?;
+                    }
+                    self.game.borrow_mut().state()?
+                }
+            };
+            let began = base::monotonic();
             let world = World::parse(&raw);
-            let wait = self.step(world)?;
-            self.stalls.took(self.now() - began);
-            if wait > 0.0 {
-                (self.sleeper)(wait)?;
-            }
+            wait = self.step(world)?;
+            self.stalls.took(base::monotonic() - began);
         }
     }
 
@@ -362,16 +386,16 @@ impl Bot {
                 self.new_day_looks = 0;
                 self.frozen_since = None;
                 // on a festival's ground the errand in hand is the festival, whatever the day's plan was
-                if crate::tasks::fest::known(&world) && !self.current.as_ref().is_some_and(|t| t.name() == crate::tasks::fest::FAIR) {
-                    log_info!(LOG, "at the Fair: the errand in hand is the festival");
-                    self.current = Some(Box::new(crate::tasks::fest::Fair::default()));
+                if let Some(task) = crate::tasks::fest::errand(&world, self.current.as_ref().map(|t| t.name())) {
+                    log_info!(LOG, "at a festival: the errand in hand is \"{}\"", task.name());
+                    self.current = Some(task);
                 }
-                self.with_ctx(&world, |task, ctx| task.and_then(|t| t.on_menu(ctx))).flatten().unwrap_or_else(|| menus::handle(&world))
+                self.maps.cart_answer(&world).or_else(|| self.with_ctx(&world, |task, ctx| task.and_then(|t| t.on_menu(ctx))).flatten()).unwrap_or_else(|| menus::handle(&world))
             } else if let Some(step) = off_the_map(&world).or_else(|| self.jammed_walk(&world)).or_else(|| self.unstick(&world)) {
                 step
             } else if let Some(step) = self.journal_news(&world) {
                 step
-            } else if let Some(step) = self.eat(&world) {
+            } else if let Some(step) = self.eat(&world).or_else(|| self.guard(&world)) {
                 step
             } else if let Some(step) = throw_away(&world, &self.progress.quests.kept()).or_else(|| meals::wear(&world)) {
                 step
@@ -528,6 +552,7 @@ impl Bot {
         self.current = None;
         self.block = None;
         self.chatted.clear();
+        self.gap_tried.clear();
         log_info!(LOG, "=== {} ({}), {}g, Perfection {}", world.clock, weather_word(world), world.player.money, b.summary());
         let farm = match self.maps.grid(&mut *self.game.borrow_mut(), "Farm") {
             Ok(g) => Some(g),
@@ -541,7 +566,7 @@ impl Bot {
         let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
         let tasks = plan::morning(&inputs, &mut self.mem, farm.as_deref());
         self.daylog.want_chest = self.mem.recall("chest").is_null();
-        self.daylog.junk = (self.mem.recall("farm_junk_start").as_i64().unwrap_or(0), self.mem.recall("farm_junk").as_i64().unwrap_or(0));
+        self.daylog.junk = plan::junk_now(&self.mem, world);
         let knows = |name: &str| self.progress.known_crafting.iter().any(|r| r == name);
         self.daylog.want_scarecrow = self.mem.recall("scarecrow").is_null() && knows("Scarecrow");
         self.daylog.want_furnace = self.mem.recall("furnace").is_null() && knows("Furnace");
@@ -592,6 +617,11 @@ impl Bot {
         for task in due.into_iter().rev() {
             self.queue.push_front(task);
         }
+        // (late: what is not done at home waits for tomorrow. Back from the Fair at ten, the Secret Woods' log was set
+        // out for, and bed was after midnight)
+        if now >= plan::LAST_START && !self.daylog.evening {
+            self.queue.retain(|t| t.place().is_some_and(|p| matches!(p.as_str(), "Farm" | "FarmHouse")));
+        }
         // by the chest with errands waiting: what they will want out of it is taken along in one visit
         if let Some(task) = self.pack(world) {
             log_info!(LOG, "start: {}", task.name());
@@ -611,11 +641,18 @@ impl Bot {
             let farm = front.as_ref().is_some_and(|(name, quest, place)| *quest || pack::FARM_FIRST.iter().any(|f| name.starts_with(f)) || place.as_deref().is_some_and(|p| matches!(p, "Farm" | "FarmHouse")));
             // (not with a shop about to shut on an errand waiting: the seeds are bought first)
             let pressed = self.queue.iter().any(|t| t.start_by().is_some_and(|by| crate::world::minutes_of(by) - crate::world::minutes_of(now) < PRESSED_MINUTES));
-            if !farm && !pressed {
+            // (nor with an errand a few steps off: Pierre's door was seven steps away when a block for the board's
+            // quest was begun instead, with a walk home first)
+            if !farm && !pressed && self.front_steps > pack::AT_HAND {
+                self.daylog.walks = self.walks(world);
                 if let Some(data) = self.data.as_ref() {
                     let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
                     // (a block of the Mines until four left Clint's counter shut and the ore unbought)
-                    let shops = self.queue.iter().chain(self.later.iter()).filter(|t| !t.for_quest()).filter_map(|t| t.start_by()).min();
+                    // (and every errand with an hour to keep wants its own walk: the block ends forty minutes sooner for
+                    // each after the first. With five waiting and the block run to ten to four, Willy, the museum and
+                    // Clint were all walked to and found shut)
+                    let hours: Vec<i64> = self.queue.iter().chain(self.later.iter()).filter(|t| !t.for_quest()).filter_map(|t| t.start_by()).collect();
+                    let shops = hours.iter().min().map(|first| crate::world::time_of(crate::world::minutes_of(*first) - 40 * (hours.len() as i64 - 1)));
                     if let Some((task, label)) = plan::urgent_block(&inputs, &mut self.daylog, shops) {
                         log_info!(LOG, "next: {label} (for a quest off the board, ahead of the errands)");
                         self.block = Some((label, now));
@@ -625,6 +662,12 @@ impl Bot {
                     }
                 }
             }
+        }
+        // an errand whose door is not open yet: the wait is put to use, not stood out at the door
+        if let Some(task) = self.fill_gap(world).filter(|_| !self.daylog.evening) {
+            log_info!(LOG, "start: {}", task.name());
+            self.current = Some(task);
+            return;
         }
         // a queued errand that cannot start yet waits
         while let Some(task) = self.queue.pop_front() {
@@ -650,6 +693,7 @@ impl Bot {
             let cap = pack::block_cap(&self.later);
             // villagers that failed a visit a moment ago are left out of the next round too
             self.refresh_unreachable(world);
+            (self.daylog.walks, self.daylog.home) = (self.walks(world), self.home_walks(world));
             let Some(data) = self.data.as_ref() else { return };
             let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
             match plan::next_block(&inputs, &mut self.daylog, cap) {
@@ -776,21 +820,6 @@ impl Bot {
         let Some(data) = self.data.as_ref() else { return };
         let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
         self.queue.extend(plan::evening(&inputs, &self.mem));
-    }
-
-    /// A line left in the water by a task that is gone (a restart, a task dropped): finish with it, or no other task
-    /// can move the player.
-    fn leftover_fishing(&mut self, world: &World) -> Option<Step> {
-        if self.current.as_ref().is_some_and(|t| t.fishes()) {
-            return None;
-        }
-        match world.fishing.phase.as_str() {
-            "caught" => Some(Step::Act(Action::bare("fish_ok"))),
-            "waiting" => Some(Step::Act(Action::bare("fish_stop"))),
-            "nibble" => Some(Step::Act(Action::bare("hook"))),
-            "timing" | "casting" | "reeling" | "treasure" => Some(Step::Wait(0.5)),
-            _ => None,
-        }
     }
 
     /// A walk that stays on one tile is up against something: end it (the task sends another, round the tile ahead).

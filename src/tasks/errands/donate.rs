@@ -185,6 +185,11 @@ impl Task for Geodes {
         self.counter.not_before()
     }
 
+    /// (Clint's counter shuts at four: without the hour said, a block ran past it and the errand found him gone)
+    fn deadline(&self) -> Option<i64> {
+        self.counter.deadline()
+    }
+
     fn shut_today(&self, clock: &crate::world::Clock) -> bool {
         self.counter.shut_today(clock)
     }
@@ -296,6 +301,28 @@ impl Task for Bundles {
         if self.tries > 3 {
             self.next_area();
             return Step::Wait(0.0);
+        }
+        // before the walk there: is anything carried that a board still asks for? (The fetch found the chest without
+        // it, and the evening's walk to the Crafts Room, an hour and twenty minutes, put in nothing. The Vault's
+        // boards take gold, which is always carried.)
+        let vault = self.areas.iter().any(|a| AREAS.get(*a) == Some(&"Vault"));
+        // (and the Vault's only with the gold its cheapest board still open asks for)
+        if ctx.world.player.location != "CommunityCenter" && vault && self.areas.len() == 1 {
+            let states = crate::data::bundles::states(&ctx.data.bundles, &ctx.progress.center.bundles);
+            let least = states.iter().filter(|s| !s.complete() && s.bundle.area == "Vault").flat_map(|s| s.wanted()).filter(|it| it.is_gold()).map(|it| it.count).min();
+            if least.is_some_and(|gold| ctx.world.player.money < gold) {
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "the Vault's boards ask for more gold than is carried: not walked to");
+                return Step::Done;
+            }
+        }
+        if ctx.world.player.location != "CommunityCenter" && !vault {
+            let states = crate::data::bundles::states(&ctx.data.bundles, &ctx.progress.center.bundles);
+            let wanted = crate::data::bundles::wanted_items(&states);
+            let carried = ctx.world.items().any(|i| wanted.get(i.bare_id()).is_some_and(|(_, quality, _)| i.quality >= *quality));
+            if !carried {
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "nothing carried goes into the bundles: not walked to");
+                return Step::Done;
+            }
         }
         let grid = match ctx.grid("CommunityCenter") {
             Ok(g) => g,

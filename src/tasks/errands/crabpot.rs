@@ -143,13 +143,15 @@ pub struct TendPots {
     goto: Option<GoTo>,
     tries: i64,
     pub collected: i64,
+    /// the round was put in walking order from where it began
+    ordered: bool,
 }
 
 impl TendPots {
     pub fn new(mut pots: Vec<(String, Pos)>) -> TendPots {
         // one location after another
         pots.sort();
-        TendPots { pots, goto: None, tries: 0, collected: 0 }
+        TendPots { pots, goto: None, tries: 0, collected: 0, ordered: false }
     }
 
     fn next(&mut self) {
@@ -164,6 +166,10 @@ impl TendPots {
 impl Task for TendPots {
     fn place(&self) -> Option<String> {
         self.pots.first().map(|(l, _)| l.clone())
+    }
+
+    fn spot(&self) -> Option<Pos> {
+        self.pots.first().map(|(_, at)| *at)
     }
 
     fn name(&self) -> String {
@@ -183,6 +189,19 @@ impl Task for TendPots {
                 }
                 other => return other,
             }
+        }
+        // the nearest shore first (by the walk there, not the alphabet: from the farm the round went to the beach,
+        // back to the forest's pond, and then to Willy's on the beach again)
+        if !self.ordered {
+            self.ordered = true;
+            let mut steps: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+            for (location, _) in self.pots.clone() {
+                if !steps.contains_key(&location) {
+                    let way = ctx.way_to(&crate::nav::travel::Goal::location(&location)).ok().flatten();
+                    steps.insert(location, way.map_or(crate::nav::travel::NO_WAY, |w| w.steps));
+                }
+            }
+            self.pots.sort_by_key(|(location, at)| (steps.get(location).copied().unwrap_or(0), location.clone(), *at));
         }
         let Some((location, at)) = self.pots.first().cloned() else { return Step::Done };
         let w = ctx.world;

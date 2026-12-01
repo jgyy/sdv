@@ -367,6 +367,7 @@ namespace SdvBotBridge
             o["objects"] = objects;
             var dirt = new JArray();
             var trees = new JArray();
+            var grass = new JArray();
             foreach (var pair in loc.terrainFeatures.Pairs)
             {
                 int x = (int)pair.Key.X, y = (int)pair.Key.Y;
@@ -382,8 +383,12 @@ namespace SdvBotBridge
                             ["crop"] = hd.crop == null ? null : CropJson(hd),
                         });
                         break;
-                    case Tree t when !t.stump.Value:
-                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = "tree", ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0, ["species"] = t.treeType.Value });
+                    // (a felled tree's stump stands until the axe takes it too: told apart, as no tapper goes on it)
+                    case Tree t:
+                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = t.stump.Value ? "stump" : "tree", ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0, ["species"] = t.treeType.Value });
+                        break;
+                    case Grass:
+                        grass.Add(Util.Pos(x, y));
                         break;
                     case FruitTree ft:
                         trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = "fruit", ["stage"] = ft.growthStage.Value, ["tapped"] = false, ["fruit"] = ft.fruit.Count });
@@ -392,6 +397,7 @@ namespace SdvBotBridge
             }
             o["dirt"] = dirt;
             o["trees"] = trees;
+            o["grass"] = grass;
             // bushes with berries to shake off
             o["bushes"] = new JArray(loc.largeTerrainFeatures.OfType<Bush>()
                 .Where(b => b.size.Value == Bush.mediumBush && b.tileSheetOffset.Value == 1 && b.inBloom())

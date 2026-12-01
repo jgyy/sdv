@@ -6,6 +6,8 @@
 //! A festival is an event of the game: while it runs the bot's looks all come to [`Task::on_menu`], which is where
 //! this task does its walking and clicking.
 
+pub mod booth;
+
 use serde_json::json;
 
 use crate::nav::Avoid;
@@ -172,7 +174,7 @@ impl Fair {
                 }
                 // (the wheel takes its time; a click when it has stopped puts it away)
                 "WheelSpinGame" => {
-                    let now = crate::base::monotonic();
+                    let now = crate::base::clock();
                     if now - self.clicked < 1.5 {
                         return Step::Wait(0.5);
                     }
@@ -298,9 +300,18 @@ impl Task for Fair {
     }
 }
 
-/// Is a world in a festival the bot knows what to do at?
-pub fn known(world: &World) -> bool {
-    world.festival.as_ref().is_some_and(|f| f.id == "festival_fall16")
+/// The errand of the festival the farmer stands in, when the bot knows what to do there and the errand in hand
+/// (`current`, by its name) is not that already: the Fair's day, or a booth's shopping.
+pub fn errand(world: &World, current: Option<String>) -> Option<Box<dyn Task>> {
+    let id = world.festival.as_ref()?.id.as_str();
+    let task: Box<dyn Task> = if id == "festival_fall16" {
+        Box::new(Fair::default())
+    } else {
+        let (name, _) = booth::BOOTHS.iter().find(|(_, fest)| *fest == id)?;
+        let wants = crate::plan::economy::RARECROWS.iter().filter(|r| world.count(r) == 0).map(|r| r.to_string()).collect();
+        Box::new(booth::Booth::new(crate::data::calendar::festival_named(name)?, wants))
+    };
+    (current != Some(task.name())).then_some(task)
 }
 
 #[cfg(test)]

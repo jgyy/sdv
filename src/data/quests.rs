@@ -135,12 +135,16 @@ pub struct Objective {
     /// a delivery's villager, and the context tags an item must carry (any one set)
     pub target: String,
     pub tags: Vec<String>,
+    /// a drop box: where it stands (location, the tile that opens it) and the objects it takes (bare ids)
+    pub drop_box: Option<(String, crate::world::Pos)>,
+    pub accepts: Vec<String>,
 }
 
 /// An active special order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Order {
     pub key: String,
+    pub days_left: i64,
     pub objectives: Vec<Objective>,
 }
 
@@ -170,6 +174,7 @@ impl QuestLog {
                 .iter()
                 .map(|o| Order {
                     key: o["key"].text(),
+                    days_left: o["days_left"].int_or(7),
                     objectives: o["objectives"]
                         .list()
                         .iter()
@@ -181,6 +186,8 @@ impl QuestLog {
                             complete: ob["complete"].flag(),
                             target: ob["target"].text(),
                             tags: ob["tags"].strings(),
+                            drop_box: (!ob["box"]["x"].is_null()).then(|| (ob["box"]["location"].text(), (ob["box"]["x"].int(), ob["box"]["y"].int()))),
+                            accepts: ob["box"]["accepts"].strings(),
                         })
                         .collect(),
                 })
@@ -228,6 +235,13 @@ impl QuestLog {
         for (id, item, ..) in CARRY_IN {
             if self.has(id) {
                 add(item, 1);
+            }
+        }
+        // what an order's drop box still takes (Linus's dumpster wants twenty pieces of the trash the rod brings up,
+        // which is otherwise thrown away on the spot)
+        for ob in self.orders.iter().flat_map(|o| o.objectives.iter()).filter(|ob| !ob.complete && ob.drop_box.is_some()) {
+            for id in &ob.accepts {
+                add(id, (ob.count - ob.done).max(1));
             }
         }
         out

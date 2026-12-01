@@ -43,7 +43,7 @@ pub fn extra_machines(mem: &Memory) -> Vec<(String, Pos)> {
 
 /// Furnaces kept at most: one smelts two bars a day (it is fed morning and evening), and a field of sprinklers wants
 /// bars by the dozen.
-pub const FURNACES: usize = 6;
+pub const FURNACES: usize = 10;
 /// Loads of ore waiting (five of a kind) for each furnace standing before another is worth its copper.
 const BACKLOG: i64 = 2;
 
@@ -57,7 +57,7 @@ pub fn furnaces(mem: &Memory) -> usize {
 }
 
 /// Another furnace, while ore piles up faster than those standing smelt it (or one is lying in a chest).
-fn more_furnaces(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: &Grid, taken: &HashSet<Pos>) -> Option<Box<dyn Task>> {
+fn more_furnaces(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: &Grid, taken: &HashSet<Pos>, spoken: &mut Vec<(String, i64)>) -> Option<Box<dyn Task>> {
     const ITEM: &str = "(BC)13";
     for n in 2..=FURNACES {
         let k = furnace_key(n);
@@ -74,7 +74,7 @@ fn more_furnaces(world: &World, data: &GameData, progress: &Progress, storage: O
     let spare = all.count(ITEM) > 0;
     let needs = data.recipes.get("Furnace", false).map(|r| r.ingredients.clone()).unwrap_or_default();
     // (made only out of ore beyond what waits to be smelted: the furnace itself takes twenty copper ore)
-    let worth = loads >= BACKLOG * standing as i64 + 4 && !needs.is_empty() && from_chest(world, storage, &needs).is_some();
+    let worth = loads >= BACKLOG * standing as i64 + 4 && !needs.is_empty() && from_chest(world, storage, &crate::plan::milestones::with_spoken(&needs, spoken)).is_some();
     if !spare && !worth {
         return None;
     }
@@ -87,6 +87,7 @@ fn more_furnaces(world: &World, data: &GameData, progress: &Progress, storage: O
     if spare {
         steps.push(fetching(vec![(ITEM.to_string(), 1)], Box::new(place)));
     } else {
+        *spoken = crate::plan::milestones::with_spoken(&needs, spoken);
         steps.push(fetching(needs, Box::new(Craft::new("Furnace", false, 1))));
         steps.push(Box::new(place));
     }
@@ -140,14 +141,15 @@ fn recipes(world: &World, progress: &Progress) -> Vec<Box<dyn Task>> {
 
 /// Recipes to buy, and one more preserves jar or keg today, when the milestones' machines all stand and its
 /// materials are at hand.
-pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn Task>> {
+/// `spoken`: what the morning's other errands will use up already; what is planned here is added to it.
+pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: Option<&Grid>, spoken: &mut Vec<(String, i64)>) -> Vec<Box<dyn Task>> {
     let mut out = recipes(world, progress);
     out.extend(rarecrow(world, storage, mem, farm));
-    out.extend(more_machines(world, data, progress, storage, mem, farm));
+    out.extend(more_machines(world, data, progress, storage, mem, farm, spoken));
     out
 }
 
-fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn Task>> {
+fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: Option<&Grid>, spoken: &mut Vec<(String, i64)>) -> Vec<Box<dyn Task>> {
     let Some(farm) = farm else { return Vec::new() };
     // a machine lost to a crash or a restart is forgotten
     for (k, p) in extra_machines(mem) {
@@ -166,7 +168,7 @@ fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: O
             taken.insert(b);
         }
     }
-    if let Some(furnace) = more_furnaces(world, data, progress, storage, mem, farm, &taken) {
+    if let Some(furnace) = more_furnaces(world, data, progress, storage, mem, farm, &taken, spoken) {
         return vec![furnace];
     }
     // (the milestones' second jar and keg first: more come after them)
@@ -183,12 +185,13 @@ fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: O
         let Some(n) = (3..=MOST).find(|n| mem.recall(&key(kind, *n)).is_null()) else { continue };
         let carried = world.count(id) > 0;
         let needs = data.recipes.get(recipe, false).map(|r| r.ingredients.clone()).unwrap_or_default();
-        if !carried && (needs.is_empty() || from_chest(world, storage, &needs).is_none()) {
+        if !carried && (needs.is_empty() || from_chest(world, storage, &crate::plan::milestones::with_spoken(&needs, spoken)).is_none()) {
             continue;
         }
         let Some(at) = free_spot(farm, home, &taken) else { return Vec::new() };
         let mut steps: Vec<Box<dyn Task>> = vec![Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false))];
         if !carried {
+            *spoken = crate::plan::milestones::with_spoken(&needs, spoken);
             steps.push(fetching(needs, Box::new(Craft::new(recipe, false, 1))));
         }
         let mut place = Place::new(id, "Farm", at);
@@ -216,21 +219,23 @@ pub fn ore_to_buy(all: &World, field: (i64, i64, i64)) -> Vec<Want> {
     // (Clint's prices go up after the first year: a budget at the old price buys nothing)
     let later = all.clock.year >= 2;
     let coal_price: i64 = if later { 250 } else { 150 };
-    let axe = all.player.upgrading.is_none() && all.tool(Tool::Axe).is_some_and(|a| a.level == 0);
+    // (the bars the next step of the axe or the pickaxe takes are bought for whatever the purse: the farm's stumps,
+    // logs and boulders wait on them)
+    let tool = tool_bars(all).map(|(bar, _)| bar);
     let money = all.player.money;
     let mut wants = Vec::new();
     let mut coal = 0;
     let mut cost = 0;
     for (bar, ore, first, second, stock) in BAR_STOCK {
         let price = if later { second } else { first };
-        let stock = if bar == "334" && axe { 5 } else { stock };
+        let stock = if tool == Some(bar) { 5 } else { stock };
         let for_field = match bar {
             "334" => field.0,
             "335" => field.1,
             _ => field.2,
         };
         // (the stock only with gold to spare; the axe's bars and the field's whatever the purse)
-        let stock = if (axe && bar == "334") || money >= RICH_FOR_ORE { stock } else { 0 } + for_field;
+        let stock = if tool == Some(bar) || money >= RICH_FOR_ORE { stock } else { 0 } + for_field;
         let short = stock - all.count(bar);
         if short <= 0 {
             continue;
@@ -254,6 +259,21 @@ pub fn ore_to_buy(all: &World, field: (i64, i64, i64)) -> Vec<Want> {
         return Vec::new();
     }
     wants
+}
+
+/// The bars the farm's clearing waits on: five for the next step of the axe (the big stumps want copper, the logs
+/// steel) or of the pickaxe (the boulders want steel), while no tool is at Clint's. Sprinklers and recipes leave
+/// them be: every iron bar smelted went into the field the morning it cooled, and five were never by for the axe.
+pub fn tool_bars(all: &World) -> Option<(&'static str, i64)> {
+    if all.player.upgrading.is_some() {
+        return None;
+    }
+    // (both of steel: the axe of gold next, six blows to a tree for steel's nine)
+    let next = [Tool::Axe, Tool::Pickaxe]
+        .into_iter()
+        .find_map(|t| all.tool(t).filter(|i| i.level < 2).and_then(|i| next_upgrade(t, i.level)))
+        .or_else(|| all.tool(Tool::Axe).filter(|i| i.level < 3).and_then(|i| next_upgrade(Tool::Axe, i.level)))?;
+    Some((next.2, 5))
 }
 
 /// A tool's next upgrade: (shop name, gold, bar id).
@@ -282,6 +302,13 @@ pub fn pickaxe_short(all: &World) -> Option<i64> {
 /// The tool to have upgraded now, if any: the pickaxe first (deeper floors, faster ore), the axe when the Secret Woods
 /// log needs steel, the watering can and hoe only when Clint keeping them two days costs no crops.
 pub fn upgrade_choice(world: &World) -> Option<(String, i64, &'static str)> {
+    upgrade_soon(world, 0)
+}
+
+/// [`upgrade_choice`], counting `coming` more bars: those the furnaces were filled for last evening, which are
+/// taken out on the morning's round before the walk to Clint's. (Planned at dawn by the bars in the chests alone,
+/// the steel axe waited a day with three iron bars lying finished in the furnaces.)
+pub fn upgrade_soon(world: &World, coming: i64) -> Option<(String, i64, &'static str)> {
     if world.player.upgrading.is_some() {
         return None;
     }
@@ -294,18 +321,26 @@ pub fn upgrade_choice(world: &World) -> Option<(String, i64, &'static str)> {
     }
     // (from floor 40 the Mines' stones take the first pickaxe three blows each, six points of energy a stone: there the
     // pickaxe comes before all, and for less gold kept back)
-    let frost = world.player.deepest_mine >= 40 && world.tool(Tool::Pickaxe).is_some_and(|p| p.level < 2);
-    // (a copper axe first otherwise: it breaks the farm's big stumps, and hardwood is what many recipes want)
-    let order = [(Tool::Pickaxe, frost), (Tool::Axe, world.tool(Tool::Axe).is_some_and(|a| a.level == 0)), (Tool::Pickaxe, true), (Tool::Axe, world.tool(Tool::Axe).is_some_and(|a| a.level < 2)), (Tool::WateringCan, quiet), (Tool::Hoe, quiet), (Tool::Axe, true)];
+    // (while the Mines still have floors to reach: once at their bottom the pickaxe waits its turn behind the axe)
+    let frost = (40..120).contains(&world.player.deepest_mine) && world.tool(Tool::Pickaxe).is_some_and(|p| p.level < 2);
+    // the axe's first step before all: a farm of trees is cleared with it (twelve blows a tree for the first axe's
+    // fifteen), and it breaks the big stumps; then the pickaxe for the Mines' stones, the axe again (steel: the logs,
+    // nine blows a tree), and the rest
+    let axe = |below: i64| world.tool(Tool::Axe).is_some_and(|a| a.level < below);
+    let order = [(Tool::Axe, axe(1)), (Tool::Pickaxe, frost), (Tool::Axe, axe(2)), (Tool::Pickaxe, true), (Tool::Axe, axe(3)), (Tool::WateringCan, quiet), (Tool::Hoe, quiet), (Tool::Axe, true)];
     for (tool, now) in order {
-        // (short of gold, only the pickaxe: the axe's two thousand were taken out of the sprinklers' iron)
-        if !now || (tool != Tool::Pickaxe && crate::plan::activities::poor(world)) {
+        // (short of gold, only the pickaxe and the axe: the tools the Mines and the farm's clearing wait on)
+        let clearing = matches!(tool, Tool::Pickaxe | Tool::Axe);
+        if !now || (!clearing && crate::plan::activities::poor(world)) {
             continue;
         }
         let Some(item) = world.tool(tool) else { continue };
         if let Some((name, gold, bar)) = next_upgrade(tool, item.level) {
-            let kept = if tool == Tool::Pickaxe && frost { crate::plan::milestones::CUSHION / 5 } else { crate::plan::milestones::CUSHION };
-            if world.count(bar) >= 5 && world.player.money >= gold + kept {
+            // (the first steps of the two cost little and pay at once: less gold is kept back for them)
+            let kept = if clearing && item.level < 2 { crate::plan::milestones::CUSHION / 5 } else { crate::plan::milestones::CUSHION };
+            // (bars still in the furnaces count only for the tool the furnaces are filled for)
+            let coming = if tool_bars(world).is_some_and(|(b, _)| b == bar) { coming } else { 0 };
+            if world.count(bar) + coming >= 5 && world.player.money >= gold + kept {
                 return Some((name, gold, bar));
             }
         }

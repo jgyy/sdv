@@ -6,7 +6,7 @@ pub mod signals;
 pub mod value;
 
 pub use random::Random;
-pub use signals::{monotonic, sleep, stopped, Interrupted};
+pub use signals::{clock, monotonic, set_pulse, sleep, stopped, Interrupted};
 pub use value::JsonExt;
 
 /// Seconds since the Unix epoch.

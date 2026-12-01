@@ -26,6 +26,8 @@ pub struct Link {
     pub door: bool,
     pub open: i64,
     pub close: i64,
+    /// what to answer when using it asks where to (a minecart: the stop's name)
+    pub answer: Option<String>,
 }
 
 impl Link {
@@ -68,6 +70,7 @@ impl WorldGraph {
                     door: e["door"].flag() || (from == "Desert" && e["to"].s() == "BusStop"),
                     open: e["open"].int_or(0),
                     close: e["close"].int_or(2600),
+                    answer: e["answer"].as_str().map(str::to_string),
                 });
             }
         }

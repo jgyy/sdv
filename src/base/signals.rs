@@ -52,6 +52,28 @@ pub fn monotonic() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
+/// The game's own count of time (the bridge's pulse: 120 units to a second of the bot's patience, however fast the
+/// game is run), as last heard; and what was counted before a game that started its count again.
+static PULSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static BEFORE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// The game says how far its count of time has come.
+pub fn set_pulse(pulse: i64) {
+    let last = PULSE.swap(pulse, Ordering::SeqCst);
+    if pulse < last {
+        BEFORE.fetch_add(last, Ordering::SeqCst);
+    }
+}
+
+/// Seconds on the clock the bot's patience is measured by: the game's own time once it has been heard from (a
+/// faster game is waited on no longer, in its own terms, than a slow one), the wall clock until then. Never backwards.
+pub fn clock() -> f64 {
+    match PULSE.load(Ordering::SeqCst) {
+        0 => monotonic(),
+        pulse => (BEFORE.load(Ordering::SeqCst) + pulse) as f64 / 120.0,
+    }
+}
+
 /// Sleep, waking early (with `Err`) when the process is told to stop.
 pub fn sleep(seconds: f64) -> Result<(), Interrupted> {
     let end = monotonic() + seconds.max(0.0);

@@ -51,8 +51,10 @@ fn next_house(progress: &Progress) -> Option<(&'static str, i64, i64, i64, bool)
 }
 
 /// The coops and barns, their animals and the daily round.
-pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, keep: Keep, out: &mut Vec<Box<dyn Task>>) {
-    let money = world.player.money;
+pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, keep: Keep, purse: i64, out: &mut Vec<Box<dyn Task>>) {
+    // (what buildings, animals and their tools may cost: the purse less what is being saved; the hay is bought out of
+    // the whole purse)
+    let money = purse;
     if progress.housing.iter().any(|b| b.blocked) {
         out.extend(AtCounter::new("Carpenter", "have Robin move a building off a doorstep", "move_building", serde_json::json!({}), 1).map(|s| Box::new(s) as Box<dyn Task>));
     }
@@ -91,7 +93,7 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         tasks.push(round);
         out.push(Box::new(Sequence { label: "tend the animals".to_string(), tasks }));
         // winter, or a store of hay run out: more from Marnie
-        if world.clock.season == crate::world::Season::Winter && hay < animals && money >= CUSHION {
+        if world.clock.season == crate::world::Season::Winter && hay < animals && world.player.money >= CUSHION {
             // (first thing: the round of a full barn ends past Marnie's hours)
             if let Some(shop) = Shopping::new("AnimalShop", vec![Want::id(HAY, animals * 5, 50 * animals * 5)]) {
                 out.insert(0, Box::new(shop));

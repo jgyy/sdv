@@ -142,11 +142,14 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             Ask::Basic => {
                 if let Some((_, item, place, from, to, outside)) = CARRY_IN.iter().find(|(id, ..)| *id == q.id) {
                     if all.count(item) >= 1 && world.clock.time < *to {
-                        // (the item fetched in the morning, so the walk in at the hour starts from wherever the day is)
+                        // (the item fetched as the errand begins, one errand with the walk: planned as two, the walk
+                        // to Marnie's was made without the carrot it was for)
+                        let carry = Box::new(CarryIn::new(&q.id, item, place, *from, *to, outside));
                         if world.count(item) == 0 {
-                            out.push(Box::new(Fetch::optional(vec![(item.to_string(), 1)])));
+                            out.push(Box::new(Sequence { label: carry.name(), tasks: vec![Box::new(Fetch::optional(vec![(item.to_string(), 1)])), carry] }));
+                        } else {
+                            out.push(carry);
                         }
-                        out.push(Box::new(CarryIn::new(&q.id, item, place, *from, *to, outside)));
                     }
                 }
             }
@@ -177,6 +180,28 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             }
         }
     }
+    // an order's drop box, once all it still asks for is at hand (or what there is of it, on the order's last day)
+    for o in &log.orders {
+        for ob in o.objectives.iter().filter(|ob| !ob.complete) {
+            let Some((place, at)) = &ob.drop_box else { continue };
+            let left = (ob.count - ob.done).max(1);
+            let held: Vec<(String, i64)> = ob.accepts.iter().map(|id| (id.clone(), all.count(id))).filter(|(_, n)| *n > 0).collect();
+            let have: i64 = held.iter().map(|(_, n)| n).sum();
+            if have >= left || (have > 0 && o.days_left <= 1) {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.quests"), "{}'s order: {have} of the {left} its box still takes are at hand", o.key);
+                let drop = Box::new(crate::tasks::quest::DropOff::new(&o.key, place, *at));
+                out.push(Box::new(Sequence { label: drop.name(), tasks: vec![Box::new(Fetch::optional(held)), drop] }));
+            }
+        }
+    }
+    // an order from the board whenever none is under way: several of them pay in recipes the crafting collection
+    // asks for (the geode crusher, the mini-obelisk, the farm computer, the stone chest ...), and one taken and not
+    // finished costs nothing. (Two were on offer for a week and went unread: only Emily's was ever looked for.)
+    if log.orders.is_empty() && take_order.is_none() && !crate::data::calendar::festival_at(&world.clock, "Town") {
+        if let Some(key) = ORDER_CHOICE.iter().find(|k| log.available_orders.iter().any(|a| a == *k)) {
+            out.push(Box::new(crate::tasks::quest::AcceptOrder::new(key)));
+        }
+    }
     out.extend(community_center(world, data, progress, storage));
     // dishes a quest asks for (Pierre's sashimi), cooked from what is at hand
     for (id, n) in log.kept() {
@@ -193,7 +218,9 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             if world.clock.time >= to {
                 continue;
             }
-            let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::new(keep(), false)), Box::new(Fetch::optional(needs.clone()))];
+            // (what a delivery needs out of the chest is taken from home: the morning's packing has it for the day's
+            // first round, and a later round begun in town goes with what is carried)
+            let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::new(keep(), false)), Box::new(Fetch::at_home(needs.clone()))];
             if let Some(key) = take_order.take() {
                 tasks.push(Box::new(crate::tasks::quest::AcceptOrder::new(&key)));
             }
@@ -273,18 +300,9 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
     for q in progress.quests.open().filter(|q| !q.ready()) {
         let Some(item) = q.item.clone().filter(|_| q.ask != Ask::Slay) else {
             // monsters: the floors they keep on, by the elevator when it goes there
-            let Some((_, first, last)) = LAIRS.iter().find(|(name, ..)| q.ask == Ask::Slay && q.monster.contains(name)) else { continue };
-            let down = world.player.deepest_mine;
-            if !out.iter().any(|a| matches!(a.kind, Kind::Mine { .. })) {
-                continue;
+            if q.ask == Ask::Slay {
+                hunt(out, world, &q.monster);
             }
-            out.retain(|a| !matches!(a.kind, Kind::Mine { .. }));
-            // (from the deepest stop of the elevator inside the lair: a bounty on sludges, at home from floor 81 to
-            // 119, was hunted from floor 80 down with the elevator at 100, eight floors the quest at the bottom had
-            // no use for)
-            let stop = if down > *last { first / 5 * 5 } else { (down / 5 * 5).max(first / 5 * 5) };
-            let kind = if down >= *first { Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: false, lift: Some(stop) } } else { Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None } };
-            out.push(Activity { kind, value: QUEST_VALUE, hours: 4.0, from: 600, to: 2200 });
             continue;
         };
         match q.ask {
@@ -313,13 +331,95 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
             _ => {}
         }
     }
+    // the board's order under way: its monsters' floors, its fish's water
+    for ob in progress.quests.orders.iter().flat_map(|o| o.objectives.iter()).filter(|ob| !ob.complete) {
+        let tagged = |tag: &str| ob.tags.iter().any(|set| set.split(',').any(|t| t.trim() == tag));
+        match ob.kind.as_str() {
+            "SlayObjective" => {
+                for name in ob.target.split(',') {
+                    hunt(out, world, name.trim());
+                }
+                // (its last days: a long trip, like the Mines' own quests. Twenty-two dust spirits were still to
+                // slay with two days left, at six or eight a four-hour trip)
+                // (and ahead of the board's own quest of the day: that one's fishing took the morning's block, and
+                // the hunt began at twenty to five)
+                if rushed(progress) {
+                    out.iter_mut().filter(|a| matches!(a.kind, Kind::Mine { .. })).for_each(|a| (a.hours, a.value) = (a.hours.max(DEPTH_HOURS), a.value + 1.0));
+                }
+            }
+            // (the Wizard's ectoplasm: a ghost leaves it, one time in ten, while his order is open)
+            "DeliverObjective" if tagged("item_ectoplasm") && world.count(ECTOPLASM) == 0 => hunt(out, world, "Ghost"),
+            "FishObjective" => {
+                let until = crate::world::time_of((crate::world::minutes_of(world.clock.time) + crate::plan::activities::FISHING_MINUTES).min(crate::world::minutes_of(2600)));
+                let named: Vec<String> = ob.tags.iter().flat_map(|set| set.split(',')).filter_map(|t| tag_item(data, t)).collect();
+                let places = data.fish.today_by_location(&named, &world.clock, level, until);
+                let waters: Vec<&str> = WATERS.iter().filter(|(tag, _)| tagged(tag)).flat_map(|(_, places)| places.iter().copied()).collect();
+                let there = |k: &Kind| matches!(k, Kind::Fish(place) if waters.contains(&place.as_str()) || places.get(place.as_str()).is_some_and(|f| !f.is_empty()));
+                lift(out, &there);
+                if rush_kinds(progress).contains(&"fish") {
+                    out.iter_mut().filter(|a| there(&a.kind)).for_each(|a| a.value += 1.0);
+                }
+            }
+            _ => {}
+        }
+    }
 }
+
+/// Days left on the board's order under which its hunt is begun first thing and runs long.
+pub const ORDER_RUSH: i64 = 3;
+
+/// Is an order with monsters still to slay in its last days? (Clint's fifty dust spirits ran out at some forty: the
+/// hunt had been left to whatever hours the days had over.)
+pub fn rushed(progress: &Progress) -> bool {
+    rush_kinds(progress).contains(&"mine")
+}
+
+/// The kinds of block (as the day's log names them) an order in its last days still wants: monsters to slay, fish to catch.
+pub fn rush_kinds(progress: &Progress) -> Vec<&'static str> {
+    // (in its last days, or behind the pace an afternoon's leftovers keep: fifty monsters in a week are seven a day
+    // from the first day on)
+    let wants = |kind: &str, pace: i64| progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == kind && !ob.complete && (o.days_left <= ORDER_RUSH || ob.count - ob.done > o.days_left.max(1) * pace)));
+    [("SlayObjective", "mine", 5), ("FishObjective", "fish", 4)].into_iter().filter(|(kind, _, pace)| wants(kind, *pace)).map(|(_, block, _)| block).collect()
+}
+
+/// A trip to the floors of the Mines a monster keeps on (by the elevator when it goes there), worth a quest's hour.
+fn hunt(out: &mut Vec<Activity>, world: &World, monster: &str) {
+    let Some((_, first, last)) = LAIRS.iter().find(|(name, ..)| monster.contains(name)) else { return };
+    let down = world.player.deepest_mine;
+    if !out.iter().any(|a| matches!(a.kind, Kind::Mine { .. })) {
+        return;
+    }
+    out.retain(|a| !matches!(a.kind, Kind::Mine { .. }));
+    // (from the deepest stop of the elevator inside the lair: a bounty on sludges, at home from floor 81 to 119, was
+    // hunted from floor 80 down with the elevator at 100, eight floors the quest at the bottom had no use for)
+    // (and from a different stop of the lair each day: begun at its top every time, four hours never got past the
+    // first five floors of the ghosts' thirty)
+    let stops = (last / 5 - first / 5).max(0) + 1;
+    let stop = if down > *last { first / 5 * 5 + 5 * (world.clock.days_played % stops) } else { (down / 5 * 5).max(first / 5 * 5) };
+    // (the ore in sight on those floors comes along: the field's sprinklers and the tools' next steps wait on iron,
+    // and a hunt for the Wizard's ectoplasm walks the iron floors for days)
+    let kind = if down >= *first { Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: true, lift: Some(stop) } } else { Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None } };
+    out.push(Activity { kind, value: QUEST_VALUE, hours: 4.0, from: 600, to: 2200 });
+}
+
+/// The board's orders in the order they are taken when more than one is on offer: first those the bot can work at
+/// (monsters to slay, fish to catch, wood or a crop to bring in, a thing to hand over), then those that end at a drop
+/// box (not yet filled by the bot), the island's last.
+const ORDER_CHOICE: [&str; 18] = ["Wizard", "Clint", "Robin2", "Demetrius2", "Demetrius", "Lewis", "Emily", "Linus", "Willy", "Gunther", "Robin", "Pierre", "Gus", "Pam", "Evelyn", "Wizard2", "Caroline", "Willy2"];
+/// What a ghost of the Mines leaves behind while the Wizard's order is open.
+const ECTOPLASM: &str = "875";
+/// The waters an order's kind of fish is caught in.
+const WATERS: [(&str, &[&str]); 3] = [("fish_river", &["Town", "Forest"]), ("fish_ocean", &["Beach"]), ("fish_lake", &["Mountain"])];
 
 /// The board's orders done by deliveries alone: (key, to whom, the items, one each). Emily's five gems.
 const DELIVER_ORDERS: [(&str, &str, &[&str]); 1] = [("Emily", "Emily", &["64", "68", "60", "70", "66"])];
 
 /// The object a context tag like `item_ruby` names, by its name.
 fn tag_item(data: &GameData, tag: &str) -> Option<String> {
+    // (or the object's id itself: `id_o_139`, the salmon Demetrius counts)
+    if let Some(id) = tag.trim().strip_prefix("id_o_") {
+        return Some(id.to_string());
+    }
     let name = tag.trim().strip_prefix("item_")?;
     let norm = |n: &str| n.to_lowercase().replace(' ', "_").replace('\'', "");
     data.objects.0.values().find(|o| norm(&o.name) == name).map(|o| o.id.clone())

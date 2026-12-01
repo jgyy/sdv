@@ -37,6 +37,11 @@ pub fn festivals_on(season: Season, day: i64) -> impl Iterator<Item = &'static F
     FESTIVALS.iter().filter(move |f| f.season == season && day >= f.days.0 && day <= f.days.1)
 }
 
+/// A festival by its name.
+pub fn festival_named(name: &str) -> Option<&'static Festival> {
+    FESTIVALS.iter().find(|f| f.name == name)
+}
+
 /// The day-ending festival today, if any (shops close for it and the town empties).
 pub fn big_festival(clock: &Clock) -> Option<&'static Festival> {
     festivals_on(clock.season, clock.day).find(|f| f.ends_day)

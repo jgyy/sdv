@@ -20,7 +20,7 @@ pub const TIRED: f64 = 0.1;
 const STAIR_SECONDS: f64 = 4.0;
 /// Game minutes a floor with nothing to break is waited on for its last monsters to come (a floor that opens only when
 /// all are slain; the flying ones cannot be walked up to).
-const INFESTED_WAIT: i64 = 60;
+const INFESTED_WAIT: i64 = 30;
 /// Staircases are not set down for the elevator's next floor after this (hhmm): bed comes first.
 const FLEE_LATEST: i64 = 2400;
 /// The least energy worked down to (below nothing the farmer crawls, and soon after passes out).
@@ -193,7 +193,7 @@ impl Mining {
         // the ladder shows a moment after the staircase is set down: one set down and not yet seen is waited for (four
         // went down on one floor in a fifth of a second, each asked for because the last had "done nothing")
         let carried: i64 = w.items().filter(|i| i.id == STAIRCASE).map(|i| i.stack).sum();
-        let now = crate::base::monotonic();
+        let now = crate::base::clock();
         if let Some((floor, stock, at, tile)) = self.stair_set {
             if floor == w.here.mine_level && carried < stock {
                 if now - at < STAIR_SECONDS {
@@ -277,7 +277,7 @@ impl Mining {
         // a monster on the farmer's own tile is thrown nowhere by a blow, and its next touch lands: a sludge sat there
         // through five swings and took sixty points of health for its two hundred. A step off its tile first, and the
         // blow from arm's length throws it back
-        let now = crate::base::monotonic();
+        let now = crate::base::clock();
         if apart == 0 && free && now - self.stepped_off > STEP_OFF_EVERY {
             if let Some(to) = grid.and_then(|g| step_off(w, g)) {
                 self.stepped_off = now;
@@ -448,7 +448,7 @@ impl Task for Mining {
             self.flee_to = Some(level + to_lift);
         }
         // (the last staircase gone astray, or the floor reached: the usual rules again)
-        let waiting = self.stair_set.is_some_and(|(floor, _, at, _)| floor == level && crate::base::monotonic() - at < STAIR_SECONDS);
+        let waiting = self.stair_set.is_some_and(|(floor, _, at, _)| floor == level && crate::base::clock() - at < STAIR_SECONDS);
         if self.flee_to.is_some_and(|goal| level >= goal || level == 0 || (stairs == 0 && !waiting)) {
             if self.flee_to.is_some_and(|goal| level >= goal) {
                 self.turn_back("spent: out by a floor the elevator knows", w);
@@ -575,7 +575,7 @@ impl Task for Mining {
             }
             if distance(w.player.pos(), at) <= 1 {
                 self.skip.insert(at);
-                self.chest_opened = crate::base::monotonic();
+                self.chest_opened = crate::base::clock();
                 crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "opening the reward chest of floor {level} at {at:?}");
                 return interact(at, None);
             }
@@ -583,7 +583,7 @@ impl Task for Mining {
         }
         // what the chest gives comes a moment after the click (a stardrop is eaten there and then): the farmer stands
         // still for it. Walked on to the ladder meanwhile, the stardrop of floor 100 was never finished, three times
-        if crate::base::monotonic() - self.chest_opened < CHEST_SECONDS {
+        if crate::base::clock() - self.chest_opened < CHEST_SECONDS {
             return Step::Wait(0.3);
         }
         // quartz, crystals and mushrooms lying on the floor are picked up in passing
@@ -739,7 +739,7 @@ impl Task for Mining {
         }
         // nothing left at all: the ladder of a floor cleared of its monsters shows a moment after the last one falls
         // (a staircase was set down in that moment, and the floor given up as a dead end)
-        let now = crate::base::monotonic();
+        let now = crate::base::clock();
         if now - *self.bare_since.get_or_insert(now) < STAIR_SECONDS && self.phase != Phase::Leave {
             return Step::Wait(0.2);
         }

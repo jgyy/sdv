@@ -1,9 +1,14 @@
 // The SMAPI entry point: starts the HTTP server and serves its requests on the game's own thread.
 //
-// A request waits in a queue until the next frame. Actions are carried out at the start of the frame (UpdateTicking),
-// and every answer is written after the frame has updated (UpdateTicked), so an action's answer already shows what it
-// did, and an answer the bot replies to at once reaches the very next frame (what the fishing minigame needs).
+// A request waits in a queue until the next update. Actions are carried out before an update (Before), and every
+// answer is written after it (After), so an action's answer already shows what it did, and an answer the bot replies
+// to at once reaches the very next update (what the fishing minigame needs).
 // Because nothing is answered off the game thread, a hung game answers nothing: the bot's supervisor sees it.
+//
+// The bot and the game keep in step (see Speed): a look can ask to be answered only once so much game time has gone
+// by ("/state?after=N"), and while such a look waits the game runs its updates as fast as it can; while the bot is
+// thinking, it does not run ahead. So the bot's waits are game time, whatever the speed, and the pulse (the count
+// of that time) is the clock the bot keeps.
 //
 // The ping (GET /) also says which build of the bridge this is (a hash of the DLL it was loaded from) and which mods
 // SMAPI loaded, so the bot can tell a game running an old bridge, or another mod that plays by itself, and restart it.
@@ -11,8 +16,10 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using HarmonyLib;
 using Microsoft.Xna.Framework.Audio;
 using Newtonsoft.Json.Linq;
@@ -32,6 +39,8 @@ namespace SdvBotBridge
         public bool MuteWhenUnfocused { get; set; } = true;
         /// <summary>Updates per frame until the bot says otherwise (1: normal speed).</summary>
         public int Speed { get; set; } = 1;
+        /// <summary>Pictures drawn a second (0: the screen's own rate).</summary>
+        public int FrameRate { get; set; } = 0;
     }
 
     public class ModEntry : Mod
@@ -44,6 +53,23 @@ namespace SdvBotBridge
         private Server server;
         private readonly ConcurrentQueue<Request> incoming = new ConcurrentQueue<Request>();
         private readonly List<Request> applied = new List<Request>();
+        /// <summary>Looks waiting for game time to go by.</summary>
+        private readonly List<Request> parked = new List<Request>();
+        /// <summary>Set when a request arrives.</summary>
+        internal readonly AutoResetEvent Arrived = new AutoResetEvent(false);
+        /// <summary>Game time as the bot counts its waits: 120 units are a second of the bot's patience. An update is
+        /// worth one unit where the game may hurry, two where it takes care (a menu, a monster close by, a cast being
+        /// timed): the waits the bot was tuned with, at double speed with those moments at normal speed.</summary>
+        internal static long Pulse;
+        /// <summary>Between SMAPI's UpdateTicking and UpdateTicked (it raises neither while the game saves).</summary>
+        internal bool InTick;
+        private readonly Stopwatch heard = Stopwatch.StartNew();
+        /// <summary>A request is waiting to be taken up.</summary>
+        internal bool Asked => !incoming.IsEmpty;
+        /// <summary>The bot waits on the game: a look is to be answered later.</summary>
+        internal bool Waiting => parked.Count > 0;
+        /// <summary>The bot spoke a moment ago (its next word is worth waiting for).</summary>
+        internal bool Talking => heard.ElapsedMilliseconds < 100;
 
         public override void Entry(IModHelper helper)
         {
@@ -71,8 +97,12 @@ namespace SdvBotBridge
                 if (Game1.player != null)
                     Game1.player.controller = null;
             };
-            helper.Events.GameLoop.GameLaunched += (s, e) => Settings.Apply(Config);
-            server = new Server(Config.Host, Config.Port, incoming, Monitor);
+            helper.Events.GameLoop.GameLaunched += (s, e) =>
+            {
+                Settings.Apply(Config);
+                Speed.Frame(Config.FrameRate);
+            };
+            server = new Server(Config.Host, Config.Port, incoming, Arrived, Monitor);
             server.Start();
         }
 
@@ -84,38 +114,84 @@ namespace SdvBotBridge
 
         private void OnUpdateTicking(object sender, UpdateTickingEventArgs e)
         {
-            Fishing.BeforeFrame();
-            Speed.SkipWarpFade();
-            Speed.PassThroughVillagers();
-            while (incoming.TryDequeue(out var req))
-            {
-                if (req.Method == "POST" && req.Path == "/act")
-                {
-                    try
-                    {
-                        req.Result = Actions.Run(req.Body);
-                    }
-                    catch (Exception ex)
-                    {
-                        req.Result = Util.Error($"{ex.GetType().Name}: {ex.Message}");
-                        Monitor.Log($"action failed: {ex}", LogLevel.Trace);
-                    }
-                }
-                applied.Add(req);
-            }
+            InTick = true;
+            // (with its patch in place Speed runs the updates, and serves the bot around each)
+            if (!Speed.Patched)
+                Before();
         }
 
         private void OnUpdateTicked(object sender, UpdateTickedEventArgs e)
         {
-            Fishing.AfterFrame();
-            Actions.AfterFrame();
+            if (!Speed.Patched)
+                After();
+            InTick = false;
             // after the frame's own updates, so this has the last word on what is heard
             Settings.Follow(!Config.MuteWhenUnfocused || Game1.game1.IsActive);
-            // a request that came in during the frame's update is answered now too (it had nothing to apply)
+        }
+
+        /// <summary>Before an update: what the bot asked for is carried out.</summary>
+        internal void Before()
+        {
+            Fishing.BeforeFrame();
+            Speed.SkipWarpFade();
+            Speed.PassThroughVillagers();
+            while (incoming.TryDequeue(out var req))
+                Take(req);
+        }
+
+        /// <summary>Requests taken up since the game started.</summary>
+        internal static long Requests;
+
+        private void Take(Request req)
+        {
+            heard.Restart();
+            Requests++;
+            if (req.Method == "POST" && req.Path == "/act")
+            {
+                try
+                {
+                    req.Result = Actions.Run(req.Body);
+                }
+                catch (Exception ex)
+                {
+                    req.Result = Util.Error($"{ex.GetType().Name}: {ex.Message}");
+                    Monitor.Log($"action failed: {ex}", LogLevel.Trace);
+                }
+            }
+            else if (req.After > 0 && req.Path == "/state")
+            {
+                req.Due = Pulse + req.After;
+                req.Mark = Speed.Mark();
+                parked.Add(req);
+                return;
+            }
+            applied.Add(req);
+        }
+
+        /// <summary>After an update: every answer that is due is written.</summary>
+        internal void After()
+        {
+            Pulse += Speed.Careful() ? 2 : 1;
+            Fishing.AfterFrame();
+            Actions.AfterFrame();
+            // a request that came in during the update is answered now too (it had nothing to apply)
             while (incoming.TryPeek(out var late) && late.Method == "GET")
             {
                 incoming.TryDequeue(out late);
-                applied.Add(late);
+                Take(late);
+            }
+            // a look that waited long enough, or that something new has come up for (a menu, a bite, the end of a walk)
+            if (parked.Count > 0)
+            {
+                int mark = Speed.Mark();
+                for (int i = parked.Count - 1; i >= 0; i--)
+                {
+                    if (parked[i].Due <= Pulse || parked[i].Mark != mark)
+                    {
+                        applied.Add(parked[i]);
+                        parked.RemoveAt(i);
+                    }
+                }
             }
             foreach (var req in applied)
             {
@@ -129,6 +205,8 @@ namespace SdvBotBridge
                     answer = Util.Error($"{ex.GetType().Name}: {ex.Message}");
                     Monitor.Log($"request {req.Path} failed: {ex}", LogLevel.Trace);
                 }
+                // (the bot's clock)
+                answer["pulse"] = Pulse;
                 req.Reply(answer);
             }
             applied.Clear();
@@ -147,9 +225,13 @@ namespace SdvBotBridge
                         ["build"] = Build,
                         ["game"] = Game1.version,
                         ["tick"] = Game1.ticks,
+                        ["pulse"] = Pulse,
                         ["ready"] = Context.IsWorldReady,
                         ["speed"] = Speed.Factor,
                         ["speed_now"] = Speed.LastFrame,
+                        ["fps"] = Speed.Fps,
+                        ["update_us"] = Math.Round(Speed.UpdateMicros),
+                        ["spent"] = new JObject { ["update"] = Math.Round(Speed.MsUpdate), ["serve"] = Math.Round(Speed.MsServe), ["wait"] = Math.Round(Speed.MsWait), ["frames"] = Speed.Frames, ["extra"] = Speed.Extra, ["requests"] = Requests },
                         ["focused"] = Game1.game1.IsActive,
                         ["audible"] = !Settings.Silenced,
                         ["volume"] = Game1.options == null ? null : new JArray(Game1.options.musicVolumeLevel, Game1.options.soundVolumeLevel, Game1.options.ambientVolumeLevel, Game1.options.footstepVolumeLevel),

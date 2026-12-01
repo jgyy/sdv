@@ -83,6 +83,11 @@ pub trait Task {
     fn place(&self) -> Option<String> {
         None
     }
+    /// The tile in [`place`](Self::place) it is done at, when that is one spot out of doors (a notice board): two
+    /// errands in the same town are then priced by the walk between them, not as next to each other.
+    fn spot(&self) -> Option<Pos> {
+        None
+    }
     /// The game time (hhmm) it should be started by, to be done in time: errands near it go first. (The deadline, unless
     /// the task says otherwise: a day out starts early but is never cut off.)
     fn start_by(&self) -> Option<i64> {
@@ -141,7 +146,12 @@ pub struct Maps {
     friends: HashMap<String, i64>,
     /// a walk may go onto a festival's ground (the errand in hand is the festival itself)
     pub to_festival: bool,
+    /// the stop a minecart just clicked is to be asked for, and when it was clicked
+    pub cart: Option<(String, f64)>,
 }
+
+/// Seconds a minecart's question is waited for after the click on the cart.
+const CART_SECONDS: f64 = 8.0;
 
 /// Game minutes a door that stayed shut is left out of routes.
 pub const SHUT_MINUTES: i64 = 60;
@@ -150,6 +160,19 @@ pub const SHUT_MINUTES: i64 = 60;
 pub const ROOM_FRIENDS: i64 = 500;
 
 impl Maps {
+    /// The answer to a minecart's "where to?", when the walk in hand has just clicked one: the stop it is going to.
+    pub fn cart_answer(&mut self, world: &World) -> Option<Step> {
+        let (stop, at) = self.cart.clone()?;
+        if base::clock() - at > CART_SECONDS {
+            self.cart = None;
+            return None;
+        }
+        let menu = world.menu.as_ref().filter(|m| m.kind == "DialogueBox")?;
+        let key = menu.responses.iter().find(|r| r.key == stop).map(|r| r.key.clone())?;
+        self.cart = None;
+        Some(Step::act("answer", json!({ "key": key })))
+    }
+
     pub fn grid(&mut self, game: &mut dyn Game, name: &str) -> Result<Rc<Grid>, GameUnavailable> {
         if self.stale.remove(name) || !self.grids.contains_key(name) {
             let v = game.map(name)?;
@@ -280,7 +303,7 @@ impl Maps {
 
     /// Every villager's whereabouts, at most `max_age` seconds old.
     pub fn npcs(&mut self, game: &mut dyn Game, max_age: f64) -> Result<Rc<Value>, GameUnavailable> {
-        let now = base::monotonic();
+        let now = base::clock();
         match &self.npcs {
             Some((at, v)) if now - at <= max_age => Ok(v.clone()),
             _ => {
@@ -535,6 +558,10 @@ impl Task for Sequence {
         self.tasks.iter().rev().find_map(|t| t.place())
     }
 
+    fn spot(&self) -> Option<Pos> {
+        self.tasks.iter().rev().find(|t| t.place().is_some()).and_then(|t| t.spot())
+    }
+
     /// The latest opening of any step still to do: a fetch before a shop visit does not set off before the shop.
     fn not_before(&self) -> Option<i64> {
         self.tasks.iter().filter_map(|t| t.not_before()).max()
@@ -602,6 +629,10 @@ impl Task for Interrupt {
     fn place(&self) -> Option<String> {
         self.then.place()
     }
+
+    fn spot(&self) -> Option<Pos> {
+        self.then.spot()
+    }
 }
 
 /// A task held back until `at` (hhmm): it stays behind the errand it depends on, which waits for a shop to open.
@@ -621,6 +652,10 @@ impl Task for Waits {
 
     fn place(&self) -> Option<String> {
         self.task.place()
+    }
+
+    fn spot(&self) -> Option<Pos> {
+        self.task.spot()
     }
 
     fn keeps_order(&self) -> bool {

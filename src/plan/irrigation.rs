@@ -46,7 +46,8 @@ pub const QUALITY: Make = Make {
     pending: "sprinkler_at_",
     item: "(O)621",
     recipe: "Quality Sprinkler",
-    most: 60,
+    // (as many as the farm's open ground holds: the field is what the whole farm is for)
+    most: 320,
     reach: &[(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)],
     beside: &[(3, 0), (-3, 0), (0, 3), (0, -3)],
 };
@@ -63,10 +64,10 @@ pub const BASIC: Make = Make {
 /// Every kind, the better first.
 pub const MAKES: [Make; 2] = [QUALITY, BASIC];
 
-/// How far from the plot a block may be.
-const SEARCH: i64 = 24;
+/// How far from the plot a block may be (the farm is eighty tiles across: all of it).
+const SEARCH: i64 = 80;
 /// Sprinklers set in one morning at most.
-pub const PER_DAY: usize = 4;
+pub const PER_DAY: usize = 8;
 /// Gold kept back when ore is bought for sprinklers, and what the ore and coal for one costs at Clint's in the first
 /// year (twice that from the second).
 const ORE_CUSHION: i64 = 3000;
@@ -106,7 +107,7 @@ pub fn watered(c: Pos) -> Vec<Pos> {
 
 /// Tiles a block may cover: soil that can be dug, bare or tilled, or with weeds, stones or twigs to clear.
 fn usable(grid: &Grid, p: Pos) -> bool {
-    grid.diggable(p.0, p.1) && matches!(grid.at(p.0, p.1), Tile::Soil | Tile::Tilled | Tile::Weed | Tile::Stone | Tile::Twig | Tile::Floor)
+    grid.diggable(p.0, p.1) && matches!(grid.at(p.0, p.1), Tile::Soil | Tile::Tilled | Tile::Weed | Tile::Stone | Tile::Twig | Tile::Floor | Tile::Grass | Tile::Sprout)
 }
 
 /// The middle of the next block: all its tiles free soil, off `taken` (the plot, other blocks, whatever is set down)
@@ -196,7 +197,8 @@ pub fn bars_wanted(all: &World, progress: &Progress, mem: &Memory) -> (i64, i64,
 }
 
 /// More blocks of the sprinkled field: sprinklers at hand (or crafted from the bars at hand) set in their middles.
-pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &Memory, farm: &Grid, out: &mut Vec<Box<dyn Task>>) {
+/// `spoken`: what the morning's other errands will use up already; what is planned here is added to it.
+pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &Memory, farm: &Grid, spoken: &mut Vec<(String, i64)>, out: &mut Vec<Box<dyn Task>>) {
     let all = world.with_stored(storage);
     // (off the plot, the other blocks and whatever stands on the farm)
     let plot_tiles = plot::from_json(mem.recall("plot"));
@@ -227,12 +229,13 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
         let recipe = data.recipes.get(make.recipe, false);
         // those carried or stored are set first, then as many as the materials at hand make
         let mut spare = all.count(make.item);
-        let mut crafted = 0;
         while blocks.len() < make.most && planned < PER_DAY {
+            // (one more of it on top of all that is spoken for: the quality sprinkler's iron bar was counted again
+            // for the plain one and for a magnet, and both crafts failed "0 of the 1")
             let needs = recipe.filter(|_| spare == 0).filter(|r| {
                 let kept = |id: &str| boards.get(crate::world::item::bare(id)).map_or(0, |(n, _, _)| *n);
-                let times: Vec<(String, i64)> = r.ingredients.iter().map(|(id, n)| (id.clone(), n * (crafted + 1) + kept(id))).collect();
-                from_chest(world, storage, &times).is_some()
+                let times: Vec<(String, i64)> = r.ingredients.iter().map(|(id, n)| (id.clone(), n + kept(id))).collect();
+                from_chest(world, storage, &crate::plan::milestones::with_spoken(&times, spoken)).is_some()
             });
             if spare == 0 && needs.is_none() {
                 break;
@@ -243,7 +246,7 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
             set.remember = Some(make.memory_key(at));
             match needs {
                 Some(r) => {
-                    crafted += 1;
+                    *spoken = crate::plan::milestones::with_spoken(&r.ingredients, spoken);
                     steps.push(fetching(r.ingredients.clone(), Box::new(Craft::new(make.recipe, false, 1))));
                     steps.push(Box::new(set));
                 }
@@ -317,12 +320,12 @@ mod tests {
         let knows = |recipes: &[&str]| Progress::parse(&json!({"crafting": {"known": recipes}}));
         let mem = Memory::load(None);
         assert_eq!(bars_wanted(&w(50_000), &knows(&[]), &mem), (0, 0, 0), "no recipe yet");
-        assert_eq!(bars_wanted(&w(50_000), &knows(&["Sprinkler"]), &mem), (4, 4, 0));
-        assert_eq!(bars_wanted(&w(12_000), &knows(&["Sprinkler"]), &mem), (4, 4, 0));
+        assert_eq!(bars_wanted(&w(50_000), &knows(&["Sprinkler"]), &mem), (8, 8, 0), "a day's worth at most");
+        assert_eq!(bars_wanted(&w(12_000), &knows(&["Sprinkler"]), &mem), (7, 7, 0));
         assert_eq!(bars_wanted(&w(6_000), &knows(&["Sprinkler"]), &mem), (3, 3, 0), "short of gold, less of it is kept back");
         let coppers = World::parse(&json!({"time": {"year": 1}, "player": {"money": 2_700}, "inventory": [{"slot": 0, "id": "(O)334", "name": "Copper Bar", "stack": 9}]}));
         assert_eq!(bars_wanted(&coppers, &knows(&["Sprinkler"]), &mem), (2, 2, 0), "with the copper at hand only the iron is paid for");
-        assert_eq!(bars_wanted(&w(50_000), &knows(&["Sprinkler", "Quality Sprinkler"]), &mem), (0, 4, 4));
+        assert_eq!(bars_wanted(&w(50_000), &knows(&["Sprinkler", "Quality Sprinkler"]), &mem), (0, 8, 8));
         assert_eq!(bars_wanted(&w(2_000), &knows(&["Sprinkler"]), &mem), (0, 0, 0));
     }
 }

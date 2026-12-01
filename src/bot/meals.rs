@@ -11,9 +11,13 @@ impl Bot {
         let p = &world.player;
         let health = p.health as f64 / p.max_health.max(1) as f64;
         let (dying, hurt) = (health < 0.25, health < EAT_HEALTH);
-        if !(p.energy() < EAT_ENERGY || hurt) || !world.free() || p.walking || !world.fishing.phase.is_empty() || world.clock.time >= 2300 {
+        // (clearing the farm, the cheap fuel carried for it is eaten before the axe is put down for want of strength)
+        let clearing = self.current.as_ref().is_some_and(|t| t.name().starts_with("clear the debris"));
+        let low = if clearing { plan::CLEAN_MORNING_RESERVE + 0.05 } else { EAT_ENERGY };
+        if !(p.energy() < low || hurt) || !world.free() || p.walking || !world.fishing.phase.is_empty() || world.clock.time >= 2300 {
             return None;
         }
+        let fuel_only = clearing && p.energy() >= EAT_ENERGY && !hurt;
         // (a meal takes a moment to begin: the same bite is not ordered twice)
         if self.ate_at > 0.0 && self.now() - self.ate_at < MEAL_SECONDS {
             return None;
@@ -30,16 +34,18 @@ impl Bot {
         let below = world.here.mine_level > 0;
         let food = world
             .items()
-            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt || below { MEAL_PRICE } else { SNACK_PRICE }))
+            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt || below { MEAL_PRICE } else if fuel_only { plan::FUEL_PRICE } else { SNACK_PRICE }))
+            // (nor what a quest of the journal waits for: the cave carrot Marnie asked for was eaten on the walk to her)
+            .filter(|i| dying || !keep.for_quest(i))
             // the first of its kind is shipped, not eaten
             .filter(|i| dying || (i.stack >= 2 || !self.progress.shipped.is_missing(&i.id)) && !spoken_for(i))
             // hurt: what heals most; only tired: what is least missed
             .max_by_key(|i| if hurt { (i.edibility, -i.price) } else { (i.edibility * 100 / i.price.max(1), 0) })?;
-        // (the first order only takes the food in hand; the second, with it held, is the meal)
+        // (the first order only takes the food in hand; the second, with it held, is the meal: logged once)
         if p.slot == food.slot {
             self.ate_at = self.now();
+            log_info!(LOG, "eating {} x{} (energy {:.0}, health {})", food.name, food.stack, p.stamina, p.health);
         }
-        log_info!(LOG, "eating {} x{} (energy {:.0}, health {})", food.name, food.stack, p.stamina, p.health);
         Some(Step::act("eat", json!({"slot": food.slot})))
     }
 }

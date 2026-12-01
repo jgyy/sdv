@@ -131,6 +131,19 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Where the activity is done, when it is one place: the walk there is counted against it.
+    pub fn place(&self) -> Option<&str> {
+        match self {
+            Kind::Fish(place) if place.starts_with("UndergroundMine") => Some("Mine"),
+            Kind::Fish(place) => Some(place),
+            Kind::Mine { .. } => Some("Mine"),
+            Kind::Lumber => Some("Farm"),
+            Kind::Spa => Some("BathHouse_Entry"),
+            Kind::Meal(_) => Some("Saloon"),
+            _ => None,
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Kind::Fish(_) => "fish",
@@ -192,6 +205,11 @@ pub fn mine_target(world: &World) -> i64 {
 
 /// What an hour's hunt in the Mines is worth (before the `mine_bias` knob).
 pub const HUNT_VALUE: f64 = 1.2;
+
+/// Iron bars (with the ore for more, five to a bar) below which a trip to the iron floors is worth making, and what
+/// an hour of it is worth: ahead of fishing and visits, behind a quest.
+pub const IRON_STOCK: i64 = 8;
+pub const IRON_VALUE: f64 = 2.4;
 
 /// Mines floors where each slayer goal's monsters keep, and about how many of them a floor gives: (goal, first floor,
 /// last floor, kills a floor). Skeletons come at the farmer in numbers; duggies hide in the dirt and are seldom hit.
@@ -281,6 +299,14 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         };
         out.push(Activity { kind, value: v, hours, from: 600, to: 2200 });
     }
+    // iron for the field: every sprinkler takes a bar, the steel tools five each, and floors 60 to 80 give ten ore an
+    // hour (a board quest for ten was filled on floors 61 and 62 in one). A trip while little is by, begun at a
+    // different stop of the elevator each day.
+    let iron = world.count("335") + world.count("380") / 5;
+    if mines_open(world, progress) && world.tool(Tool::Pickaxe).is_some() && fit && world.player.deepest_mine >= 80 && iron < IRON_STOCK && world.clock.time <= 1500 {
+        let lift = 60 + 5 * (world.clock.days_played % 4);
+        out.push(Activity { kind: Kind::Mine { target: 80, want_ore: true, lift: Some(lift) }, value: IRON_VALUE * knobs.get("mine_bias").max(1.0), hours: 4.0, from: 600, to: 2200 });
+    }
     // earth crystals and quartz lie on the upper floors: a short trip while a recipe wants one and none is by
     let crystal = progress.crafting.is_missing("Mayonnaise Machine") && world.count("86") == 0 && world.count("(BC)24") == 0;
     // (every fourth day: crystals come by chance, and the rest of the farm cannot wait on them)
@@ -353,7 +379,9 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // and fifteen casts of the rod (or two floors of the Mines) come of it: the gold is back by night threefold
     let short = world.player.max_stamina - world.player.stamina;
     let helpings = ((short / SALAD_ENERGY) as i64).min((world.player.money - MEAL_PURSE) / SALAD_COST).min(MEAL_MOST);
-    if world.player.energy() < MEAL_ENERGY && helpings >= 1 && (1100..=2100).contains(&world.clock.time) && !calendar::festival_at(&world.clock, "Town") {
+    // (not on a day the Saloon keeps shut: the evening of the Moonlight Jellies it was walked to from the Forest)
+    let serves = calendar::shop("Saloon").is_some_and(|s| s.opens_today(&world.clock));
+    if world.player.energy() < MEAL_ENERGY && helpings >= 1 && (1100..=2100).contains(&world.clock.time) && !calendar::festival_at(&world.clock, "Town") && serves {
         out.push(Activity { kind: Kind::Meal(helpings), value: MEAL_VALUE, hours: 2.0, from: 1100, to: 2300 });
     }
     crate::plan::quests::boost(&mut out, world, data, progress);

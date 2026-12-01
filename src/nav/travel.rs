@@ -381,7 +381,7 @@ fn improve(order: &mut Vec<usize>, start: usize, cost: &dyn Fn(usize, usize) -> 
 
 /// Is this tile one the farmer stands on? (For tests and the simulator's sanity checks.)
 pub fn standable(grid: &Grid, p: Pos) -> bool {
-    matches!(grid.at(p.0, p.1), Tile::Floor | Tile::Soil | Tile::Tilled | Tile::Walkable)
+    grid.at(p.0, p.1).passable()
 }
 
 #[cfg(test)]

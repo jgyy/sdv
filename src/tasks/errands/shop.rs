@@ -110,7 +110,7 @@ impl Shopping {
             match next {
                 Some(e) => {
                     self.bought.push((e["id"].text(), 1));
-                    return Step::act("buy", json!({"id": e["id"], "count": 1}));
+                    return Step::act("buy", json!({"id": e["id"], "count": 1, "recipe": true}));
                 }
                 None => {
                     self.wants.remove(i);
@@ -284,11 +284,20 @@ pub struct Service {
     used: bool,
     next_answer: usize,
     waited: i64,
+    /// what the service costs: not walked to with less in the purse
+    price: i64,
 }
 
 impl Service {
     pub fn new(shop_id: &str, label: &str, answers: &[&str]) -> Option<Service> {
-        Some(Service { shop: calendar::shop(shop_id)?, answers: answers.iter().map(|a| a.to_string()).collect(), label: label.to_string(), goto: None, used: false, next_answer: 0, waited: 0 })
+        Some(Service { shop: calendar::shop(shop_id)?, answers: answers.iter().map(|a| a.to_string()).collect(), label: label.to_string(), goto: None, used: false, next_answer: 0, waited: 0, price: 0 })
+    }
+
+    /// The gold it takes. (Planned at dawn with gold for it, the house's upgrade was walked to at four with three
+    /// hundred left: the morning's backpack had been bought on the way.)
+    pub fn costing(mut self, price: i64) -> Service {
+        self.price = price;
+        self
     }
 }
 
@@ -303,6 +312,11 @@ impl Task for Service {
 
     fn name(&self) -> String {
         self.label.clone()
+    }
+
+    /// (a counter's service ends when its shop shuts, like its sales)
+    fn deadline(&self) -> Option<i64> {
+        Some(self.shop.close)
     }
 
     fn not_before(&self) -> Option<i64> {
@@ -330,6 +344,10 @@ impl Task for Service {
                 self.waited += 1;
                 return Step::Wait(0.1);
             }
+            return Step::Done;
+        }
+        if ctx.world.player.money < self.price {
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "{}: {}g is not the {}g it takes now, not walked to", self.label, ctx.world.player.money, self.price);
             return Step::Done;
         }
         if !self.shop.open_at(&ctx.world.clock) {
@@ -455,7 +473,7 @@ mod tests {
             {"id": "(O)346", "name": "Beer", "price": 400}
         ]}}));
         let menu = w.menu.as_ref().unwrap();
-        assert_eq!(s.shop_menu(menu, 5000), Step::act("buy", json!({"id": "(O)196", "count": 1})));
+        assert_eq!(s.shop_menu(menu, 5000), Step::act("buy", json!({"id": "(O)196", "count": 1, "recipe": true})));
         // 220 spent: the pizza recipe no longer fits the budget
         assert_eq!(s.shop_menu(menu, 5000), Step::act("menu_close", json!({})));
     }
