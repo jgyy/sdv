@@ -112,6 +112,10 @@ impl Quest {
 /// Marnie's cave carrot (event 92: the shop, 9:00-17:00 with a cave carrot) and Jodi's fish casserole (events 94/95:
 /// her house, 18:00-19:50 with a largemouth bass).
 /// (The events start on walking in: before the hour the farmer waits outside, in the location given last.)
+/// Story quests ended by the action button on one tile: (quest id, location, tile). "A Winter Mystery": the bush
+/// by the playground the shadowy figure hides in.
+pub const POKE: [(&str, &str, (i64, i64)); 1] = [("31", "Town", (28, 14))];
+
 pub const CARRY_IN: [(&str, &str, &str, i64, i64, &str); 2] = [("21", "78", "AnimalShop", 900, 1650, "Forest"), ("22", "136", "SamHouse", 1800, 1940, "Town")];
 
 /// The Skull Key's quest: done by walking into the Skull Cavern.

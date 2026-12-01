@@ -62,7 +62,7 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         let needs = vec![("388".to_string(), wood), ("390".to_string(), stone)];
         if money >= gold + CUSHION && world.player.house_upgrade_days < 0 && from_chest(world, storage, &needs).is_some() {
             let action = if upgrade { "upgrade_building" } else { "build" };
-            if let Some(order) = AtCounter::new("Carpenter", &format!("have Robin build a {}", kind.to_lowercase()), action, serde_json::json!({"building": kind}), 1) {
+            if let Some(order) = AtCounter::new("Carpenter", &format!("have Robin build a {}", kind.to_lowercase()), action, serde_json::json!({"building": kind}), 1).map(|o| o.costing(gold)) {
                 // (the wood and stone want slots)
                 let trip = fetching(needs, Box::new(order));
                 out.push(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep.clone(), false)), trip] }));
@@ -116,7 +116,7 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         let wanted = (most.saturating_sub(have) as i64).min(purse / price);
         if housed && wanted > 0 {
             let label = format!("buy animals ({kind})");
-            out.extend(AtCounter::new("AnimalShop", &label, "buy_animal", serde_json::json!({"type": kind}), wanted).map(|s| Box::new(s) as Box<dyn Task>));
+            out.extend(AtCounter::new("AnimalShop", &label, "buy_animal", serde_json::json!({"type": kind}), wanted).map(|s| Box::new(s.costing(price)) as Box<dyn Task>));
             break;
         }
     }

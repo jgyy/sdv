@@ -84,7 +84,7 @@ pub struct DayLog {
 }
 
 /// The farmer is home by this (hhmm): a bed found after midnight gives back less of the next day's strength.
-pub const HOME_BY: i64 = 2330;
+pub const HOME_BY: i64 = 2240;
 
 /// The places a block may be at, for [`DayLog::walks`].
 pub const BLOCK_PLACES: [&str; 9] = ["Farm", "Town", "Beach", "Mountain", "Forest", "Woods", "Mine", "Saloon", "BathHouse_Entry"];
@@ -508,7 +508,9 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
         let walk = a.kind.place().and_then(|p| log.walks.get(p)).copied().unwrap_or(0);
         // (and the walk home after it is the block's too: fishing in town until eleven put the farmer to bed past
         // midnight. A block ends in time to be home by half past eleven)
-        let back = a.kind.place().and_then(|p| log.home.get(p)).copied().unwrap_or(0);
+        // (the walk priced with a fifth more and ten minutes: what is met on the way takes its time too. From the
+        // beach at ten to eleven the farmer reached the farm at midnight, and bed at one)
+        let back = a.kind.place().and_then(|p| log.home.get(p)).map_or(0, |m| m * 6 / 5 + 10);
         let ends = minutes_of(cap.unwrap_or(HOME_TIME).min(HOME_TIME - early)).min(minutes_of(a.to)).min(minutes_of(w.clock.time) + (a.hours * 60.0) as i64).min(minutes_of(HOME_BY) - back);
         let there = ends - minutes_of(w.clock.time) - walk;
         if (walk > 0 || back > 0) && there < WORTH_THE_WALK {

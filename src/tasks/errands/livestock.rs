@@ -53,11 +53,20 @@ pub struct AtCounter {
     /// how many times it is sent
     times: i64,
     goto: Option<GoTo>,
+    /// the gold one sending takes (0: not known)
+    price: i64,
 }
 
 impl AtCounter {
     pub fn new(shop_id: &str, label: &str, action: &'static str, body: serde_json::Value, times: i64) -> Option<AtCounter> {
-        Some(AtCounter { shop: calendar::shop(shop_id)?, label: label.to_string(), action, body, times, goto: None })
+        Some(AtCounter { shop: calendar::shop(shop_id)?, label: label.to_string(), action, body, times, goto: None, price: 0 })
+    }
+
+    /// What it costs: with less gold than that when the walk would begin, the counter is not walked to. (Planned
+    /// in the morning with a full purse, a barn was walked an hour to after the day's other shopping had emptied it.)
+    pub fn costing(mut self, price: i64) -> AtCounter {
+        self.price = price;
+        self
     }
 }
 
@@ -90,6 +99,10 @@ impl Task for AtCounter {
             return wait;
         }
         let w = ctx.world;
+        if w.player.location != self.shop.location && self.price > w.player.money {
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "\"{}\" takes {} gold and {} are left: not walked to", self.label, self.price, w.player.money);
+            return Step::Done;
+        }
         if w.player.location == self.shop.location {
             let grid = match ctx.here() {
                 Ok(g) => g,

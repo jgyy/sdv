@@ -127,6 +127,7 @@ pub struct BotArgs {
     /// how many times faster than normal the game may run (the bridge runs extra updates between two pictures, in
     /// step with the bot), and the pictures drawn a second (0: the screen's own rate)
     pub speed: f64,
+    pub farm_speed: f64,
     pub fps: i64,
     /// the save to load (default: the first the title screen lists)
     pub save: Option<String>,
@@ -144,7 +145,8 @@ impl Default for BotArgs {
             stuck_timeout: 240.0,
             freeze_timeout: 90.0,
             unstick_after: 10.0,
-            speed: 50.0,
+            speed: 30.0,
+            farm_speed: 15.0,
             fps: 0,
             save: None,
             farmer: "Rusty".to_string(),

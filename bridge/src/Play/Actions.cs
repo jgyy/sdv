@@ -872,6 +872,8 @@ namespace SdvBotBridge
                 Speed.Set((int)Math.Round(body["speed"].ToObject<double>()));
             if (body["fps"] != null)
                 Speed.Frame(Util.Int(body, "fps", 0));
+            if (body["farm_speed"] != null)
+                Speed.SetFarm((int)Math.Round(body["farm_speed"].ToObject<double>()));
             Settings.Apply(config);
             return new JObject { ["status"] = "ok", ["speed"] = Speed.Factor };
         }

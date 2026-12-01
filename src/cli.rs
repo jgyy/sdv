@@ -45,7 +45,8 @@ options:
   --game-dir DIR            the game's folder (default: $SDV_GAME_DIR or Steam's)
   --no-tuning               always play the planner's default settings
   --stuck-timeout SECONDS   seconds without any change before the bot counts as stuck (default: 240)
-  --speed N                 run the game up to N times faster than normal (default: 50; 1 is normal speed). The
+  --farm-speed N            the same on the farm itself (default: 15: the busiest place to draw and to watch)
+  --speed N                 run the game up to N times faster than normal (default: 30; 1 is normal speed). The
                             game and the bot keep in step, so the bot plays the same at any speed; how fast the
                             game really runs is up to the machine
   --fps N                   pictures drawn a second (default: the screen's own refresh rate; the game's updates
@@ -71,6 +72,7 @@ pub struct Args {
     pub tune: bool,
     pub stuck_timeout: f64,
     pub speed: f64,
+    pub farm_speed: f64,
     pub fps: i64,
     pub host: String,
     pub port: u16,
@@ -93,7 +95,8 @@ impl Default for Args {
             game_dir: supervisor::default_game_dir(),
             tune: true,
             stuck_timeout: 240.0,
-            speed: 50.0,
+            speed: 30.0,
+            farm_speed: 15.0,
             fps: 0,
             host: "127.0.0.1".to_string(),
             port: DEFAULT_PORT,
@@ -143,6 +146,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 }
                 a.speed = n;
             }
+            "--farm-speed" => a.farm_speed = number("--farm-speed", value("--farm-speed")?)?.clamp(1.0, 100.0),
             "--fps" => a.fps = number("--fps", value("--fps")?)? as i64,
             "--host" => a.host = value("--host")?,
             "--port" => a.port = number("--port", value("--port")?)? as u16,
@@ -297,6 +301,7 @@ fn play(a: &Args) -> i32 {
             tune: a.tune,
             stuck_timeout: a.stuck_timeout,
             speed: a.speed,
+            farm_speed: a.farm_speed,
             fps: a.fps,
             save: a.save.clone(),
             farmer: a.farmer.clone(),
@@ -354,7 +359,8 @@ mod tests {
     fn reads_options() {
         let a = parse(&words("--days 3 --no-launch --port=15999 -v --save Rusty_123 --stuck-timeout 60 --speed 4")).unwrap();
         assert_eq!(a.speed, 4.0);
-        assert_eq!(parse(&words("run")).unwrap().speed, 50.0, "fifty times as fast unless told otherwise");
+        assert_eq!(parse(&words("run")).unwrap().speed, 30.0, "thirty times as fast unless told otherwise");
+        assert_eq!(parse(&words("run")).unwrap().farm_speed, 15.0, "and fifteen on the farm");
         assert!(parse(&words("--speed 500")).unwrap_err().contains("between 1 and 100"));
         assert_eq!(a.days, Some(3));
         assert!(!a.launch && a.verbose);

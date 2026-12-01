@@ -4,7 +4,7 @@
 //! the rewards of finished quests are claimed from the journal.
 
 use crate::data::perfection::Progress;
-use crate::data::quests::{Ask, CARRY_IN};
+use crate::data::quests::{Ask, CARRY_IN, POKE};
 use crate::plan::activities::{Activity, Kind};
 use crate::data::GameData;
 use crate::plan::keep::Keep;
@@ -140,6 +140,9 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                 }
             }
             Ask::Basic => {
+                if let Some((_, place, at)) = POKE.iter().find(|(id, ..)| *id == q.id).filter(|(_, place, _)| !crate::data::calendar::festival_at(&world.clock, place)) {
+                    out.push(Box::new(crate::tasks::quest::Poke::new(&q.id, &q.title, place, *at)));
+                }
                 if let Some((_, item, place, from, to, outside)) = CARRY_IN.iter().find(|(id, ..)| *id == q.id) {
                     if all.count(item) >= 1 && world.clock.time < *to {
                         // (the item fetched as the errand begins, one errand with the walk: planned as two, the walk
@@ -202,6 +205,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.push(Box::new(crate::tasks::quest::AcceptOrder::new(key)));
         }
     }
+    courting(world, progress, &all, &mut out, &mut visits, &mut needs);
     out.extend(community_center(world, data, progress, storage));
     // dishes a quest asks for (Pierre's sashimi), cooked from what is at hand
     for (id, n) in log.kept() {
@@ -230,6 +234,45 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         }
     }
     out.into_iter().map(|t| Box::new(crate::tasks::quest::QuestErrand(t)) as Box<dyn Task>).collect()
+}
+
+/// Who can be courted, the first preferred when hearts are level (the first two love the gems the Mines give).
+const SWEETHEARTS: [&str; 12] = ["Emily", "Abigail", "Leah", "Penny", "Maru", "Haley", "Sam", "Sebastian", "Harvey", "Alex", "Elliott", "Shane"];
+/// Pierre's bouquet (sold once someone has eight hearts) and the Old Mariner's pendant.
+const BOUQUET: &str = "458";
+const BOUQUET_PRICE: i64 = 200;
+const PENDANT: &str = "460";
+
+/// Courting, one at a time: the bouquet for whoever of the bachelors and bachelorettes has eight hearts, and the
+/// pendant, once it is carried, for the one courted at ten.
+fn courting(world: &World, progress: &Progress, all: &World, out: &mut Vec<Box<dyn Task>>, visits: &mut Vec<Visit>, needs: &mut Vec<(String, i64)>) {
+    let log = crate::logging::Logger::new("sdvbot.quests");
+    if progress.friends.iter().any(|f| matches!(f.status.as_str(), "engaged" | "married")) {
+        return;
+    }
+    let reachable = |f: &&crate::data::perfection::Friend| f.met && !progress.unreachable.iter().any(|u| *u == f.name);
+    match progress.friends.iter().find(|f| f.status == "dating") {
+        None => {
+            let Some(f) = SWEETHEARTS.iter().filter_map(|n| progress.friend(n)).filter(|f| f.points >= 2000).filter(reachable).max_by_key(|f| f.points) else { return };
+            if all.count(BOUQUET) > 0 {
+                crate::log_info!(log, "courting: a bouquet for {} ({} hearts)", f.name, f.hearts());
+                visits.push(Visit::new(&f.name, Some(BOUQUET.to_string())));
+                needs.push((BOUQUET.to_string(), 1));
+            } else if world.player.money >= BOUQUET_PRICE * 3 {
+                out.extend(crate::tasks::shop::Shopping::new("SeedShop", vec![crate::tasks::shop::Want::id(&format!("(O){BOUQUET}"), 1, BOUQUET_PRICE)]).map(|s| Box::new(s) as Box<dyn Task>));
+            }
+        }
+        Some(f) if f.points >= 2500 && world.player.house >= 1 => {
+            if all.count(PENDANT) > 0 {
+                crate::log_info!(log, "courting: the pendant for {}", f.name);
+                visits.push(Visit::new(&f.name, Some(PENDANT.to_string())));
+                needs.push((PENDANT.to_string(), 1));
+            } else if world.clock.time <= 700 {
+                crate::log_info!(log, "courting: {} has ten hearts; the Old Mariner's pendant (the beach's far side, a rainy day, 5,000 gold) is not bought by the bot yet", f.name);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// What an hour is worth of the activity an open quest waits on: ahead of everything else.
@@ -363,6 +406,7 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
             _ => {}
         }
     }
+    slayer(out, world, progress);
 }
 
 /// Days left on the board's order under which its hunt is begun first thing and runs long.
@@ -384,6 +428,29 @@ pub fn rush_kinds(progress: &Progress) -> Vec<&'static str> {
 
 /// A trip to the floors of the Mines a monster keeps on (by the elevator when it goes there), worth a quest's hour.
 fn hunt(out: &mut Vec<Activity>, world: &World, monster: &str) {
+    hunt_worth(out, world, monster, QUEST_VALUE)
+}
+
+/// The Adventurer's Guild's goals in the Mines, by the monster to hunt for each: (the goal's key, a monster of it).
+/// The floors from 81 down count for four at once (sludges, shadows, lava bats and crabs) and hold the gold ore.
+const SLAYER: [(&str, &str); 6] = [("Shadows", "Shadow"), ("DustSpirits", "Dust"), ("Duggy", "Duggy"), ("Crabs", "Lava Crab"), ("Bats", "Lava Bat"), ("Slimes", "Sludge")];
+/// What an hour of hunting for those goals is worth: under a quest's, over a day's fishing.
+const SLAYER_VALUE: f64 = 3.8;
+
+/// With no quest's hunt today, a trip for the Guild's goals (a tenth of Perfection, all twelve or nothing): to the
+/// floors of one of the three goals furthest from their counts, another each day.
+fn slayer(out: &mut Vec<Activity>, world: &World, progress: &Progress) {
+    if out.iter().any(|a| matches!(a.kind, Kind::Mine { lift: Some(_), .. })) {
+        return;
+    }
+    let mut open: Vec<(i64, &str)> = SLAYER.iter().filter_map(|(key, name)| progress.monsters.iter().find(|m| m.key == *key && m.left() > 0).map(|m| (m.left() * 100 / m.count.max(1), *name))).collect();
+    open.sort_by_key(|(share, _)| -share);
+    if let Some((_, name)) = open.get(world.clock.days_played.max(0) as usize % open.len().clamp(1, 3)) {
+        hunt_worth(out, world, name, SLAYER_VALUE);
+    }
+}
+
+fn hunt_worth(out: &mut Vec<Activity>, world: &World, monster: &str, value: f64) {
     let Some((_, first, last)) = LAIRS.iter().find(|(name, ..)| monster.contains(name)) else { return };
     let down = world.player.deepest_mine;
     if !out.iter().any(|a| matches!(a.kind, Kind::Mine { .. })) {
@@ -399,7 +466,7 @@ fn hunt(out: &mut Vec<Activity>, world: &World, monster: &str) {
     // (the ore in sight on those floors comes along: the field's sprinklers and the tools' next steps wait on iron,
     // and a hunt for the Wizard's ectoplasm walks the iron floors for days)
     let kind = if down >= *first { Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: true, lift: Some(stop) } } else { Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None } };
-    out.push(Activity { kind, value: QUEST_VALUE, hours: 4.0, from: 600, to: 2200 });
+    out.push(Activity { kind, value, hours: 4.0, from: 600, to: 2200 });
 }
 
 /// The board's orders in the order they are taken when more than one is on offer: first those the bot can work at

@@ -205,8 +205,9 @@ namespace SdvBotBridge
                     answer = Util.Error($"{ex.GetType().Name}: {ex.Message}");
                     Monitor.Log($"request {req.Path} failed: {ex}", LogLevel.Trace);
                 }
-                // (the bot's clock)
-                answer["pulse"] = Pulse;
+                // (the bot's clock: with what it looks at and does, not with the game's data sets)
+                if (req.Path == "/state" || req.Path == "/act" || req.Path == "/")
+                    answer["pulse"] = Pulse;
                 req.Reply(answer);
             }
             applied.Clear();
@@ -228,6 +229,7 @@ namespace SdvBotBridge
                         ["pulse"] = Pulse,
                         ["ready"] = Context.IsWorldReady,
                         ["speed"] = Speed.Factor,
+                        ["farm_speed"] = Speed.FarmFactor,
                         ["speed_now"] = Speed.LastFrame,
                         ["fps"] = Speed.Fps,
                         ["update_us"] = Math.Round(Speed.UpdateMicros),

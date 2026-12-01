@@ -193,6 +193,13 @@ impl Task for Shopping {
             return Step::Fail(format!("{} did not open today", self.shop.id));
         }
         let w = ctx.world;
+        // (planned in the morning with a full purse: by the time its turn comes the gold may be gone. The Iridium
+        // Rod, 7,500 gold, was walked to Willy's for with 3,152 left after the day's pickaxe)
+        let least = self.wants.iter().filter(|x| x.count > 0).map(|x| x.budget / x.count).min().unwrap_or(0);
+        if w.player.location != self.shop.location && least > w.player.money {
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "\"{}\" takes {least} gold and {} are left: not walked to", self.name(), w.player.money);
+            return Step::Done;
+        }
         if w.player.location == self.shop.location {
             let Some(counter) = self.counter(ctx) else { return Step::Fail(format!("no counter found in {}", self.shop.location)) };
             let front = match ctx.here() {

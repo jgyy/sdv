@@ -94,6 +94,63 @@ impl Task for PickUp {
     }
 }
 
+/// A story quest that ends with the action button on one tile (the bush the shadowy figure hides in): the walk next
+/// to it and the press, until the quest has left the journal.
+pub struct Poke {
+    quest: String,
+    title: String,
+    location: String,
+    at: Pos,
+    goto: Option<GoTo>,
+    tries: i64,
+}
+
+impl Poke {
+    pub fn new(quest: &str, title: &str, location: &str, at: Pos) -> Poke {
+        Poke { quest: quest.to_string(), title: title.to_string(), location: location.to_string(), at, goto: None, tries: 0 }
+    }
+}
+
+impl Task for Poke {
+    fn place(&self) -> Option<String> {
+        Some(self.location.clone())
+    }
+
+    fn spot(&self) -> Option<Pos> {
+        Some(self.at)
+    }
+
+    fn name(&self) -> String {
+        format!("look into \"{}\" at {} {:?}", self.title, self.location, self.at)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.tries >= 3 {
+            let over = journal(ctx).is_none_or(|j| !j.has(&self.quest));
+            if over {
+                crate::log_info!(LOG, "the journal's \"{}\" is done", self.title);
+            }
+            return if over { Step::Done } else { Step::Fail(format!("nothing came of the tile at {:?}", self.at)) };
+        }
+        let w = ctx.world;
+        if w.player.location == self.location && distance(w.player.pos(), self.at) <= 1 {
+            self.tries += 1;
+            return interact(self.at, None);
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::next_to(&self.location, self.at));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
+
 /// What is carried for an order's drop box (a dumpster, a barrel, a fridge) put into it: the walk to the box, and
 /// the game's own putting-in of everything carried that the order takes.
 pub struct DropOff {

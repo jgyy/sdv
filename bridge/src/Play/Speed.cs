@@ -38,6 +38,11 @@ namespace SdvBotBridge
     {
         /// <summary>How many updates to run per frame (1: normal speed). Set by the bot's "configure".</summary>
         public static volatile int Factor = 1;
+        /// <summary>The same on the farm itself (0: as everywhere): with all that stands and grows there it is the
+        /// heaviest place to draw and to follow by eye.</summary>
+        public static volatile int FarmFactor = 0;
+        /// <summary>The speed allowed where the farmer stands now.</summary>
+        public static int Now => FarmFactor > 0 && Game1.currentLocation is Farm ? Math.Min(Factor, FarmFactor) : Factor;
         /// <summary>Updates run in the last frame (the speed actually reached).</summary>
         public static int LastFrame = 1;
         /// <summary>The share of a frame the updates (and the talk with the bot between them) may take: the rest is
@@ -91,6 +96,11 @@ namespace SdvBotBridge
         {
             Factor = patched ? Math.Clamp(factor, 1, 100) : 1;
             errors = 0;
+        }
+
+        public static void SetFarm(int factor)
+        {
+            FarmFactor = Math.Clamp(factor, 0, 100);
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -165,7 +175,8 @@ namespace SdvBotBridge
             frameAt = now;
             owed = Math.Min(owed + gone / StepMs, 3.0);
             // (the speed asked for: so many updates for each sixtieth of a second; a frame's worth saved up at most)
-            allowed = Math.Min(allowed + gone / StepMs * Factor, frameMs / StepMs * Factor + 1.0);
+            int speed = Now;
+            allowed = Math.Min(allowed + gone / StepMs * speed, frameMs / StepMs * speed + 1.0);
             if (clock == TimeSpan.MinValue)
                 clock = gameTime.TotalGameTime;
             var entry = ModEntry.Instance;

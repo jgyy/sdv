@@ -69,6 +69,8 @@ impl Bot {
         let mut best: Option<(i64, usize)> = None;
         let mut costs: Vec<String> = Vec::new();
         let mut late: Vec<usize> = Vec::new();
+        let mut away: Vec<usize> = Vec::new();
+        let mut stops: Vec<Stop> = Vec::new();
         let mut best_steps = crate::nav::travel::NO_WAY;
         for (i, task) in self.queue.iter().enumerate() {
             if too_early(task.as_ref(), now) {
@@ -84,6 +86,8 @@ impl Bot {
             // (to the very spot when the errand has one: the notice board, the order board and Pierre's door are all
             // "Town", and were walked board, far board, smithy, and back to the door beside the first board)
             let spot = task.spot();
+            // (where the errand leaves the farmer: its spot, or the way in to its place)
+            let mut stands = spot;
             let steps = match task.place() {
                 Some(place) if place != here || spot.is_some() => {
                     let goal = match spot {
@@ -91,6 +95,7 @@ impl Bot {
                         None => crate::nav::travel::Goal::location(&place),
                     };
                     let way = self.maps.way(&mut *self.game.borrow_mut(), &here, pos, &goal, at, &|_| true).ok().flatten();
+                    stands = stands.or_else(|| way.as_ref().and_then(|w| w.links.last().map(|l| l.arrival())));
                     way.map_or(crate::nav::travel::NO_WAY, |w| w.steps)
                 }
                 _ => 0,
@@ -109,6 +114,22 @@ impl Bot {
             };
             // (a shop that shuts within two hours of the walk there comes first; one with no way there never does)
             let walk = crate::nav::travel::minutes(steps);
+            // a counter is walked to only while its keeper will be behind it, by the villager's own schedule for
+            // the day (Willy at the clinic, Robin at her aerobics, Marnie in town: the shop's hours say nothing of
+            // it, and the walk to Willy's on the ninth of spring found nobody there)
+            let mut by = task.deadline();
+            if let Some(spans) = keeper_spans(&mut self.maps, &mut *self.game.borrow_mut(), task.as_ref()).filter(|_| steps < crate::nav::travel::NO_WAY) {
+                let arrives = crate::world::minutes_of(now) + walk;
+                match spans.iter().find(|(_, to)| crate::world::minutes_of(*to) - TOO_LATE > arrives) {
+                    None => {
+                        away.push(i);
+                        continue;
+                    }
+                    // (not there yet: set off for when the keeper comes in, not before)
+                    Some((from, _)) if crate::world::minutes_of(*from) > arrives + KEEPER_EARLY => continue,
+                    Some((_, to)) => by = Some(by.map_or(*to, |b| b.min(*to))),
+                }
+            }
             let urgent = steps < crate::nav::travel::NO_WAY && task.start_by().is_some_and(|d| crate::world::minutes_of(d) - crate::world::minutes_of(now) - walk < URGENT_MINUTES);
             // (the farm's chores come before all, then the journal's errands, then the rest by the walk)
             // (the seeds too: a day's planting lost is a day's growth lost, and a round of quest visits can take all day)
@@ -165,6 +186,8 @@ impl Bot {
                 cost
             };
             costs.push(format!("{}={}", task.name().chars().take(24).collect::<String>(), steps));
+            let class = if shuts { 0 } else if first { 1 } else if urgent { 2 } else if quest { 3 } else { 4 };
+            stops.push(Stop { i, class, steps, place: task.place(), spot, stands, quest, by, name: task.name() });
             if best.is_none_or(|(b, _)| key < b) {
                 best = Some((key, i));
                 best_steps = steps;
@@ -173,13 +196,169 @@ impl Bot {
         if costs.len() > 1 {
             log_info!(LOG, "errands from {here}: {}", costs.join(", "));
         }
+        // (of several errands out and about, the one a whole round of them begins with: not simply the nearest)
+        if let Some(i) = best.and_then(|(_, b)| self.tour_first(world, &stops, b)) {
+            best = best.map(|(key, _)| (key, i));
+            best_steps = stops.iter().find(|s| s.i == i).map_or(best_steps, |s| s.steps);
+        }
         self.front_steps = best_steps;
+        late.extend(away.iter().copied());
+        late.sort_unstable();
         for i in late.iter().rev() {
             if let Some(task) = self.queue.remove(*i) {
-                log_info!(LOG, "too late for \"{}\" [{} {here}]: its hour is up before the walk there would be worth it", task.name(), world.clock.time);
+                if away.contains(i) {
+                    log_info!(LOG, "nobody at the counter for \"{}\" [{} {here}]: its keeper is elsewhere for the rest of the day (by their schedule): not walked to", task.name(), world.clock.time);
+                } else {
+                    log_info!(LOG, "too late for \"{}\" [{} {here}]: its hour is up before the walk there would be worth it", task.name(), world.clock.time);
+                }
             }
         }
         best.map(|(_, i)| i - late.iter().filter(|l| **l < i).count())
+    }
+}
+
+/// Who must be behind the counter for an errand at a shop: (the shop's location, its keeper, where the keeper
+/// stands at the counter). Pierre and Gus live in their shops: a stop in a back room is not one at the counter.
+const KEEPERS: [(&str, &str, Pos); 6] = [("SeedShop", "Pierre", (4, 17)), ("FishShop", "Willy", (5, 4)), ("Blacksmith", "Clint", (3, 13)), ("AnimalShop", "Marnie", (12, 14)), ("ScienceHouse", "Robin", (8, 18)), ("Saloon", "Gus", (12, 18))];
+/// Tiles from that spot a stop still counts as at the counter.
+const AT_COUNTER: i64 = 4;
+/// Minutes a keeper takes to reach the counter from elsewhere, and how long before that an errand sets off for it.
+const KEEPER_WALK: i64 = 30;
+const KEEPER_EARLY: i64 = 30;
+
+/// The spans (hhmm) a villager spends in `place` today, by the stops of their schedule: from a stop there (a while
+/// after it, when they come from elsewhere) until the next stop somewhere else.
+pub(super) fn spans_in(stops: &[(i64, String)], place: &str) -> Vec<(i64, i64)> {
+    let mut spans: Vec<(i64, i64)> = Vec::new();
+    for (n, (time, at)) in stops.iter().enumerate() {
+        if at != place {
+            continue;
+        }
+        let came = n > 0 && stops[n - 1].1 != place;
+        let from = if came { crate::world::time_of(crate::world::minutes_of(*time) + KEEPER_WALK) } else { *time };
+        let to = stops[n + 1..].iter().find(|(_, next)| next != place).map_or(2600, |(t, _)| *t);
+        match spans.last_mut() {
+            Some(last) if last.1 >= *time => last.1 = to,
+            _ => spans.push((from, to)),
+        }
+    }
+    spans
+}
+
+/// When the keeper of the errand's shop is in it today (`None`: no keeper to wait for, or no schedule known).
+fn keeper_spans(maps: &mut Maps, game: &mut dyn Game, task: &dyn Task) -> Option<Vec<(i64, i64)>> {
+    {
+        let place = task.place()?;
+        let (_, keeper, counter) = KEEPERS.iter().find(|(p, ..)| *p == place)?;
+        // (the backpack is taken off Pierre's shelf without him)
+        if task.name().contains("backpack") {
+            return None;
+        }
+        let all = maps.npcs(game, 300.0).ok()?;
+        let me = all["npcs"].list().iter().find(|n| n["name"].s() == *keeper)?.clone();
+        // (a stop in the shop but away from its counter reads as a stop elsewhere)
+        let near = |e: &Value| (e[2].int() - counter.0).abs().max((e[3].int() - counter.1).abs()) <= AT_COUNTER;
+        let stops: Vec<(i64, String)> = me["schedule"].list().iter().map(|e| (e[0].int(), if e[1].s() == place && !near(e) { format!("{place} (back)") } else { e[1].text() })).collect();
+        (!stops.is_empty()).then(|| spans_in(&stops, &place))
+    }
+}
+
+/// An errand that could be set off for now, as the choice among them sees it.
+struct Stop {
+    /// its place in the queue
+    i: usize,
+    /// 0: its shop is about to shut; 1: done at home; 2: due; 3: the journal's; 4: the rest
+    class: u8,
+    /// the walk to it from here
+    steps: i64,
+    place: Option<String>,
+    spot: Option<Pos>,
+    /// where it leaves the farmer standing, in its place
+    stands: Option<Pos>,
+    quest: bool,
+    by: Option<i64>,
+    name: String,
+}
+
+/// Errands a round is worked out for at most (every order of them is weighed), and the fewest worth it.
+const TOUR_MOST: usize = 8;
+const TOUR_LEAST: usize = 3;
+/// Minutes an errand is taken to last when a round is timed; what an errand reached after its hour counts as, in steps.
+const AT_ERRAND: i64 = 15;
+const LOST: i64 = 5000;
+
+/// Every order of the stops still to make, weighed: the steps walked (and half the walk home after the last), an
+/// errand reached after its hour counted as lost, the journal's errands the sooner the better. `best`: the least
+/// weight found and the stop its order begins with.
+#[allow(clippy::too_many_arguments)]
+fn weigh(tour: &[&Stop], leg: &[Vec<i64>], now: i64, at: Option<usize>, used: &mut [bool], made: i64, steps: i64, cost: i64, first: Option<usize>, best: &mut (i64, Option<usize>)) {
+    if cost >= best.0 {
+        return;
+    }
+    let n = tour.len();
+    if made as usize == n {
+        let total = cost + at.map_or(0, |a| leg[a][n].min(LOST) / 2);
+        if total < best.0 {
+            *best = (total, first);
+        }
+        return;
+    }
+    for b in 0..n {
+        if used[b] {
+            continue;
+        }
+        let walk = at.map_or(tour[b].steps, |a| leg[a][b]).min(LOST);
+        let so_far = steps + walk;
+        let arrives = now + crate::nav::travel::minutes(so_far) + AT_ERRAND * made;
+        let mut weight = cost + walk;
+        if tour[b].by.is_some_and(|by| arrives > crate::world::minutes_of(by) - TOO_LATE) {
+            weight += LOST;
+        }
+        if tour[b].quest {
+            weight += so_far / 2;
+        }
+        used[b] = true;
+        weigh(tour, leg, now, Some(b), used, made + 1, so_far, weight, first.or(Some(b)), best);
+        used[b] = false;
+    }
+}
+
+impl Bot {
+    /// The errand a round of the errands out and about begins with, when that is another than `chosen` (the nearest):
+    /// the walks between every two of them are priced, and every order weighed. Only among errands with nothing
+    /// pressing about them: a shop about to shut, the work at home and what is due keep their turn.
+    fn tour_first(&mut self, world: &World, stops: &[Stop], chosen: usize) -> Option<usize> {
+        let nearest = stops.iter().find(|s| s.i == chosen)?;
+        if nearest.class < 3 || nearest.steps == 0 {
+            return None;
+        }
+        let tour: Vec<&Stop> = stops.iter().filter(|s| s.class >= 3 && s.steps > 0 && s.steps < crate::nav::travel::NO_WAY && s.place.is_some() && s.stands.is_some()).collect();
+        let n = tour.len();
+        if !(TOUR_LEAST..=TOUR_MOST).contains(&n) {
+            return None;
+        }
+        let mut leg = vec![vec![crate::nav::travel::NO_WAY; n + 1]; n];
+        for a in 0..n {
+            let (from, at) = (tour[a].place.clone()?, tour[a].stands?);
+            for b in (0..=n).filter(|b| *b != a) {
+                let goal = match tour.get(b) {
+                    None => crate::nav::travel::Goal::location("Farm"),
+                    Some(to) => match to.spot {
+                        Some(tile) => crate::nav::travel::Goal::tile(to.place.as_deref()?, tile, true),
+                        None => crate::nav::travel::Goal::location(to.place.as_deref()?),
+                    },
+                };
+                leg[a][b] = self.maps.way(&mut *self.game.borrow_mut(), &from, at, &goal, world.clock.time, &|_| true).ok().flatten().map_or(crate::nav::travel::NO_WAY, |w| w.steps);
+            }
+        }
+        let mut best = (i64::MAX, None);
+        weigh(&tour, &leg, crate::world::minutes_of(world.clock.time), None, &mut vec![false; n], 0, 0, 0, None, &mut best);
+        let first = tour[best.1?];
+        if first.i == chosen {
+            return None;
+        }
+        log_info!(LOG, "a round of {n} errands begins with \"{}\" ({} steps off) rather than the nearest, \"{}\" ({})", first.name, first.steps, nearest.name, nearest.steps);
+        Some(first.i)
     }
 }
 
@@ -304,3 +483,51 @@ pub(super) fn too_early(task: &dyn Task, now: i64) -> bool {
     task.not_before().is_some_and(|at| now < at - if at <= 900 && !task.for_quest() { MORNING_EARLY } else { ERRAND_EARLY })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stop(i: usize, steps: i64, by: Option<i64>, quest: bool) -> Stop {
+        Stop { i, class: 4, steps, place: Some(format!("P{i}")), spot: None, stands: Some((0, 0)), quest, by, name: format!("errand {i}") }
+    }
+
+    /// Stops on a line through the start (home is the start): the walks between them.
+    fn legs(at: &[i64]) -> Vec<Vec<i64>> {
+        at.iter().map(|a| at.iter().map(|b| (a - b).abs()).chain(std::iter::once(a.abs())).collect()).collect()
+    }
+
+    fn first(stops: &[Stop], at: &[i64], now: i64) -> Option<usize> {
+        let tour: Vec<&Stop> = stops.iter().collect();
+        let mut best = (i64::MAX, None);
+        weigh(&tour, &legs(at), now, None, &mut vec![false; stops.len()], 0, 0, 0, None, &mut best);
+        best.1
+    }
+
+    #[test]
+    fn a_keeper_is_in_by_their_schedule() {
+        let day = |stops: &[(i64, &str)]| stops.iter().map(|(t, p)| (*t, p.to_string())).collect::<Vec<_>>();
+        // Willy on an ordinary day: the pier, the shop from nine, the Saloon at five
+        assert_eq!(spans_in(&day(&[(610, "Beach"), (850, "FishShop"), (1700, "Saloon"), (2320, "FishShop")]), "FishShop"), vec![(920, 1700), (2350, 2600)]);
+        // and on the day of his visit to the clinic: in only from the afternoon
+        assert_eq!(spans_in(&day(&[(610, "Beach"), (1030, "Hospital"), (1400, "FishShop"), (1700, "Saloon")]), "FishShop"), vec![(1430, 1700)]);
+        // Pierre lives in his shop; a day out is no span at all
+        assert_eq!(spans_in(&day(&[(700, "SeedShop"), (830, "SeedShop"), (1700, "Saloon")]), "SeedShop"), vec![(700, 1700)]);
+        assert!(spans_in(&day(&[(800, "Town"), (1700, "Saloon")]), "AnimalShop").is_empty());
+    }
+
+    #[test]
+    fn a_round_does_not_begin_with_the_nearest_when_that_means_walking_back() {
+        // ten steps east, a hundred east, fifteen west: west first, then east and on east (not east, back west, east again)
+        let at = [10, 100, -15];
+        let plain = [stop(0, 10, None, false), stop(1, 100, None, false), stop(2, 15, None, false)];
+        assert_eq!(first(&plain, &at, crate::world::minutes_of(1000)), Some(2));
+        // the far shop shuts in an hour: no round by way of the west reaches it in time
+        let shuts = [stop(0, 10, None, false), stop(1, 100, Some(1300), false), stop(2, 15, None, false)];
+        assert_ne!(first(&shuts, &at, crate::world::minutes_of(1200)), Some(2));
+        // the journal's errand is not left for last for the sake of a few steps
+        let at = [20, -25, -60];
+        let quest = [stop(0, 20, None, true), stop(1, 25, None, false), stop(2, 60, None, false)];
+        assert_eq!(first(&quest, &at, crate::world::minutes_of(1000)), Some(0));
+    }
+}

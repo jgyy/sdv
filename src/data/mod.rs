@@ -166,7 +166,10 @@ impl GameData {
                 log_warning!(LOG, "the bridge has no data set {name}: {}", got["error"].text());
                 cache_dir.and_then(|d| std::fs::read_to_string(d.join(format!("{name}.json"))).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
             } else {
-                let value = if got.has("value") && got.dict().is_some_and(|m| m.len() == 1) { got["value"].clone() } else { got };
+                // (the set itself: an answer may carry the bridge's own fields beside it. With the game's clock added
+                // to every answer, each set was read as two entries, "value" and the clock, and the bot played half a
+                // season knowing no recipe, no bundle and no crop)
+                let value = if got.has("value") && got.dict().is_some_and(|m| m.keys().all(|k| k == "value" || k == "pulse")) { got["value"].clone() } else { got };
                 if let Some(dir) = cache_dir {
                     let _ = std::fs::create_dir_all(dir);
                     let _ = std::fs::write(dir.join(format!("{name}.json")), value.to_string());
