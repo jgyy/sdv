@@ -41,7 +41,7 @@ const UNUSED_IDS: [&str; 1] = ["(O)286"];
 /// The big craftables the bot places: chest, furnace, scarecrow, preserves jar, keg, bee house, cheese press,
 /// mayonnaise machine, tapper. Any other (braziers, lamp posts, the charcoal kiln ...) is made once for the crafting
 /// collection and then thrown out of a crowded chest.
-const PLACED_IDS: [&str; 11] = ["(BC)130", "(BC)13", "(BC)8", "(BC)15", "(BC)12", "(BC)10", "(BC)16", "(BC)24", "(BC)105", "(BC)17", "(BC)19"];
+const PLACED_IDS: [&str; 12] = ["(BC)130", "(BC)13", "(BC)8", "(BC)15", "(BC)12", "(BC)10", "(BC)16", "(BC)24", "(BC)105", "(BC)17", "(BC)19", crate::tasks::mine::STAIRCASE];
 /// The sword Marlon gives away.
 const STARTER_SWORD: &str = "(W)0";
 /// Fishing rods, worst first.
@@ -59,8 +59,14 @@ const STARDROP_IDS: [&str; 2] = ["417", "347"];
 /// Acorn, maple seed, pine cone, mahogany seed.
 pub const TREE_SEEDS: [&str; 4] = ["309", "310", "311", "292"];
 
-/// Food kept for the Mines.
-pub const FOOD: i64 = 10;
+/// Food kept for the Mines (a day down there with the first sword costs a hundred health and more; ten spring onions
+/// gave back fifty, and the trip ended at two in the afternoon).
+pub const FOOD: i64 = 30;
+/// Points in the Fair's grange display from which a thing is worth putting one by for it.
+const FAIR_POINTS: i64 = 4;
+/// Gold a point of edibility may cost in what is kept as food (a point is two and a half of energy; the Saloon's salad
+/// sells energy at two gold a point of it).
+const FOOD_WORTH: i64 = 5;
 /// Loved gifts kept of each kind.
 pub const GIFTS: i64 = 3;
 /// Cheap items many villagers like, kept by to give (so many in all, and of one kind), if worth no more than this.
@@ -174,11 +180,29 @@ impl Keep {
                 want(&item.id, GIFTS);
             }
         }
+        // one of each thing worth showing in the Fair's grange display (fall 16) is put by from the summer on: the
+        // judges count kinds of produce and what each is worth, and a farm that ships everything shows coal and bait
+        let fair = matches!(world.clock.season, crate::world::Season::Summer) || (world.clock.season == crate::world::Season::Fall && world.clock.day <= 16);
+        for item in world.items().filter(|_| fair && chest) {
+            if item.kind == ItemKind::Object && crate::tasks::fest::KINDS.contains(&item.category) && crate::tasks::fest::grange_points(item) >= FAIR_POINTS {
+                want(&item.id, 1);
+            }
+        }
         // food for the Mines (once they are open): the most energy per gold
         let mines_open = progress.has("landslideDone") || world.clock.days_played >= 5;
         // (never what a recipe or bundle waits for: a meal would eat the loaf a dish needs)
-        let spoken: Vec<String> = counts.keys().cloned().collect();
-        let mut edible: Vec<&Item> = world.items().filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && i.category != category::SEEDS && !spoken.contains(&i.bare_id().to_string())).collect();
+        // (what of a stack is beyond the count spoken for is food all the same: a hundred blueberries were shipped to
+        // the last berry because a bundle wants one, and the farmer went down to floor 87 with a single one to eat)
+        let spoken: HashMap<String, i64> = counts.clone();
+        let beyond = |i: &Item| i.stack - spoken.get(i.bare_id()).copied().unwrap_or(0);
+        // (and only what is cheap for the strength it gives: the Saloon's salad gives 113 for 220 gold, and a bass that
+        // sells for a hundred gives 37. Thirty fish were held back from the bin as "food" in a week spent fishing for
+        // the price of a pickaxe)
+        let mut edible: Vec<&Item> = world
+            .items()
+            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && i.category != category::SEEDS && beyond(i) > 0)
+            .filter(|i| i.price <= i.edibility * FOOD_WORTH)
+            .collect();
         edible.sort_by_key(|i| -(i.edibility * 100 / i.price.max(1)));
         let mut left = if mines_open { FOOD } else { 0 };
         let mut food = Vec::new();
@@ -186,9 +210,8 @@ impl Keep {
             if left <= 0 {
                 break;
             }
-            let n = i.stack.min(left);
-            let e = counts.entry(i.bare_id().to_string()).or_insert(0);
-            *e = (*e).max(n);
+            let n = beyond(i).min(left);
+            *counts.entry(i.bare_id().to_string()).or_insert(0) += n;
             food.push(i.bare_id().to_string());
             left -= n;
             if tight {
@@ -207,7 +230,8 @@ impl Keep {
                 .filter(|(n, _)| *n >= STOCK_LIKERS.min(unmaxed.len()))
                 .collect();
             liked.sort_by_key(|(n, i)| (std::cmp::Reverse(*n), i.price, i.slot));
-            let mut room = STOCK;
+            // (short of gold, a third of the stock: what is gathered sells for the seeds, and gifts have years)
+            let mut room = if crate::plan::activities::poor(world) { STOCK / 3 } else { STOCK };
             for (_, i) in liked {
                 let id = i.bare_id().to_string();
                 // the first of its kind is still shipped
@@ -222,9 +246,12 @@ impl Keep {
             }
         }
         let season = world.clock.season;
+        // (a seed too late to ripen this season and of no use the next is as good as out of season: three kinds of
+        // them rode in the pack through the last week of a spring)
+        let too_late = |c: &crate::data::crops::CropInfo| !c.grows_in(season) || c.harvests(c.days_available(season, world.clock.day), 0.0) == 0;
         let off_season: Vec<String> = world
             .items()
-            .filter(|i| i.is_seed() && data.crops.by_seed(i.bare_id()).is_some_and(|c| !c.grows_in(season) && !c.grows_in(season.next())))
+            .filter(|i| i.is_seed() && data.crops.by_seed(i.bare_id()).is_some_and(|c| too_late(c) && !c.grows_in(season.next())))
             .map(|i| i.bare_id().to_string())
             .collect();
         let quest = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
@@ -279,7 +306,9 @@ impl Keep {
             let likers = || progress.friends_to_max().filter(|f| data.social.taste(&f.name, &item.id, &data.objects) >= Taste::Like).count();
             let held: i64 = storage.items.iter().filter(|i| i.id == item.id).map(|i| i.stack).sum();
             let giftable = unwanted && !stale && item.price <= STOCK_PRICE && likers() >= STOCK_LIKERS;
-            let take = if giftable { (held - STOCK_KIND).max(0) } else { held };
+            // (one of each thing put by for the Fair's grange display stays until the fall is out)
+            let shown = matches!(season, Season::Summer | Season::Fall) && crate::tasks::fest::KINDS.contains(&item.category) && crate::tasks::fest::grange_points(item) >= FAIR_POINTS;
+            let take = if giftable { (held - STOCK_KIND).max(0) } else if shown { held - 1 } else { held };
             if (stale || unwanted) && take > 0 && !out.iter().any(|(o, _)| o == id) {
                 out.push((id.to_string(), take));
             }
@@ -328,7 +357,7 @@ impl Keep {
 
     /// Slots to throw away.
     pub fn trash(&self, world: &World) -> Vec<i64> {
-        world.items().filter(|i| junk(i)).map(|i| i.slot).collect()
+        world.items().filter(|i| junk(i) && !self.for_quest(i)).map(|i| i.slot).collect()
     }
 
     /// Is this item one to keep (as a whole stack)?
@@ -352,14 +381,15 @@ impl Keep {
             .enumerate()
             .filter(|(n, _)| storage.homes.get(*n).map_or(storage.at, |h| *h) == at)
             .map(|(_, i)| i)
-            .filter(|i| junk(i) || i.id == STARTER_SWORD && world.items().any(|w| w.name == "Claymore") || i.kind == ItemKind::Furniture || i.kind == ItemKind::BigCraftable && !PLACED_IDS.contains(&i.id.as_str()) || UNUSED_IDS.contains(&i.id.as_str()) || rank(&i.id).is_some_and(|r| best.is_some_and(|b| r <= b)))
+            .filter(|i| junk(i) || i.id == STARTER_SWORD && world.items().any(|w| w.name == "Claymore") || i.kind == ItemKind::Furniture || i.kind == ItemKind::BigCraftable && !PLACED_IDS.contains(&i.id.as_str()) && !crate::plan::economy::RARECROWS.contains(&i.id.as_str()) || UNUSED_IDS.contains(&i.id.as_str()) || rank(&i.id).is_some_and(|r| best.is_some_and(|b| r <= b)))
             .map(|i| i.slot)
             .collect()
     }
 
     /// How much an item is wanted in the backpack (higher stays longer); `None` never leaves it.
     pub fn priority(&self, item: &Item) -> Option<i64> {
-        if item.tool.is_some() || item.id.starts_with("(T)") || item.id.starts_with("(W)") {
+        // (staircases are carried into the Mines: the way down when the farmer is hurt)
+        if item.tool.is_some() || item.id.starts_with("(T)") || item.id.starts_with("(W)") || item.id == crate::tasks::mine::STAIRCASE {
             return None;
         }
         let wanted = item.kind == ItemKind::Object && self.counts.get(item.bare_id()).is_some_and(|n| *n > 0);
@@ -380,8 +410,11 @@ impl Keep {
             category::FERTILIZER => 42,
             // carried for a quest (today's deliveries fetched it): stays until it is handed over
             _ if self.quest.iter().any(|q| q == item.bare_id()) => 70,
-            // (what a bundle or recipe waits for goes to the chest after the stone, not before it)
-            _ if wanted => 40,
+            // geodes on their way to Clint, and what a bundle, the museum or a recipe waits for: taken along for the
+            // day's errands, they stay in the pack after the raw materials (ore, coal, wood and stone are only ever
+            // wanted at home) have gone to the chest
+            _ if crate::tasks::donate::GEODES.contains(&item.bare_id()) => 60,
+            _ if wanted => 55,
             category::CRAFTING | category::BUILDING | category::MONSTER_LOOT => 30,
             _ => 10,
         })

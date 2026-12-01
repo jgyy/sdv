@@ -50,7 +50,10 @@ impl Bot {
         let all = world.with_stored(self.storage.as_ref());
         let reach: Vec<String> = log.open().filter(|q| q.ready() || q.wants().is_some_and(|(item, n)| all.count(item) >= n)).map(|q| format!("{} {}", q.id, q.title)).collect();
         let before = self.journal.within_reach.replace(reach.clone());
-        if before.is_some_and(|b| reach.iter().any(|r| !b.contains(r))) {
+        // (the first look of a bot just started, with something to finish and no errand of the journal's waiting: a
+        // quest's item bought a minute before the restart is not left in the pack all evening)
+        let unplanned = before.is_none() && !reach.is_empty() && !self.queue.iter().chain(self.later.iter()).any(|t| t.for_quest());
+        if unplanned || before.is_some_and(|b| reach.iter().any(|r| !b.contains(r))) {
             log_info!(LOG, "a quest has come within reach: {}", reach.join("; "));
             self.replan_quests(world);
         }
@@ -58,8 +61,22 @@ impl Bot {
 
     /// The day's quest errands, planned again from the journal as it is now (those still waiting are replaced).
     fn replan_quests(&mut self, world: &World) {
-        let Ok(v) = self.game.borrow_mut().get("/quests") else { return };
-        self.progress.quests = crate::data::quests::QuestLog::parse(&v);
+        // (the whole of the progress, not the journal alone: who was spoken to and given a present since the morning,
+        // and whose door a friendship made today has opened, decide the errands too. Planned from the morning's
+        // picture, a call already made was walked home for a second time, and the shorts behind a door just opened
+        // were left for tomorrow)
+        let raw = self.game.borrow_mut().progress();
+        match raw {
+            Ok(raw) => {
+                self.progress = Progress::parse(&raw);
+                self.refresh_unreachable(world);
+                self.maps.set_friends(self.progress.friends.iter().map(|f| (f.name.clone(), f.points)).collect());
+            }
+            Err(_) => {
+                let Ok(v) = self.game.borrow_mut().get("/quests") else { return };
+                self.progress.quests = crate::data::quests::QuestLog::parse(&v);
+            }
+        }
         if self.daylog.evening {
             return;
         }

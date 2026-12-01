@@ -23,6 +23,10 @@ use crate::base::{self, JsonExt};
 
 pub const DEFAULT_PORT: u16 = 15540;
 
+/// The time spent waiting on the bridge since it was last read: (microseconds, requests, the slowest request, its
+/// microseconds). The bot's `slow:` log lines say where a long look went.
+pub static WAITED: std::sync::Mutex<(u64, u64, String, u64)> = std::sync::Mutex::new((0, 0, String::new(), 0));
+
 /// The game (or the bridge inside it) is not answering.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameUnavailable(pub String);
@@ -184,7 +188,18 @@ impl Client {
 
     fn request(&self, path: &str, body: Option<&Value>) -> Result<Value, GameUnavailable> {
         let data = body.map(|b| b.to_string().into_bytes());
-        let (code, raw) = self.exchange(path, data.as_deref())?;
+        let began = std::time::Instant::now();
+        let answer = self.exchange(path, data.as_deref());
+        if let Ok(mut waited) = WAITED.lock() {
+            let micros = began.elapsed().as_micros() as u64;
+            waited.0 += micros;
+            waited.1 += 1;
+            if micros > waited.3 {
+                waited.2 = body.map_or_else(|| path.to_string(), |b| format!("{path} {}", b["action"].s()));
+                waited.3 = micros;
+            }
+        }
+        let (code, raw) = answer?;
         let parsed = serde_json::from_slice::<Value>(&raw);
         if code >= 400 {
             // the bridge reports refused actions as 4xx/5xx with a JSON body

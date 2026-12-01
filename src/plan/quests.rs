@@ -22,6 +22,17 @@ pub const DELIVERY_ROUNDS: [(i64, i64); 6] = [(900, 1300), (1300, 1600), (1600, 
 /// Lost items lying in a shop are picked up while it is open.
 const SHOPS: [(&str, i64, i64); 1] = [("AnimalShop", 900, 1600)];
 
+/// Gold at most for what a delivery asks, when a shop sells it; and the gold kept beside.
+const QUEST_BUY: i64 = 400;
+const QUEST_BUY_SPARE: i64 = 150;
+/// The shops walked to for it: the town's own.
+const QUEST_SHOPS: [&str; 7] = ["Saloon", "SeedShop", "FishShop", "Blacksmith", "Carpenter", "AnimalShop", "Joja"];
+/// The day's call on a room's owner ends by this (hhmm): shops shut and people go home.
+const CALL_UNTIL: i64 = 1600;
+/// Lost things that lie in a villager's bedroom: (quest, whose, their house, when its door opens). The Mayor's
+/// shorts, in Marnie's.
+const BEHIND_DOORS: [(&str, &str, &str, i64); 1] = [("102", "Marnie", "AnimalShop", 900)];
+
 /// "How To Win Friends": done by the first gift given.
 const FIRST_GIFT: &str = "25";
 
@@ -62,12 +73,40 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             if all.count(item) >= n && !q.target.is_empty() && !unreachable(&q.target) {
                 visits.push(Visit::quest(&q.target, Some(item.to_string()), &q.id));
                 needs.push((item.to_string(), n));
+            } else if q.ask == Ask::Deliver && !q.target.is_empty() {
+                // not at hand, but on a shelf in town (Evelyn's Joja Cola is the Saloon's for 75g): bought, and the
+                // journal's next look plans the delivery
+                let short = n - all.count(item);
+                let open = |shop: &str| QUEST_SHOPS.contains(&shop) && crate::data::calendar::shop(shop).is_some_and(|s| !s.closed.contains(&world.clock.weekday()) && world.clock.time < s.close - 100);
+                let sold = data.objects.get(item).and_then(|o| o.shops.iter().filter(|(shop, price)| **price > 0 && open(shop)).min_by_key(|(shop, price)| (**price, (*shop).clone())));
+                if let Some((shop, price)) = sold.filter(|(_, price)| **price * short <= QUEST_BUY && world.player.money >= **price * short + QUEST_BUY_SPARE) {
+                    out.extend(crate::tasks::shop::Shopping::new(shop, vec![crate::tasks::shop::Want::id(&format!("(O){item}"), short, price * short)]).map(|s| Box::new(s) as Box<dyn Task>));
+                }
             }
             continue;
         }
         match q.ask {
             Ask::Lost if !q.found && !q.location.is_empty() => {
                 let Some(item) = q.item.as_deref() else { continue };
+                // behind a bedroom door that opens only to a friend of two hearts: until then its owner is seen every
+                // day, with a gift when one that is liked is at hand and due (not a daily walk to a door that stays shut)
+                let behind = BEHIND_DOORS.iter().find(|(id, ..)| *id == q.id);
+                let owner = behind.and_then(|(_, owner, ..)| progress.friend(owner)).filter(|f| f.points < crate::tasks::ROOM_FRIENDS);
+                if let (Some(f), Some((_, _, house, open))) = (owner, behind) {
+                    let spoken = |i: &crate::world::Item| log.kept().iter().any(|(k, _)| k == i.bare_id()) || progress.museum.is_missing(&i.id);
+                    let gift = f.giftable(false).then(|| crate::tasks::social::best_gift(&all, data, &f.name, &spoken)).flatten().map(|(i, _)| i.bare_id().to_string());
+                    // (one call a day, while it still gains something: as one of the day's six rounds of deliveries
+                    // it walked home for the gift six times, though the first round had given it)
+                    if !unreachable(&f.name) && (!f.talked_today || gift.is_some()) && world.clock.time < CALL_UNTIL {
+                        let fetch = Box::new(Fetch::optional(gift.iter().map(|g| (g.clone(), 1)).collect()));
+                        let call = Box::new(Social::new(vec![Visit::new(&f.name, gift)], CALL_UNTIL));
+                        let task = Box::new(Sequence { label: format!("call on {} (quest {})", f.name, q.id), tasks: vec![fetch, call] });
+                        // (walked to before the house opens, and waited for at its door)
+                        let task = Box::new(crate::tasks::quest::Behind { open: *open, door: house.to_string(), task, goto: None });
+                        out.push(Box::new(crate::tasks::quest::Between { from: *open, to: CALL_UNTIL, task }));
+                    }
+                    continue;
+                }
                 let pick = PickUp::new(&q.id, item, &q.location, q.at);
                 match SHOPS.iter().find(|(l, ..)| *l == q.location) {
                     Some((_, from, to)) if world.clock.time < *to => out.push(Box::new(crate::tasks::quest::Between { from: *from, to: *to, task: Box::new(pick) })),
@@ -189,10 +228,21 @@ const LAIRS: [(&str, i64, i64); 17] = [
     ("Skeleton", 71, 79),
     ("Shadow", 81, 119),
 ];
+/// How long a trip down the Mines for one of their quests lasts.
+const DEPTH_HOURS: f64 = 8.0;
 /// Quests done by going down the Mines: Explore The Mine, Deeper In The Mine, To The Bottom?, Forging Ahead.
 const DEPTHS: [&str; 4] = ["14", "17", "18", "11"];
+/// Where the Mines' ores lie: (ore, the elevator's stop to begin at, the floor the trip ends on).
+const ORE_FLOORS: [(&str, i64, i64); 5] = [("378", 20, 40), ("380", 40, 80), ("382", 40, 80), ("384", 80, 120), ("390", 5, 40)];
 /// What the board asks to be gathered that lies in the Mines (ores and coal); wood and stone come off the farm.
-const MINED: [&str; 5] = ["378", "380", "384", "386", "382"];
+/// (And stone itself: a block among the Forest's trees "for wood and stone" brought one stone of the twenty-five
+/// Robin asked for; the Mines' upper floors give that many in half an hour.)
+pub const MINED: [&str; 6] = ["378", "380", "384", "386", "382", "390"];
+
+/// Is a quest open that is done by going down the Mines?
+pub fn digging(progress: &Progress) -> bool {
+    DEPTHS.iter().any(|id| progress.quests.has(id))
+}
 
 /// The activities an open quest waits on are worth [`QUEST_VALUE`]: fishing where its fish bites, the Mines' floors
 /// where its monsters keep or its ore lies, the trees for its wood.
@@ -200,8 +250,25 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
     let level = world.player.skills.fishing;
     let lift = |out: &mut Vec<Activity>, pick: &dyn Fn(&Kind) -> bool| out.iter_mut().filter(|a| pick(&a.kind)).for_each(|a| a.value = a.value.max(QUEST_VALUE));
     // the Mines' own quests (floor 5, floor 40, the bottom), and the furnace's (its copper ore lies there)
-    if DEPTHS.iter().any(|id| progress.quests.has(id)) {
+    // (saving for the pickaxe those floors call for, the way down is by the gold for it: the water that pays best.
+    // Two trips a day with the first pickaxe went from the elevator's floor 75 to 78 and back, three days running)
+    let saving = crate::plan::milestones::pickaxe_short(world).is_some();
+    if saving && DEPTHS.iter().any(|id| progress.quests.has(id)) {
+        // (just under a quest's own worth: an ore the board asks for today is still gone down for first)
+        out.iter_mut().filter(|a| matches!(a.kind, Kind::Fish(_))).for_each(|a| a.value = QUEST_VALUE - 0.5 + a.value.min(QUEST_VALUE) * 0.1);
+    } else if DEPTHS.iter().any(|id| progress.quests.has(id)) {
         lift(out, &|k| matches!(k, Kind::Mine { .. }));
+        // (and a long trip: the elevator remembers only every fifth floor, and four hours seldom reach the next)
+        out.iter_mut().filter(|a| matches!(a.kind, Kind::Mine { .. })).for_each(|a| a.hours = a.hours.max(DEPTH_HOURS));
+        // (and all the way to the floor the quest names: a trip that reached the next fifth floor at five in the
+        // afternoon with strength and staircases left walked home; what is spent or late further down still ends on a
+        // floor the elevator knows, by the staircases carried, or costs nothing but the hours)
+        let depth = [("14", 5), ("17", 40), ("18", 120)].iter().filter(|(id, _)| progress.quests.has(id)).map(|(_, d)| *d).max();
+        for a in out.iter_mut() {
+            if let (Kind::Mine { target, lift: None, .. }, Some(depth)) = (&mut a.kind, depth) {
+                *target = (*target).max(depth);
+            }
+        }
     }
     for q in progress.quests.open().filter(|q| !q.ready()) {
         let Some(item) = q.item.clone().filter(|_| q.ask != Ask::Slay) else {
@@ -212,7 +279,11 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
                 continue;
             }
             out.retain(|a| !matches!(a.kind, Kind::Mine { .. }));
-            let kind = if down >= *first { Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: false, lift: Some(first / 5 * 5) } } else { Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None } };
+            // (from the deepest stop of the elevator inside the lair: a bounty on sludges, at home from floor 81 to
+            // 119, was hunted from floor 80 down with the elevator at 100, eight floors the quest at the bottom had
+            // no use for)
+            let stop = if down > *last { first / 5 * 5 } else { (down / 5 * 5).max(first / 5 * 5) };
+            let kind = if down >= *first { Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: false, lift: Some(stop) } } else { Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None } };
             out.push(Activity { kind, value: QUEST_VALUE, hours: 4.0, from: 600, to: 2200 });
             continue;
         };
@@ -225,7 +296,19 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
                 let places = data.fish.today_by_location(&[item.clone()], &world.clock, level, until);
                 lift(out, &|k| matches!(k, Kind::Fish(place) if places.get(place.as_str()).is_some_and(|f| !f.is_empty())));
             }
-            Ask::Gather if MINED.contains(&item.as_str()) => lift(out, &|k| matches!(k, Kind::Mine { .. })),
+            Ask::Gather if MINED.contains(&item.as_str()) => {
+                lift(out, &|k| matches!(k, Kind::Mine { .. }));
+                // (by the elevator to the floors that ore lies on: copper is not found on the frost floors the
+                // elevator's last stop opens on)
+                let floors = ORE_FLOORS.iter().find(|(ore, ..)| *ore == item).map(|(_, first, last)| (*first, *last));
+                for a in out.iter_mut() {
+                    if let (Kind::Mine { target, want_ore, lift: lift @ None }, Some((first, last))) = (&mut a.kind, floors) {
+                        if world.player.deepest_mine >= first {
+                            (*lift, *target, *want_ore) = (Some(first), last, true);
+                        }
+                    }
+                }
+            }
             Ask::Gather => lift(out, &|k| *k == Kind::Lumber),
             _ => {}
         }

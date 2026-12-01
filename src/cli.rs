@@ -29,6 +29,8 @@ usage:
   sdvbot install-mod        build the bridge mod and install it into the game's Mods folder
   sdvbot service ACTION     install | status | start | stop | enable | disable (systemd user service)
   sdvbot keep               what the backpack rules make of the running game's pack (sell, store, trash)
+  sdvbot seeds [SEASON DAY GOLD TILES]
+                            what would be bought at Pierre's (today, or on that day with that purse and plot)
   sdvbot route [A B | order A B C ...]
                             simulate walks on the running game's maps (old routes against true-cost ones)
 
@@ -141,10 +143,10 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--log-dir" => a.log_dir = PathBuf::from(value("--log-dir")?),
             "-v" | "--verbose" => a.verbose = true,
             f if f.starts_with('-') && !command_seen => return Err(format!("unknown option {f}\n\n{HELP}")),
-            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep") => {
+            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep" | "seeds") => {
                 a.command = word.to_string();
                 command_seen = true;
-                if word == "service" || word == "route" {
+                if word == "service" || word == "route" || word == "seeds" {
                     a.rest = argv[i..].to_vec();
                     break;
                 }
@@ -192,6 +194,48 @@ fn status(a: &Args) -> i32 {
 
 /// What the backpack's rules make of the live game's pack: each item's priority, and what a tidy would sell, store
 /// and throw away.
+/// What the bot would buy at Pierre's with the running game's purse and progress: today for the plot's tiles, or on
+/// `SEASON DAY` with `GOLD` for `TILES` empty tiles (to see a season's first morning before it comes).
+fn seeds(a: &Args) -> i32 {
+    let mut game = Client::new(&a.host, a.port, 15.0);
+    let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
+        let mut world = crate::world::World::parse(&game.state()?);
+        let progress = Progress::parse(&game.progress()?);
+        let data = crate::data::GameData::load(game, None)?;
+        let mut free = 40;
+        if let [season, day, gold, tiles] = &a.rest[..] {
+            world.clock.season = crate::world::Season::parse(season).unwrap_or(world.clock.season);
+            world.clock.day = day.parse().unwrap_or(world.clock.day);
+            world.player.money = gold.parse().unwrap_or(world.player.money);
+            free = tiles.parse().unwrap_or(free);
+            // (the pack's seeds are this season's: the season asked about starts without them)
+            world.inventory.iter_mut().for_each(|slot| {
+                if slot.as_ref().is_some_and(|i| i.is_seed()) {
+                    *slot = None;
+                }
+            });
+        }
+        let knobs = crate::learn::Knobs::default();
+        println!("{} {}, {}g, {free} empty tiles; short of gold: {}", world.clock.season, world.clock.day, world.player.money, crate::plan::activities::poor(&world));
+        for (crop, profit) in data.crops.plantable("SeedShop", world.clock.season, world.clock.day, 0.0, 1.0).iter().take(8) {
+            println!("  on sale: {:20} seed {:>4}g  profit a tile {:>6.0}", data.objects.name(&crop.harvest), crop.shops.get("SeedShop").copied().unwrap_or(0), profit);
+        }
+        // (as if a sprinkler watered every empty tile: what is worth planting there)
+        for want in crate::plan::farming::seeds_to_buy(&world, &data, &progress, &knobs, "SeedShop", free, free, &[]) {
+            let id = want.id.clone().unwrap_or_default();
+            println!("  buy {:>3} {:24} for {}g", want.count, data.objects.name(crate::world::item::bare(&id)), want.budget);
+        }
+        Ok(())
+    };
+    match run(&mut game) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("the bridge is not answering: {e}");
+            1
+        }
+    }
+}
+
 fn keep(a: &Args) -> i32 {
     let mut game = Client::new(&a.host, a.port, 15.0);
     let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
@@ -286,6 +330,7 @@ pub fn main(argv: Vec<String>) -> i32 {
             crate::nav::sim::main(&mut game, &a.rest)
         }
         "keep" => keep(&a),
+        "seeds" => seeds(&a),
         _ => play(&a),
     }
 }

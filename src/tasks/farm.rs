@@ -50,6 +50,9 @@ pub fn scythe(world: &World) -> Option<&Item> {
     world.items().filter(|i| i.name.contains("Scythe")).max_by_key(|i| i.price)
 }
 
+/// About what a seed costs, for how much ground a purse is worth breaking ahead of the seeds.
+const SEED_PRICE: usize = 80;
+
 /// Where the empty plot tiles seen by today's chores are noted: [day, count].
 pub const FREE_TILES: &str = "free_tiles";
 
@@ -112,16 +115,27 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
             _ => {}
         }
     }
-    if energy > BREAK_GROUND && seed.is_some() {
+    // the ground for the seeds the day's purse will buy is broken in the morning, before they are bought: they go in
+    // in the evening, when there is no strength left to break it (and a day's growth was lost to that, twice)
+    let empty = plot_tiles.iter().filter(|p| world.here.dirt_at(p.0, p.1).is_some_and(|d| d.crop.is_none())).count();
+    let afford = (world.player.money.max(0) as usize * 9 / 10) / SEED_PRICE;
+    let mut ahead = if seed.is_none() && world.here.farm && world.clock.time < 900 && world.clock.season != crate::world::Season::Winter && world.clock.days_left() >= 4 { afford.saturating_sub(empty) } else { 0 };
+    if seed.is_some() || ahead > 0 {
         for &at in plot_tiles {
             if skip.contains(&at) {
                 continue;
             }
             match world.here.dirt_at(at.0, at.1) {
-                Some(d) if d.crop.is_none() => out.push((Job::Plant, at)),
+                // (a seed set in tilled soil costs no strength: the evening's planting goes on however tired)
+                Some(d) if d.crop.is_none() && seed.is_some() => out.push((Job::Plant, at)),
                 Some(_) => {}
+                None if energy <= BREAK_GROUND => {}
+                None if seed.is_none() && ahead == 0 => {}
                 None => match grid.at(at.0, at.1) {
-                    Tile::Soil if world.tool(Tool::Hoe).is_some() => out.push((Job::Till, at)),
+                    Tile::Soil if world.tool(Tool::Hoe).is_some() => {
+                        ahead = ahead.saturating_sub(1);
+                        out.push((Job::Till, at));
+                    }
                     Tile::Weed => out.push((Job::Clear(Tool::Weapon), at)),
                     // grass over tillable ground reads as floor: it is cut before the hoe can break the soil
                     Tile::Floor if grid.diggable(at.0, at.1) => out.push((Job::Clear(Tool::Weapon), at)),
@@ -151,7 +165,12 @@ pub struct Chores {
     deadline: i64,
     /// tool uses sent (for the log)
     pub actions: i64,
+    /// looks from which next to nothing could be walked to
+    blind: i64,
 }
+
+/// Tiles within reach from where the farmer stands that say the farmer stands on real ground.
+const OPEN_GROUND: usize = 20;
 
 impl Chores {
     pub fn new(deadline: i64) -> Chores {
@@ -159,7 +178,7 @@ impl Chores {
     }
 
     pub fn at(location: &str, deadline: i64) -> Chores {
-        Chores { location: location.to_string(), goto: None, job: None, tries: 0, skip: HashSet::new(), deadline, actions: 0 }
+        Chores { location: location.to_string(), goto: None, job: None, tries: 0, skip: HashSet::new(), deadline, actions: 0, blind: 0 }
     }
 
     /// The step that does `job` on `at`, standing next to it.
@@ -284,16 +303,32 @@ impl Task for Chores {
             // how much of the plot stands empty can only be seen from the farm: note it for the seed shopping
             if self.location == "Farm" {
                 let free = crate::plan::farming::free_tiles(world, &plot_tiles);
-                ctx.mem.note(FREE_TILES, serde_json::json!([ctx.mem.day, free]));
+                // (and how many of them a sprinkler waters: a crop not worth the can each morning still goes there)
+                let fed: HashSet<Pos> = crate::plan::irrigation::MAKES.iter().flat_map(|m| m.placed(ctx.mem).into_iter().flat_map(move |b| m.watered(b))).collect();
+                let fed_tiles: Vec<Pos> = plot_tiles.iter().copied().filter(|p| fed.contains(p)).collect();
+                let free_fed = crate::plan::farming::free_tiles(world, &fed_tiles);
+                ctx.mem.note(FREE_TILES, serde_json::json!([ctx.mem.day, free, free_fed]));
                 let mut growing: Vec<&str> = world.here.dirt.iter().filter_map(|d| d.crop.as_ref().filter(|c| !c.dead).map(|c| c.seed.as_str())).collect();
                 growing.sort_unstable();
                 growing.dedup();
                 ctx.mem.note(crate::plan::farming::GROWING, serde_json::json!(growing));
+                // (kept on disk: a bot restarted later in the day knows the round was made)
+                ctx.mem.save();
+                // (for the log: an evening's planting that planted nothing says here why)
+                let tilled = plot_tiles.iter().filter(|p| world.here.dirt_at(p.0, p.1).is_some_and(|d| d.crop.is_none())).count();
+                crate::log_info!(crate::logging::Logger::new("sdvbot.farm"), "chores done: {} tool uses, {free} of {} plot tiles empty ({tilled} of them tilled), seed in hand {:?}, energy {:.0}%, {} tiles skipped", self.actions, plot_tiles.len(), seed.map(|s| s.name.as_str()), world.player.energy() * 100.0, self.skip.len());
             }
             return Step::Done;
         };
         let candidates: Vec<&(Job, Pos)> = all.iter().filter(|(j, _)| j.rank() == rank && !(*j == Job::Water && can_empty)).collect();
         let Some((&(job, at), _)) = dist.nearest_next_to(candidates, |(_, p)| *p) else {
+            // (a farmer just through the gate may stand, for a look or two, where the tile map has no ground: "nothing
+            // in reach" from there says nothing about the jobs. An evening's planting was given up on arrival that way,
+            // twenty-one seeds in the pack)
+            if dist.reachable().count() < OPEN_GROUND && self.blind < 30 {
+                self.blind += 1;
+                return Step::Wait(0.2);
+            }
             // none of them can be reached
             for (_, p) in all.iter().filter(|(j, _)| j.rank() == rank) {
                 self.skip.insert(*p);

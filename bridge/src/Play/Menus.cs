@@ -287,6 +287,14 @@ namespace SdvBotBridge
                 int stack = Math.Min(count - bought, Math.Max(1, item.maximumStackSize()));
                 int money = p.Money;
                 purchase.Invoke<bool>(item, sm.heldItem, stack, 0, 0);
+                // a thing that acts when it is bought (a stardrop is eaten at the counter) shuts the shop itself: what
+                // the shut menu still holds is not the buyer's to take (taken, the Fair's stardrop was both eaten and
+                // carried home)
+                if (Game1.activeClickableMenu != sm)
+                {
+                    sm.heldItem = null;
+                    return new JObject { ["status"] = "ok", ["bought"] = bought + stack, ["money"] = p.Money, ["used"] = true };
+                }
                 if (sm.heldItem is Item held)
                 {
                     if (p.addItemToInventoryBool(held))

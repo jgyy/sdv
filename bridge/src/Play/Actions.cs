@@ -61,6 +61,8 @@ namespace SdvBotBridge
                 case "tv": return WatchTv();
                 case "attach": return Attach(Util.Int(body, "rod", -1), Util.Int(body, "slot", -1));
                 case "eat": return Eat(Util.Int(body, "slot", -1));
+                case "equip": return Equip(Util.Int(body, "slot", -1));
+                case "use": return UseItem(Util.Int(body, "slot", -1));
                 case "craft": return CraftProtected(body);
                 case "cast": return Fishing.Cast(Util.Int(body, "slot", -1), Util.Int(body, "dir", -1), (float)(body["power"]?.ToObject<double>() ?? 1.0));
                 case "hook": return Fishing.Hook();
@@ -87,6 +89,13 @@ namespace SdvBotBridge
                 case "accept_daily": return Quests.AcceptDaily();
                 case "accept_order": return Quests.AcceptOrder(Util.Str(body, "key"));
                 case "cc_restore": return Quests.RestoreAreas();
+                case "festival_use": return Festival.Use(body);
+                case "festival_grange": return Festival.Grange(body);
+                case "festival_leave": return Festival.Leave();
+                case "number": return Festival.Number(body);
+                // (for trying things out only: the game's own debug console. A session that used it is thrown away
+                // by restarting the game before it saves; the bot never sends this)
+                case "debug_command": return Game1.game1.parseDebugInput(Util.Str(body, "command")) ? Util.Ok("ran") : Util.Error("the debug command failed");
                 default: return Util.Error($"unknown action {action}");
             }
         }
@@ -278,6 +287,34 @@ namespace SdvBotBridge
                 return Util.Error($"({x}, {y}) is out of reach");
             if (target != P.TilePoint)
                 P.faceDirection(Util.Facing(P.TilePoint, target));
+            // a blade is aimed at the monster itself, by where it really stands: one that has crawled onto the farmer's
+            // own tile, or stands half a tile to the side, is missed by a swing aimed at a tile (seen: four blows taken
+            // from a grub underfoot, none landed)
+            if (P.CurrentItem is MeleeWeapon blade && !blade.isScythe())
+            {
+                var me = P.GetBoundingBox().Center;
+                StardewValley.Monsters.Monster nearest = null;
+                long best = 160L * 160L;
+                foreach (var m in Game1.currentLocation.characters.OfType<StardewValley.Monsters.Monster>())
+                {
+                    if (m.Health <= 0)
+                        continue;
+                    var c = m.GetBoundingBox().Center;
+                    long d = (long)(c.X - me.X) * (c.X - me.X) + (long)(c.Y - me.Y) * (c.Y - me.Y);
+                    if (d < best)
+                    {
+                        best = d;
+                        nearest = m;
+                    }
+                }
+                if (nearest != null)
+                {
+                    var c = nearest.GetBoundingBox().Center;
+                    int dx = c.X - me.X, dy = c.Y - me.Y;
+                    if (dx != 0 || dy != 0)
+                        P.faceDirection(Math.Abs(dx) > Math.Abs(dy) ? (dx > 0 ? 1 : 3) : (dy > 0 ? 2 : 0));
+                }
+            }
             P.lastClick = new Vector2(x * 64 + 32, y * 64 + 32);
             Game1.wasMouseVisibleThisFrame = false;
             P.BeginUsingTool();
@@ -307,6 +344,11 @@ namespace SdvBotBridge
                 return Util.Error($"({tile.X}, {tile.Y}) is out of reach");
             if (tile != P.TilePoint)
                 P.faceDirection(Util.Facing(P.TilePoint, tile));
+            // (the walk that brought the farmer here is over: left set, it plays its walking pose over whatever the
+            // click starts. The stardrop in the chest on floor 100 of the Mines is eaten on the spot, and that meal
+            // never ended)
+            P.controller = null;
+            P.Halt();
             bool did = Game1.tryToCheckAt(new Vector2(tile.X, tile.Y), P);
             if (!did)
                 did = Game1.currentLocation.checkAction(new xTile.Dimensions.Location(tile.X, tile.Y), Game1.viewport, P);
@@ -488,6 +530,33 @@ namespace SdvBotBridge
                 return Util.Error("too far from the television");
             tv.checkForAction(P, false);
             return Util.Ok();
+        }
+
+        /// <summary>Put on the boots in a pack slot, as dragging them onto the farmer in the inventory does: the pair
+        /// worn before comes back into the slot.</summary>
+        private static JObject Equip(int slot)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            if (slot < 0 || slot >= P.Items.Count || !(P.Items[slot] is Boots boots))
+                return Util.Error("no boots in that slot");
+            P.Items[slot] = P.Equip(boots, P.boots);
+            return Util.Ok($"wearing {boots.Name}");
+        }
+
+        /// <summary>Use the object in a pack slot as the action button does with it in hand: a book is read (and
+        /// gone), a totem warps.</summary>
+        private static JObject UseItem(int slot)
+        {
+            if (Busy() is JObject busy)
+                return busy;
+            if (!Select(slot) || P.ActiveObject == null || P.ActiveObject.bigCraftable.Value)
+                return Util.Error("nothing to use in that slot");
+            string name = P.ActiveObject.Name;
+            if (!P.ActiveObject.performUseAction(Game1.currentLocation))
+                return Util.Error($"{name} did nothing");
+            P.reduceActiveItemByOne();
+            return Util.Ok($"used {name}");
         }
 
         private static JObject Eat(int slot)
@@ -698,6 +767,9 @@ namespace SdvBotBridge
             {
                 if (bundle.complete)
                     continue;
+                // (a bundle's page adds its slots to whatever is listed: emptied first, see below)
+                jm.ingredientSlots.Clear();
+                jm.ingredientList.Clear();
                 reflection.GetMethod(jm, "setUpBundleSpecificPage").Invoke(bundle);
                 if (jm.purchaseButton != null)
                 {
@@ -729,6 +801,12 @@ namespace SdvBotBridge
                 }
                 if (jm.specificBundlePage)
                     jm.takeDownBundleSpecificPage();
+                // a bundle just finished holds its page for its animation, and the page is not taken down: its filled
+                // slots stayed listed, the next bundle's page added its own after them, and the note counted the old
+                // ones as the new bundle's and "finished" it with nothing in it (four bundles in one visit, seen).
+                // The slots are emptied by hand.
+                jm.ingredientSlots.Clear();
+                jm.ingredientList.Clear();
             }
             // two bundles finished in one visit: the note checks the other's completion before it lands, and the area
             // is never restored; the area's restoration runs as the note closes

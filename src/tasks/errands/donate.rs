@@ -54,7 +54,7 @@ impl Task for Museum {
         }
         // set off early or not, there is no way in before the door opens
         if ctx.world.clock.time < 800 {
-            return Step::Wait(1.0);
+            return crate::tasks::wait_at_door(ctx, &mut self.goto, "ArchaeologyHouse");
         }
         if ctx.world.player.location != "ArchaeologyHouse" {
             let goto = self.goto.get_or_insert_with(|| GoTo::location("ArchaeologyHouse"));
@@ -136,8 +136,8 @@ impl Task for FirstNote {
     }
 }
 
-/// Geode, frozen geode, magma geode, omni geode.
-pub const GEODES: [&str; 4] = ["535", "536", "537", "749"];
+/// Geode, frozen geode, magma geode, omni geode; and the mystery boxes, which Clint opens the same way.
+pub const GEODES: [&str; 6] = ["535", "536", "537", "749", "MysteryBox", "GoldenMysteryBox"];
 /// What Clint charges to break one.
 pub const GEODE_PRICE: i64 = 25;
 

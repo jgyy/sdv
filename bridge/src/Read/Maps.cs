@@ -25,6 +25,9 @@ namespace SdvBotBridge
                 return Game1.currentLocation;
             if (Game1.currentLocation != null && Game1.currentLocation.NameOrUniqueName == name)
                 return Game1.currentLocation;
+            // (a festival's ground is a map of its own, in no list: asked for by its name, it is where the player stands)
+            if (Game1.currentLocation != null && (Game1.currentLocation.NameOrUniqueName == name || Game1.currentLocation.Name == name))
+                return Game1.currentLocation;
             return Game1.getLocationFromName(name) ?? Game1.getLocationFromName(name, true);
         }
 
@@ -189,12 +192,22 @@ namespace SdvBotBridge
                         door["open"] = open;
                         door["close"] = close;
                     }
+                    // a door only friends are let through ("... LeahHouse 1000 1800 Leah 500": her cottage, Elliott's
+                    // cabin, Maru's side door): no way in until the farmer is one (walks went up to it and turned back)
+                    if (w[0] == "LockedDoorWarp" && w.Length >= 8 && int.TryParse(w[7], out int friends) && Game1.player.getFriendshipLevelForNPC(w[6]) < friends)
+                        continue;
                     exits.Add(door);
                 }
                 // Caroline's sunroom, behind Pierre's shop: its door lets a friend of hers through (two hearts)
                 else if (w.Length >= 1 && w[0] == "Warp_Sunroom_Door" && Game1.player.getFriendshipHeartLevelForNPC("Caroline") >= 2)
                 {
                     exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = "Sunroom", ["tx"] = 5, ["ty"] = 13, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
+                }
+                // the bathhouse's changing rooms: each door lets in only its own
+                else if (w.Length >= 4 && (w[0] == "WarpWomensLocker" || w[0] == "WarpMensLocker") && int.TryParse(w[1], out int lx) && int.TryParse(w[2], out int ly))
+                {
+                    if ((w[0] == "WarpMensLocker") == Game1.player.IsMale)
+                        exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = w[3], ["tx"] = lx, ["ty"] = ly, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
                 }
                 else if (w.Length >= 1 && w[0] == "WarpCommunityCenter")
                 {

@@ -32,6 +32,7 @@ use crate::{log_debug, log_info, log_warning};
 
 mod journal;
 mod meals;
+mod pack;
 
 static LOG: Logger = Logger::new("sdvbot");
 
@@ -42,6 +43,8 @@ const SNACK_PRICE: i64 = 90;
 /// How early an errand sets off for a shop not yet open (hhmm): waiting at the door beats a long block started just
 /// before, which the errand would then cut short.
 const ERRAND_EARLY: i64 = 100;
+/// An errand that must begin within this many minutes goes before a block for a quest off the board.
+const PRESSED_MINUTES: i64 = 150;
 /// How long before a shop shuts its errand must be under way (hhmm).
 const ERRAND_ROOM: i64 = 300;
 /// Seconds a notice with nothing to choose may stay before it is closed rather than clicked.
@@ -59,6 +62,8 @@ const MENU_PATIENCE: f64 = 45.0;
 /// Seconds frozen in the Mines before being freed (a swing takes under half a second; one a monster's hit cut off
 /// never ends).
 const MINE_PATIENCE: f64 = 1.2;
+/// Real seconds a farmer who is eating is left to it before being taken for stuck.
+const EATING_PATIENCE: f64 = 45.0;
 
 /// The game, shared with the supervisor (which pings it) and with tests (which read what their fake game was asked).
 pub type SharedGame = Rc<RefCell<dyn Game>>;
@@ -174,6 +179,8 @@ impl Watchdog {
 
 /// Minutes of slack before a shop shuts under which its errand goes ahead of nearer ones.
 const URGENT_MINUTES: i64 = 120;
+/// Steps a quest's errand counts as nearer than it is.
+const QUEST_AHEAD: i64 = 90;
 
 pub struct Bot {
     pub game: SharedGame,
@@ -324,9 +331,11 @@ impl Bot {
             if self.step_limit.is_some_and(|limit| self.steps > limit) {
                 return Err(BotError::Stuck(format!("{} looks without finishing", self.steps - 1)));
             }
+            let began = self.now();
             let raw = self.game.borrow_mut().state()?;
             let world = World::parse(&raw);
             let wait = self.step(world)?;
+            self.stalls.took(self.now() - began);
             if wait > 0.0 {
                 (self.sleeper)(wait)?;
             }
@@ -352,6 +361,11 @@ impl Bot {
             } else if world.menu.is_some() || world.event.is_some() {
                 self.new_day_looks = 0;
                 self.frozen_since = None;
+                // on a festival's ground the errand in hand is the festival, whatever the day's plan was
+                if crate::tasks::fest::known(&world) && !self.current.as_ref().is_some_and(|t| t.name() == crate::tasks::fest::FAIR) {
+                    log_info!(LOG, "at the Fair: the errand in hand is the festival");
+                    self.current = Some(Box::new(crate::tasks::fest::Fair::default()));
+                }
                 self.with_ctx(&world, |task, ctx| task.and_then(|t| t.on_menu(ctx))).flatten().unwrap_or_else(|| menus::handle(&world))
             } else if let Some(step) = off_the_map(&world).or_else(|| self.jammed_walk(&world)).or_else(|| self.unstick(&world)) {
                 step
@@ -359,7 +373,9 @@ impl Bot {
                 step
             } else if let Some(step) = self.eat(&world) {
                 step
-            } else if let Some(step) = throw_away(&world) {
+            } else if let Some(step) = throw_away(&world, &self.progress.quests.kept()).or_else(|| meals::wear(&world)) {
+                step
+            } else if let Some(step) = self.read(&world) {
                 step
             } else {
                 if world.clock.day_number() != self.day {
@@ -376,6 +392,7 @@ impl Bot {
                 }
                 self.pick_task(&world);
                 self.chat_on_the_way(&world);
+                self.forage_on_the_way(&world);
                 if let Some(step) = self.leftover_fishing(&world) {
                     step
                 } else {
@@ -570,10 +587,16 @@ impl Bot {
         }
         self.last_achieved = None;
         // errands whose time has come go first, in the order they were planned
-        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later).into_iter().partition(|t| t.not_before().is_none_or(|at| now >= at - ERRAND_EARLY));
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.later).into_iter().partition(|t| !pack::too_early(t.as_ref(), now));
         self.later = waiting;
         for task in due.into_iter().rev() {
             self.queue.push_front(task);
+        }
+        // by the chest with errands waiting: what they will want out of it is taken along in one visit
+        if let Some(task) = self.pack(world) {
+            log_info!(LOG, "start: {}", task.name());
+            self.current = Some(task);
+            return;
         }
         // of the errands that can start now, the nearest goes first (one whose shop shuts soon before all)
         if !self.daylog.evening {
@@ -582,10 +605,30 @@ impl Bot {
                     self.queue.push_front(task);
                 }
             }
+            // the farm's round done and the journal's own errands walked: a quest off the board that takes a block
+            // of the day has its block now, and the town's errands after
+            let front = self.queue.front().map(|t| (t.name(), t.for_quest(), t.place()));
+            let farm = front.as_ref().is_some_and(|(name, quest, place)| *quest || pack::FARM_FIRST.iter().any(|f| name.starts_with(f)) || place.as_deref().is_some_and(|p| matches!(p, "Farm" | "FarmHouse")));
+            // (not with a shop about to shut on an errand waiting: the seeds are bought first)
+            let pressed = self.queue.iter().any(|t| t.start_by().is_some_and(|by| crate::world::minutes_of(by) - crate::world::minutes_of(now) < PRESSED_MINUTES));
+            if !farm && !pressed {
+                if let Some(data) = self.data.as_ref() {
+                    let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
+                    // (a block of the Mines until four left Clint's counter shut and the ore unbought)
+                    let shops = self.queue.iter().chain(self.later.iter()).filter(|t| !t.for_quest()).filter_map(|t| t.start_by()).min();
+                    if let Some((task, label)) = plan::urgent_block(&inputs, &mut self.daylog, shops) {
+                        log_info!(LOG, "next: {label} (for a quest off the board, ahead of the errands)");
+                        self.block = Some((label, now));
+                        self.current = Some(task);
+                        log_info!(LOG, "start: {}", self.current.as_ref().map(|t| t.name()).unwrap_or_default());
+                        return;
+                    }
+                }
+            }
         }
         // a queued errand that cannot start yet waits
         while let Some(task) = self.queue.pop_front() {
-            if task.not_before().is_some_and(|at| now < at - ERRAND_EARLY) && !self.daylog.evening {
+            if pack::too_early(task.as_ref(), now) && !self.daylog.evening {
                 log_info!(LOG, "later: {}", task.name());
                 self.later.push(task);
                 continue;
@@ -600,7 +643,11 @@ impl Bot {
                 self.storage = None;
             }
             // an errand that waits for a shop can run any time until the shop shuts: blocks need only end in time for it
-            let cap = self.later.iter().filter_map(|t| t.deadline().map(|d| d - ERRAND_ROOM).max(t.not_before())).min();
+            // (errands that turned out to have nothing to do hold no block to their hours)
+            let mut later = std::mem::take(&mut self.later);
+            self.with_ctx(world, |_, ctx| later.retain(|t| !t.pointless(ctx)));
+            self.later = later;
+            let cap = pack::block_cap(&self.later);
             // villagers that failed a visit a moment ago are left out of the next round too
             self.refresh_unreachable(world);
             let Some(data) = self.data.as_ref() else { return };
@@ -625,70 +672,6 @@ impl Bot {
         }
         if let Some(task) = &self.current {
             log_info!(LOG, "start: {}", task.name());
-        }
-    }
-
-    /// The queued errand to do next: of those that can start now, the one whose place is the fewest steps away
-    /// (errands without a place are done where the farmer stands), unless one must start soon to be done before its
-    /// shop shuts. Ties keep the planned order.
-    fn nearest_errand(&mut self, world: &World) -> Option<usize> {
-        let now = world.clock.time;
-        let here = world.player.location.clone();
-        let pos = world.player.pos();
-        let mut best: Option<(i64, usize)> = None;
-        let mut costs: Vec<String> = Vec::new();
-        for (i, task) in self.queue.iter().enumerate() {
-            if task.not_before().is_some_and(|at| now < at - ERRAND_EARLY) {
-                continue;
-            }
-            // (one that depends on the errands before it waits for them all)
-            if task.keeps_order() && i > 0 {
-                continue;
-            }
-            // (priced for when the errand can start: a shop's door is shut before it opens, which is no reason to
-            // count the shop as out of reach)
-            let at = now.max(task.not_before().unwrap_or(now));
-            let steps = match task.place() {
-                Some(place) if place != here => {
-                    let way = self.maps.way(&mut *self.game.borrow_mut(), &here, pos, &crate::nav::travel::Goal::location(&place), at, &|_| true).ok().flatten();
-                    way.map_or(crate::nav::travel::NO_WAY, |w| w.steps)
-                }
-                _ => 0,
-            };
-            // (a shop that shuts within two hours of the walk there comes first; one with no way there never does)
-            let walk = crate::nav::travel::minutes(steps);
-            let urgent = steps < crate::nav::travel::NO_WAY && task.start_by().is_some_and(|d| crate::world::minutes_of(d) - crate::world::minutes_of(now) - walk < URGENT_MINUTES);
-            // (the farm's chores come before all, then the journal's errands, then the rest by the walk)
-            // (the seeds too: a day's planting lost is a day's growth lost, and a round of quest visits can take all day)
-            let farm = |n: String| n.starts_with("chores") || n.starts_with("buy and plant") || n.starts_with("read the mail");
-            let first = farm(task.name()) || task.for_quest() && steps < crate::nav::travel::NO_WAY && !self.queue.iter().any(|t| farm(t.name()) && t.not_before().is_none_or(|at| now >= at - ERRAND_EARLY));
-            let key = if urgent { steps - crate::nav::travel::NO_WAY * 2 } else if first { steps - crate::nav::travel::NO_WAY } else { steps };
-            costs.push(format!("{}={}", task.name().chars().take(24).collect::<String>(), steps));
-            if best.is_none_or(|(b, _)| key < b) {
-                best = Some((key, i));
-            }
-        }
-        if costs.len() > 1 {
-            log_info!(LOG, "errands from {here}: {}", costs.join(", "));
-        }
-        best.map(|(_, i)| i)
-    }
-
-    /// A villager close by who still wants today's talk: a word with them before the task goes on.
-    fn chat_on_the_way(&mut self, world: &World) {
-        let Some(task) = self.current.as_ref() else { return };
-        let near = |b: &crate::world::Being| b.villager && crate::world::map::distance((b.x, b.y), world.player.pos()) <= crate::tasks::social::PASSING;
-        if task.fishes() || !world.free() || world.clock.festival.is_some() || task.name().starts_with("visit ") || !world.here.npcs.iter().any(near) {
-            return;
-        }
-        let Ok(npcs) = self.maps.npcs(&mut *self.game.borrow_mut(), 5.0) else { return };
-        let Some(data) = self.data.as_ref() else { return };
-        let Some(visit) = crate::tasks::social::passer_by(world, data, &self.progress, &npcs, &self.chatted) else { return };
-        self.chatted.insert(visit.npc.clone());
-        log_info!(LOG, "on the way: a word with {} (gift {:?})", visit.npc, visit.gift);
-        let until = crate::world::time_of(crate::world::minutes_of(world.clock.time) + crate::tasks::social::PASSING_MINUTES);
-        if let Some(then) = self.current.take() {
-            self.current = Some(Box::new(crate::tasks::Interrupt { first: Some(Box::new(crate::tasks::social::Social::new(vec![visit], until))), then }));
         }
     }
 
@@ -850,7 +833,9 @@ impl Bot {
         let now = self.now();
         let since = *self.frozen_since.get_or_insert(now);
         // a monster's hit can leave a swing unfinished, and monsters do not wait (but a meal takes a few seconds)
-        let patience = if world.here.mine_level > 0 && !p.eating { self.args.unstick_after.min(MINE_PATIENCE) } else { self.args.unstick_after };
+        // (and a stardrop far longer: the one in the chest on floor 100 was "freed" ten seconds into being eaten, and
+        // its thirty-four points of energy for good never came)
+        let patience = if p.eating { self.args.unstick_after.max(EATING_PATIENCE) } else if world.here.mine_level > 0 { self.args.unstick_after.min(MINE_PATIENCE) } else { self.args.unstick_after };
         if now - since < patience {
             return None;
         }
@@ -950,11 +935,12 @@ fn off_the_map(world: &World) -> Option<Step> {
 }
 
 /// Junk takes a slot and needs no walk to be rid of: thrown away as soon as the hands are free.
-fn throw_away(world: &World) -> Option<Step> {
+/// (Never what a quest asks for: Evelyn's Joja Cola, bought at the counter, was in the bin before the door.)
+fn throw_away(world: &World, asked: &[(String, i64)]) -> Option<Step> {
     if !world.free() || world.player.walking || !world.fishing.phase.is_empty() {
         return None;
     }
-    let slots: Vec<i64> = world.items().filter(|i| crate::plan::keep::junk(i)).map(|i| i.slot).collect();
+    let slots: Vec<i64> = world.items().filter(|i| crate::plan::keep::junk(i) && !asked.iter().any(|(id, _)| id == i.bare_id())).map(|i| i.slot).collect();
     (!slots.is_empty()).then(|| Step::act("trash", json!({ "slots": slots })))
 }
 

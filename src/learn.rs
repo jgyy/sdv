@@ -31,12 +31,15 @@ pub const CHOICES: [(&str, f64, &[f64]); 7] = [
     ("fish_bias", 1.0, &[0.8, 1.0, 1.3]),
     ("mine_bias", 1.0, &[0.8, 1.0, 1.3]),
     ("social_bias", 1.0, &[0.8, 1.0, 1.3]),
-    // how many plot tiles per 1,000g the plot may grow to
-    ("plot_growth", 1.0, &[0.6, 1.0, 1.5]),
+    // how many plot tiles per 100g the plot may grow to
+    // (the low settings of these three starved the farm: seeds are the one thing that doubles gold in a week, and a
+    // first-year farm with forty tiles earned a few hundred gold a day)
+    ("plot_growth", 1.5, &[1.0, 1.5, 2.0]),
     // share of the money spent on seeds at a season's start
-    ("seed_budget", 0.5, &[0.35, 0.5, 0.7]),
+    ("seed_budget", 0.65, &[0.5, 0.65, 0.8]),
     // tiles of farmland watered by hand before sprinklers
-    ("hand_water_cap", 60.0, &[40.0, 60.0, 90.0]),
+    // (a hundred by hand was three hours of every morning and half the day's strength)
+    ("hand_water_cap", 45.0, &[30.0, 45.0, 60.0]),
 ];
 
 /// The settings in force.

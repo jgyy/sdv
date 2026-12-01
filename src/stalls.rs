@@ -39,13 +39,18 @@ pub struct Stalls {
 
 /// Idle this long (real seconds) is worth a line.
 pub const IDLE_SECS: f64 = 5.0;
+/// One look at the game, with what the bot decided and did about it, taking this long (real seconds) is worth a line:
+/// the game's clock runs on meanwhile.
+pub const SLOW_SECS: f64 = 1.0;
 
 impl Stalls {
     /// Each look at the game. Waiting on purpose does not count: fishing, a menu or cutscene on screen, the night.
     pub fn look(&mut self, now: f64, world: &World, task: &str) {
         let p = &world.player;
         // (a walk that cannot move is a warp's fade: the clock stands still meanwhile)
-        let excused = world.menu.is_some() || world.event.is_some() || !world.fishing.phase.is_empty() || !world.ready || p.eating || world.clock.time >= 2400 || !p.can_move;
+        let excused = world.menu.is_some() || world.event.is_some() || !world.fishing.phase.is_empty() || !world.ready || p.eating || world.clock.time >= 2400 || !p.can_move
+            // (standing in the bathhouse's water is the soak itself)
+            || p.location == crate::tasks::upkeep::POOL.0;
         let here = (p.location.clone(), p.pos());
         // (a tool swing on one tile after another, the chores' hoe, seeds and can, is work, not a stall)
         let walking = !excused && p.walking && !p.using_tool;
@@ -70,6 +75,21 @@ impl Stalls {
             self.idle = idle.then(|| (here.0.clone(), here.1, now));
         }
         self.task = task.to_string();
+    }
+
+    /// One look and what followed from it took `secs`: a long one is written down with how much of it was spent
+    /// waiting for the game's answers (the rest was the bot's own thinking).
+    pub fn took(&mut self, secs: f64) {
+        let Ok(mut waited) = crate::client::WAITED.lock() else { return };
+        let (micros, requests, slowest, worst) = std::mem::take(&mut *waited);
+        let (asked, worst_secs) = (micros as f64 / 1e6, worst as f64 / 1e6);
+        // (the fishing minigame is played frame by frame inside one look: hundreds of quick requests are no stall. A
+        // look is slow when the bot's own thinking took long, one answer did, or the answers on the whole did)
+        let slow = secs - asked > SLOW_SECS / 2.0 || worst_secs > SLOW_SECS / 2.0 || asked / requests.max(1) as f64 > 0.05;
+        if secs > SLOW_SECS && slow {
+            self.stalls += 1;
+            log_warning!(LOG, "slow: a look took {secs:.1}s ({requests} requests took {:.1}s of it, the slowest {slowest} {:.1}s) during \"{}\" (last action {})", asked, worst_secs, self.task, self.last);
+        }
     }
 
     /// Items worth watching (what the quests wait for): one that leaves the pack is written down with what was going on,

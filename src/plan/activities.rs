@@ -48,6 +48,69 @@ pub const FLEETING_FISH: f64 = 1.3;
 pub const FISHING_MINUTES: i64 = 180;
 /// A forage round while a bundle waits for the season's wild things.
 pub const BUNDLE_FORAGE: f64 = 0.85;
+/// A purse lighter than this is what everything waits on: seeds (the one thing that doubles gold in a week), a sword,
+/// the bigger backpack, ore for sprinklers. Until it fills, the hours go to what pays at once: fishing the richest
+/// water is worth this much an hour, and the round of visits (friendship has years; nothing else can start without
+/// gold) is made only every third day.
+pub const POOR: i64 = 10_000;
+pub const POOR_FISHING: f64 = 1.5;
+pub const POOR_VISITS_EVERY: i64 = 3;
+
+/// The outdoor place a location belongs to (a shop or house stands in one), for "is the farmer there already".
+pub fn region(location: &str) -> &str {
+    match location {
+        "Mine" | "AdventureGuild" | "ScienceHouse" | "Tent" | "Railroad" | "BathHouse_Entry" | "BathHouse_Pool" => "Mountain",
+        "FishShop" | "ElliottHouse" => "Beach",
+        "AnimalShop" | "WizardHouse" | "LeahHouse" | "Woods" => "Forest",
+        "SeedShop" | "Saloon" | "Blacksmith" | "ArchaeologyHouse" | "CommunityCenter" | "JojaMart" | "Hospital" | "ManorHouse" | "SamHouse" | "HaleyHouse" | "JoshHouse" | "Trailer" => "Town",
+        _ if location.starts_with("UndergroundMine") => "Mountain",
+        other => other,
+    }
+}
+
+/// Is gold what the farm is short of?
+pub fn poor(world: &World) -> bool {
+    world.player.money < POOR + seed_fund(&world.clock)
+}
+
+/// Gold not to be touched around the turn of a season: the next season's seeds. A hundred tiles of cranberries are
+/// twenty-four thousand gold on the first of fall and pay it back three times over; the first ten thousand of a
+/// summer's end went to the Vault, an axe and a crab pot the day they were reached.
+pub fn seed_fund(clock: &crate::world::Clock) -> i64 {
+    let (ending, begun) = (clock.days_left() <= 7, clock.day <= 2);
+    match clock.season {
+        Season::Summer if ending => 20_000,
+        Season::Fall if begun => 20_000,
+        Season::Winter if ending => 8_000,
+        Season::Spring if begun || ending => 8_000,
+        Season::Summer if begun => 8_000,
+        _ => 0,
+    }
+}
+
+/// A soak in the bathhouse: below this share of energy (or six tenths of health), what it is worth, and the day the
+/// way to it opens (the third of the first summer).
+pub const SPA_ENERGY: f64 = 0.35;
+pub const SPA_VALUE: f64 = 2.2;
+pub const RAILROAD_DAY: i64 = 31;
+
+/// A meal at the Saloon: below this share of energy, what it is worth an hour, the gold left in the purse after it,
+/// the most salads at a sitting, and what a salad costs and gives.
+pub const MEAL_ENERGY: f64 = 0.25;
+pub const MEAL_VALUE: f64 = 2.0;
+pub const MEAL_PURSE: i64 = 250;
+pub const MEAL_MOST: i64 = 2;
+pub const SALAD_COST: i64 = 220;
+pub const SALAD_ENERGY: f64 = 113.0;
+/// The salad.
+pub const SALAD: &str = "(O)196";
+
+/// A forage round while the bushes hang full (salmonberries in spring, blackberries in fall): food for the Mines for
+/// the picking, a few days a year.
+pub const BERRY_FORAGE: f64 = 2.0;
+
+/// The bathhouse is not set off for after this (hhmm).
+const SPA_LATEST: i64 = 1630;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -57,6 +120,10 @@ pub enum Kind {
     Social(Vec<Visit>),
     Forage(Vec<String>),
     Lumber,
+    /// a soak in the bathhouse's pool: energy and health back
+    Spa,
+    /// a meal at the Saloon: so many salads bought and eaten, for the energy
+    Meal(i64),
     /// a day in the desert: Sandy's gift, her seeds, the pond's fish wanted
     /// `skull`: a look into the Skull Cavern (the Skull Key's quest is done by walking in)
     /// `dive`: a mine floor to dive to in the Skull Cavern (Qi's challenge asks for its 25th, floor 145)
@@ -71,6 +138,8 @@ impl Kind {
             Kind::Social(_) => "social",
             Kind::Forage(_) => "forage",
             Kind::Lumber => "lumber",
+            Kind::Spa => "spa",
+            Kind::Meal(_) => "meal",
             Kind::Desert { .. } => "desert",
         }
     }
@@ -97,6 +166,8 @@ impl Activity {
             Kind::Social(v) => format!("visit {} villagers", v.len()),
             Kind::Forage(r) => format!("forage {}", r.join("/")),
             Kind::Lumber => "clear the farm".to_string(),
+            Kind::Spa => "soak in the bathhouse".to_string(),
+            Kind::Meal(n) => format!("a meal of {n} at the Saloon"),
             Kind::Desert { .. } => "a day in the desert".to_string(),
         }
     }
@@ -151,6 +222,12 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         let mut targets = progress.fish.missing.clone();
         targets.extend(progress.quests.kept().into_iter().filter(|(id, n)| data.fish.get(id).is_some() && world.count(id) < *n).map(|(id, _)| id));
         let wanted = data.fish.today_by_location(&targets, &world.clock, level.fishing, until);
+        // what each water pays: the mean price of what bites there now
+        let pay = |place: &str| -> f64 {
+            let prices: Vec<i64> = data.fish.0.values().filter(|f| !f.legendary && !f.trap && f.bites(place, &world.clock, level.fishing)).map(|f| data.objects.price(&f.id)).collect();
+            prices.iter().sum::<i64>() as f64 / prices.len().max(1) as f64
+        };
+        let richest = FISHING_PLACES.iter().map(|p| pay(p)).fold(1.0, f64::max);
         for place in FISHING_PLACES {
             if place == "Woods" && !progress.has("beenToWoods") || calendar::festival_at(&world.clock, place) {
                 continue;
@@ -164,6 +241,10 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
             // a missing fish with a narrow window, biting right now, is not left for another year
             let now = wanted.get(place).is_some_and(|f| f.iter().any(|id| data.fish.get(id).is_some_and(|f| f.fleeting() && f.bites(place, &world.clock, level.fishing))));
             let v = if now { v.max(FLEETING_FISH) } else { v };
+            // short of gold: the richest water is fished for what it pays (the water at hand counts for a quarter
+            // more: the walk to another is half an hour of the block)
+            let near = if region(&world.player.location) == place { 1.25 } else { 1.0 };
+            let v = if poor(world) { v.max(POOR_FISHING * (pay(place) / richest * near).min(1.25)) } else { v };
             out.push(Activity { kind: Kind::Fish(place.to_string()), value: v, hours: 3.0, from: 600, to: 2400 });
         }
     }
@@ -231,6 +312,8 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let v = forage_wanted.min(6.0) * 0.1 * per("shipped") * SCARCE + gold(150.0, knobs) + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 };
     // an open bundle waiting for this season's wild things: worth a round while they are about
     let v = if bundle_forage(world, data, progress) { v.max(BUNDLE_FORAGE) } else { v };
+    let berries = matches!((world.clock.season, world.clock.day), (Season::Spring, 15..=18) | (Season::Fall, 8..=11));
+    let v = if berries { v.max(BERRY_FORAGE) } else { v };
     let mut round: Vec<String> = FORAGE_ROUND.iter().filter(|l| !calendar::festival_at(&world.clock, l)).map(|s| s.to_string()).collect();
     // the Secret Woods' mushrooms and ferns, once the way is open
     if progress.has("beenToWoods") {
@@ -257,6 +340,22 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // (a block on the farm's debris may run into the evening: the farmer is home by then)
     let (hours, to) = if wants_coop { (4.0, 2200) } else { (1.5, 2100) };
     out.push(Activity { kind: Kind::Lumber, value: need + if level.foraging < 10 { per("farmer_level") * 0.3 } else { 0.0 }, hours, from: 600, to });
+    // worn out or hurt with day left: a soak in the bathhouse (the railroad's landslide clears on the third of the
+    // first summer) gives it all back for the walk there, and the Mines are next door
+    let spent = world.player.energy() < SPA_ENERGY || world.player.health * 10 < world.player.max_health * 6;
+    // (not late in the day: the walk there and back is two hours and more from the valley's far ends. A soak at six
+    // in the evening was followed by a walk to the beach that left ten minutes to fish, and a full bar of energy
+    // went to bed)
+    if spent && world.clock.days_played >= RAILROAD_DAY && world.clock.time <= SPA_LATEST && !calendar::festival_at(&world.clock, "Mountain") {
+        out.push(Activity { kind: Kind::Spa, value: SPA_VALUE, hours: 3.0, from: 600, to: 2200 });
+    }
+    // the day's strength spent with hours of it left: a meal at the Saloon. A salad is 113 points of energy for 220g,
+    // and fifteen casts of the rod (or two floors of the Mines) come of it: the gold is back by night threefold
+    let short = world.player.max_stamina - world.player.stamina;
+    let helpings = ((short / SALAD_ENERGY) as i64).min((world.player.money - MEAL_PURSE) / SALAD_COST).min(MEAL_MOST);
+    if world.player.energy() < MEAL_ENERGY && helpings >= 1 && (1100..=2100).contains(&world.clock.time) && !calendar::festival_at(&world.clock, "Town") {
+        out.push(Activity { kind: Kind::Meal(helpings), value: MEAL_VALUE, hours: 2.0, from: 1100, to: 2300 });
+    }
     crate::plan::quests::boost(&mut out, world, data, progress);
     out.sort_by(|a, b| b.value.total_cmp(&a.value));
     out

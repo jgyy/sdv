@@ -250,7 +250,15 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
                 "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386") && i.stack >= 5 || matches!(i.bare_id(), "80" | "82")) && world.count("382") > 0,
                 _ => !keep(i) && takes(&m.name, i),
             };
-            let input = world.items().filter(|i| fits(i)).max_by_key(|i| i.price);
+            // (a furnace smelts ore before it refines quartz: quartz is the dearer of the two, and a pack that picked
+            // some up every day in the Mines kept the ore, and the journal's copper bar, waiting for good; copper first
+            // while no copper bar is carried)
+            let rank = |i: &Item| match (m.name.as_str(), i.bare_id()) {
+                ("Furnace", "378") if world.count("334") == 0 => 2,
+                ("Furnace", "378" | "380" | "384" | "386") => 1,
+                _ => 0,
+            };
+            let input = world.items().filter(|i| fits(i)).max_by_key(|i| (rank(i), i.price));
             input.map(|i| (m, Some(i)))
         })
         .collect()
@@ -358,6 +366,9 @@ mod tests {
         forge.here.objects = World::parse(&json!({"here": {"objects": [{"x": 1, "y": 1, "name": "Furnace", "kind": "machine"}]}})).here.objects;
         assert!(machine_jobs(&forge, &|_| true).is_empty(), "no coal");
         forge.inventory.push(crate::world::Item::parse(&json!({"slot": 3, "id": "(O)382", "name": "Coal", "type": "object", "category": -15, "stack": 2})));
+        assert_eq!(machine_jobs(&forge, &|_| true)[0].1.unwrap().bare_id(), "378");
+        // quartz is dearer than copper ore, but the ore is smelted first
+        forge.inventory.push(crate::world::Item::parse(&json!({"slot": 4, "id": "(O)80", "name": "Quartz", "type": "object", "category": -2, "stack": 2, "price": 25})));
         assert_eq!(machine_jobs(&forge, &|_| true)[0].1.unwrap().bare_id(), "378");
     }
 }

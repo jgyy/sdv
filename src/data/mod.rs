@@ -49,6 +49,8 @@ pub struct ObjectInfo {
     /// the object's type: Basic, Arch, Minerals, Fish, Cooking, Crafting, Seeds, Ring, asdf ...
     pub kind: String,
     pub tags: Vec<String>,
+    /// the shops that sell it, with their price
+    pub shops: HashMap<String, i64>,
 }
 
 /// Data/Objects by bare id.
@@ -70,6 +72,7 @@ impl Objects {
                             edibility: o["edibility"].int_or(-300),
                             kind: o["type"].text(),
                             tags: o["tags"].strings(),
+                            shops: o["shops"].entries().map(|(shop, price)| (shop.clone(), price.int())).collect(),
                         },
                     )
                 })

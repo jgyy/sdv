@@ -150,7 +150,9 @@ impl Crops {
         self.0.values().find(|c| c.harvest == h)
     }
 
-    /// Crops whose seed `shop` sells that can still be harvested this season if planted today, best profit per tile first.
+    /// Crops whose seed `shop` sells that can still be harvested if planted today, best first: by the profit of one
+    /// tile for each day the crop holds it. (By the profit alone, corn won every summer day: eight ears into the fall
+    /// are 250g, a melon in twelve days is 170g, and then the tile is free for the fall's cranberries.)
     pub fn plantable(&self, shop: &str, season: Season, day: i64, speed: f64, quality: f64) -> Vec<(&CropInfo, f64)> {
         let mut out: Vec<(&CropInfo, f64)> = self
             .0
@@ -158,7 +160,7 @@ impl Crops {
             .filter_map(|c| {
                 let price = *c.shops.get(shop)?;
                 let days = c.days_available(season, day);
-                (c.harvests(days, speed) > 0).then(|| (c, c.profit(days, speed, quality, price)))
+                (c.harvests(days, speed) > 0).then(|| (c, c.profit(days, speed, quality, price) / days.max(1) as f64))
             })
             .collect();
         out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.seed.cmp(&b.0.seed)));

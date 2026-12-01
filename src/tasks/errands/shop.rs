@@ -71,18 +71,24 @@ fn walk_to_counter(location: &str, counter: Pos, front: Option<Pos>) -> GoTo {
     }
 }
 
+/// Tries at a counter that opens no shop, and the game's frames between them (about half an hour of the game in all).
+const COUNTER_TRIES: i64 = 12;
+const COUNTER_TICKS: i64 = 90;
+
 pub struct Shopping {
     pub shop: &'static Shop,
     pub wants: Vec<Want>,
     goto: Option<GoTo>,
     tries: i64,
+    /// the game's frame at the last try
+    tried_at: i64,
     finished: bool,
     pub bought: Vec<(String, i64)>,
 }
 
 impl Shopping {
     pub fn new(shop_id: &str, wants: Vec<Want>) -> Option<Shopping> {
-        Some(Shopping { shop: calendar::shop(shop_id)?, wants, goto: None, tries: 0, finished: false, bought: Vec::new() })
+        Some(Shopping { shop: calendar::shop(shop_id)?, wants, goto: None, tries: 0, tried_at: 0, finished: false, bought: Vec::new() })
     }
 
     fn counter(&self, ctx: &mut Ctx) -> Option<Pos> {
@@ -179,9 +185,9 @@ impl Task for Shopping {
             return wait;
         }
         if !self.shop.open_at(&ctx.world.clock) {
-            // not open yet today: wait for it (the bot only starts this early when nothing else is left to do)
+            // not open yet today: wait for it at its door
             let opens_later = ctx.world.clock.time < self.shop.open && self.shop.open_at(&crate::world::Clock { time: self.shop.open, ..ctx.world.clock.clone() });
-            return if opens_later { Step::Wait(1.0) } else { Step::Fail(format!("{} is closed", self.shop.id)) };
+            return if opens_later { crate::tasks::wait_at_door(ctx, &mut self.goto, self.shop.location) } else { Step::Fail(format!("{} is closed", self.shop.id)) };
         }
         if ctx.mem.given_up(&format!("shop:{}", self.shop.id)) {
             return Step::Fail(format!("{} did not open today", self.shop.id));
@@ -194,8 +200,14 @@ impl Task for Shopping {
                 Err(e) => return Step::Fail(e.0),
             };
             if at_counter(w.player.pos(), counter, front) {
+                // (the shopkeeper may be a few minutes late to the counter: Willy walks in from his pier at nine, and
+                // three tries in the first second of the hour gave the errand up after a two hours' wait at his door)
+                if self.tries > 0 && w.tick - self.tried_at < COUNTER_TICKS {
+                    return Step::Wait(0.3);
+                }
+                self.tried_at = w.tick;
                 self.tries += 1;
-                if self.tries > 3 {
+                if self.tries > COUNTER_TRIES {
                     ctx.mem.failed(&format!("shop:{}", self.shop.id), 1);
                     return Step::Fail(format!("{} did not open (shopkeeper away?)", self.shop.id));
                 }
@@ -219,6 +231,47 @@ impl Task for Shopping {
             }
             other => other,
         }
+    }
+}
+
+/// Eat what is carried of one dish until the farmer's strength is back (or the dish is gone): the meal bought at the
+/// Saloon when the day's energy is spent.
+pub struct Feast {
+    pub id: String,
+    /// energy one helping gives (no more is eaten once less than that is missing)
+    pub gives: f64,
+    pub eaten: i64,
+}
+
+impl Feast {
+    pub fn new(id: &str, gives: f64) -> Feast {
+        Feast { id: id.to_string(), gives, eaten: 0 }
+    }
+}
+
+impl Task for Feast {
+    fn name(&self) -> String {
+        "eat a meal".to_string()
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        Some(self.eaten)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        let p = &ctx.world.player;
+        if p.eating || p.using_tool || !p.can_move {
+            return Step::Wait(0.2);
+        }
+        let Some(dish) = ctx.world.items().find(|i| i.is(&self.id)) else { return Step::Done };
+        if p.max_stamina - p.stamina < self.gives * 0.8 || self.eaten >= 12 {
+            return Step::Done;
+        }
+        // (the first order takes the dish in hand, the second eats it)
+        if p.slot == dish.slot {
+            self.eaten += 1;
+        }
+        Step::act("eat", json!({"slot": dish.slot}))
     }
 }
 
@@ -281,7 +334,7 @@ impl Task for Service {
         }
         if !self.shop.open_at(&ctx.world.clock) {
             let opens_later = ctx.world.clock.time < self.shop.open && self.shop.open_at(&crate::world::Clock { time: self.shop.open, ..ctx.world.clock.clone() });
-            return if opens_later { Step::Wait(1.0) } else { Step::Fail(format!("{} is closed", self.shop.id)) };
+            return if opens_later { crate::tasks::wait_at_door(ctx, &mut self.goto, self.shop.location) } else { Step::Fail(format!("{} is closed", self.shop.id)) };
         }
         let w = ctx.world;
         let grid = match ctx.grid(self.shop.location) {
@@ -350,7 +403,7 @@ impl Task for Collect {
         }
         // the door is locked until Clint opens
         if w.clock.time < self.shop.open {
-            return Step::Wait(1.0);
+            return crate::tasks::wait_at_door(ctx, &mut self.goto, self.shop.location);
         }
         if self.tries > 4 {
             return Step::Fail("Clint did not hand the tool over".to_string());

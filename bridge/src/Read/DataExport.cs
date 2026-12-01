@@ -44,6 +44,7 @@ namespace SdvBotBridge
 
         private static JObject Objects()
         {
+            var prices = ShopPrices();
             var o = new JObject();
             foreach (var pair in Game1.objectData)
             {
@@ -56,6 +57,8 @@ namespace SdvBotBridge
                     ["edibility"] = d.Edibility,
                     ["type"] = d.Type,
                     ["tags"] = new JArray(d.ContextTags ?? new List<string>()),
+                    // (where it is sold and for how much: what a delivery asks for can sometimes simply be bought)
+                    ["shops"] = prices.TryGetValue(pair.Key, out var shops) ? JObject.FromObject(shops) : new JObject(),
                 };
             }
             return Wrap(o);
@@ -84,6 +87,20 @@ namespace SdvBotBridge
                         {
                             continue;
                         }
+                    }
+                    // (what the counter really asks: the entry's own modifiers, then the shop's (Pierre doubles every
+                    // price his list gives outright: sunflower seeds are listed at 100 and sold at 200))
+                    try
+                    {
+                        float asked = price;
+                        if (item.PriceModifiers != null && item.PriceModifiers.Count > 0)
+                            asked = Utility.ApplyQuantityModifiers(asked, item.PriceModifiers, item.PriceModifierMode);
+                        if (!item.IgnoreShopPriceModifiers && shop.Value.PriceModifiers != null && shop.Value.PriceModifiers.Count > 0)
+                            asked = Utility.ApplyQuantityModifiers(asked, shop.Value.PriceModifiers, shop.Value.PriceModifierMode);
+                        price = (int)Math.Round(asked);
+                    }
+                    catch (Exception)
+                    {
                     }
                     if (!prices.TryGetValue(bare, out var byShop))
                         prices[bare] = byShop = new Dictionary<string, int>();

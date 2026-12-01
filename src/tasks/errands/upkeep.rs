@@ -157,6 +157,9 @@ impl Task for Sleep {
     }
 }
 
+/// Slots the pack still holds after the evening's tidying, at most (the tools alone are eight).
+const EVENING_CARRIED: i64 = 10;
+
 /// Chests one fetch visits at most: one for every chest the farm may have, and one over.
 const FETCH_PASSES: i64 = 6;
 
@@ -211,6 +214,9 @@ impl Task for Mailbox {
     }
 }
 
+/// Where the day the Queen of Sauce was last watched is noted.
+pub const WATCHED: &str = "tv_watched";
+
 /// Watch the Queen of Sauce (a new recipe on Sundays, a repeat on Wednesdays): stand near the television, switch it on,
 /// choose the channel and let the show run.
 pub struct WatchTv {
@@ -255,6 +261,9 @@ impl Task for WatchTv {
         let menu = ctx.world.menu.as_ref()?;
         let show = menu.responses.iter().find(|r| r.text.contains("Queen of Sauce") || r.key == "The")?;
         self.answered = true;
+        // (noted: a day planned anew after this does not walk home to watch it again)
+        ctx.mem.note(WATCHED, json!(ctx.mem.day));
+        ctx.mem.save();
         Some(Step::act("answer", json!({ "key": show.key })))
     }
 
@@ -353,6 +362,57 @@ impl Task for Visit {
             return wait;
         }
         self.goto.step(ctx)
+    }
+}
+
+/// Where the farmer soaks: in the bathhouse's pool, north of the Mountain past the railroad.
+pub const POOL: (&str, Pos) = ("BathHouse_Pool", (12, 15));
+
+/// A soak in the bathhouse's pool: standing still in its water gives back energy and health, a point of each ten times
+/// a second. (The way there opens on the third of the first summer.)
+pub struct Soak {
+    goto: Option<GoTo>,
+    until: i64,
+    /// energy and health when the farmer stepped in
+    before: Option<(f64, i64)>,
+    gained: i64,
+}
+
+impl Soak {
+    pub fn new(until: i64) -> Soak {
+        Soak { goto: None, until, before: None, gained: 0 }
+    }
+}
+
+impl Task for Soak {
+    fn place(&self) -> Option<String> {
+        Some(POOL.0.to_string())
+    }
+
+    fn name(&self) -> String {
+        "soak in the bathhouse".to_string()
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        Some(self.gained)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let p = &ctx.world.player;
+        if p.location == POOL.0 && p.pos() == POOL.1 {
+            let (energy, health) = *self.before.get_or_insert((p.stamina, p.health));
+            self.gained = (p.stamina - energy) as i64 + p.health - health;
+            let full = p.stamina >= p.max_stamina - 1.0 && p.health >= p.max_health;
+            if full || ctx.world.clock.time >= self.until {
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "soaked: energy {energy:.0} -> {:.0}, health {health} -> {}", p.stamina, p.health);
+                return Step::Done;
+            }
+            return Step::Wait(1.0);
+        }
+        walk(&mut self.goto, ctx, || GoTo::tile(POOL.0, POOL.1)).unwrap_or(Step::Wait(0.0))
     }
 }
 
@@ -510,6 +570,10 @@ impl Task for Tidy {
                     self.stage = None;
                     self.stored = true;
                     if let Some(first) = chest {
+                        // in the evening everything the chest can hold for the pack goes into it (tools, seeds, bait
+                        // and food stay): a pack that starts the day half empty is not walked home at two in the
+                        // afternoon to be emptied, and what an errand needs it fetches as it sets off
+                        let room = if self.evening { room.max(ctx.world.player.backpack - EVENING_CARRIED) } else { room };
                         if ctx.world.free_slots() < room {
                             let slots = self.keep.store_slots(ctx.world, room);
                             // each with its own kind, a chest at a time
@@ -623,6 +687,10 @@ impl Task for Fetch {
 
     fn name(&self) -> String {
         "fetch from the chest".to_string()
+    }
+
+    fn wants(&self) -> Vec<(String, i64)> {
+        self.needs.clone()
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {

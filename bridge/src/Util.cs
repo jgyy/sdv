@@ -104,6 +104,9 @@ namespace SdvBotBridge
                 j["price"] = 0;
                 j["edibility"] = -300;
             }
+            // boots: what wearing them is worth (their defence and immunity together)
+            if (item is Boots boots)
+                j["wear"] = boots.defenseBonus.Value + boots.immunityBonus.Value;
             string tool = ToolKind(item);
             if (tool != null)
             {

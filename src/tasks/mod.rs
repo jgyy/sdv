@@ -12,6 +12,7 @@ pub mod menus;
 pub mod mine;
 pub mod plot;
 pub mod quest;
+pub mod fest;
 
 pub use errands::{bus, crabpot, craft, donate, livestock, shop, social, tapper, upkeep};
 
@@ -101,6 +102,18 @@ pub trait Task {
     fn on_menu(&mut self, _ctx: &mut Ctx) -> Option<Step> {
         None
     }
+
+    /// Has it turned out to have nothing to do (seeds to buy for a plot the chores found full)? Then it no longer
+    /// holds the day's blocks to its shop's hours.
+    fn pointless(&self, _ctx: &mut Ctx) -> bool {
+        false
+    }
+
+    /// What it will fetch from the chest on its way (bare id or negative category, how many): a farmer standing by
+    /// the chest with errands waiting takes it all along at once.
+    fn wants(&self) -> Vec<(String, i64)> {
+        Vec::new()
+    }
 }
 
 /// Grids and the world graph, fetched when first needed and again after the bot changes a location.
@@ -126,6 +139,8 @@ pub struct Maps {
     no_map: HashSet<String>,
     /// friendship points by villager: a private room's door ("Door Sebastian") opens to a friend of two hearts
     friends: HashMap<String, i64>,
+    /// a walk may go onto a festival's ground (the errand in hand is the festival itself)
+    pub to_festival: bool,
 }
 
 /// Game minutes a door that stayed shut is left out of routes.
@@ -200,7 +215,12 @@ impl Maps {
 
     /// Friendship points by villager, for the doors of their rooms.
     pub fn set_friends(&mut self, friends: HashMap<String, i64>) {
+        // (a room's door opened by a friendship made today: the maps drawn with it shut are drawn again)
+        let opened = friends.iter().any(|(name, points)| *points >= ROOM_FRIENDS && self.friends.get(name).is_some_and(|old| *old < ROOM_FRIENDS));
         self.friends = friends;
+        if opened {
+            self.stale.extend(self.grids.keys().cloned());
+        }
     }
 
     /// Forget every grid (a new day: crops grew, debris spawned, shops open again).
@@ -405,7 +425,8 @@ impl Ctx<'_> {
         let graph = self.graph()?;
         let clock = self.world.clock.clone();
         let shut = self.maps.shut_doors(clock.time);
-        let allowed = |l: &Link| !shut.contains(&(l.from.clone(), l.exit())) && !graph.leads_to_festival(&l.from, l.exit(), &clock) && !(l.from == start && back.is_some_and(|b| l.to == b));
+        let fest = self.maps.to_festival;
+        let allowed = |l: &Link| !shut.contains(&(l.from.clone(), l.exit())) && (fest || !graph.leads_to_festival(&l.from, l.exit(), &clock)) && !(l.from == start && back.is_some_and(|b| l.to == b));
         self.maps.way(self.game, start, pos, goal, clock.time, &allowed)
     }
 
@@ -450,6 +471,30 @@ pub fn busy(world: &World) -> Option<Step> {
         Some(Step::Wait(0.1))
     } else {
         None
+    }
+}
+
+/// Before a place opens: the wait is spent walking up to its door, not standing where the errand found the farmer
+/// (an errand begun an hour early stood that hour out on the farm, then walked an hour more). `goto` is the errand's
+/// own walk; it is left empty once the farmer stands at the door.
+pub fn wait_at_door(ctx: &mut Ctx, goto: &mut Option<GoTo>, location: &str) -> Step {
+    let here = ctx.world.player.location.clone();
+    if here == location {
+        return Step::Wait(1.0);
+    }
+    // (the same door every time: the links come in no fixed order)
+    let door = ctx.graph().ok().and_then(|g| g.links.values().flatten().filter(|l| l.to == location && l.door && l.from != location).map(|l| (l.from.clone(), l.exit())).min());
+    let Some((outside, at)) = door else { return Step::Wait(1.0) };
+    if here == outside && crate::world::map::distance(ctx.world.player.pos(), at) <= 2 {
+        *goto = None;
+        return Step::Wait(1.0);
+    }
+    match goto.get_or_insert_with(|| GoTo::next_to(&outside, at)).step(ctx) {
+        Step::Done | Step::Fail(_) => {
+            *goto = None;
+            Step::Wait(1.0)
+        }
+        other => other,
     }
 }
 
@@ -498,6 +543,10 @@ impl Task for Sequence {
     /// The earliest closing of any step still to do.
     fn deadline(&self) -> Option<i64> {
         self.tasks.iter().filter_map(|t| t.deadline()).min()
+    }
+
+    fn wants(&self) -> Vec<(String, i64)> {
+        self.tasks.iter().flat_map(|t| t.wants()).collect()
     }
 }
 
@@ -592,6 +641,10 @@ impl Task for Waits {
 
     fn deadline(&self) -> Option<i64> {
         self.task.deadline()
+    }
+
+    fn wants(&self) -> Vec<(String, i64)> {
+        self.task.wants()
     }
 }
 

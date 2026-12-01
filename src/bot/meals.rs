@@ -25,9 +25,12 @@ impl Bot {
         // what a bundle, a recipe or a friend is waiting for is not a snack (food for the Mines is)
         let keep = Keep::build(world, self.data.as_ref()?, &self.progress, self.storage.is_some());
         let spoken_for = |i: &Item| !keep.food.iter().any(|f| f == i.bare_id()) && keep.counts.get(i.bare_id()).is_some_and(|n| *n >= i.stack);
+        // (down the Mines the food carried for them is eaten for strength too: five bass at a hundred gold each were
+        // "no snack", kept from the shipping bin as the Mines' food, and carried out again by a farmer too tired to go on)
+        let below = world.here.mine_level > 0;
         let food = world
             .items()
-            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt { MEAL_PRICE } else { SNACK_PRICE }))
+            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt || below { MEAL_PRICE } else { SNACK_PRICE }))
             // the first of its kind is shipped, not eaten
             .filter(|i| dying || (i.stack >= 2 || !self.progress.shipped.is_missing(&i.id)) && !spoken_for(i))
             // hurt: what heals most; only tired: what is least missed
@@ -40,3 +43,37 @@ impl Bot {
         Some(Step::act("eat", json!({"slot": food.slot})))
     }
 }
+
+
+/// Boots carried that are better than the pair worn (the Mines' chests give some away): put on at once. Every point
+/// of defence is a point off every blow taken.
+pub(super) fn wear(world: &World) -> Option<Step> {
+    if !world.free() || world.player.walking || !world.fishing.phase.is_empty() {
+        return None;
+    }
+    if let Some(boots) = world.items().filter(|i| i.kind == ItemKind::Boots && i.wear > world.player.worn).max_by_key(|i| i.wear) {
+        log_info!(LOG, "putting on the {} (worth {}, worn {})", boots.name, boots.wear, world.player.worn);
+        return Some(Step::act("equip", json!({"slot": boots.slot})));
+    }
+    // (the pair taken off, no better than the one worn, is thrown away: it sells nowhere the bot goes, and holds a slot)
+    let old = world.items().find(|i| i.kind == ItemKind::Boots && world.player.worn < i64::MAX && i.wear <= world.player.worn)?;
+    Some(Step::act("trash", json!({"slots": [old.slot]})))
+}
+
+/// The game's categories of books: skill books (experience) and the books of powers.
+const BOOKS: [i64; 2] = [-102, -103];
+
+impl Bot {
+    /// A book in the pack is read at once: experience for a skill (the farmer's levels count towards Perfection), or
+    /// a power kept for good. (One the game will not have read, tried a few times, is left to be sold.)
+    pub(super) fn read(&mut self, world: &World) -> Option<Step> {
+        if !world.free() || world.player.walking || !world.fishing.phase.is_empty() || world.here.mine_level > 0 {
+            return None;
+        }
+        let book = world.items().find(|i| BOOKS.contains(&i.category) && !self.mem.given_up(&format!("read:{}", i.id)))?;
+        self.mem.failed(&format!("read:{}", book.id), 3);
+        log_info!(LOG, "reading {}", book.name);
+        Some(Step::act("use", json!({"slot": book.slot})))
+    }
+}
+

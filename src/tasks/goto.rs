@@ -614,7 +614,7 @@ impl GoTo {
             Err(e) => return Step::Fail(e.0),
         };
         // a festival's ground is out of bounds, to pass through or to go to
-        if calendar::festival_at(&ctx.world.clock, goal) {
+        if calendar::festival_at(&ctx.world.clock, goal) && !ctx.maps.to_festival {
             return Step::Fail(format!("{goal} is taken over by a festival"));
         }
         // the way the tiles make shortest: every location's exits priced by the steps really walked to them (a way in

@@ -55,8 +55,22 @@ impl Task for Forage {
                 other => return other,
             }
         }
-        let Some(location) = self.round.first().cloned() else { return Step::Done };
         let w = ctx.world;
+        // the nearest place of the round comes next: a round begun at the Mines starts on the Mountain, not with an
+        // hour's walk home to the place the list happens to begin with
+        let here = w.player.location.clone();
+        if self.round.first().is_some_and(|l| *l != here) {
+            let nearest = if self.round.contains(&here) {
+                Some(here)
+            } else {
+                self.round.iter().filter_map(|l| ctx.way_to(&crate::nav::travel::Goal::location(l)).ok().flatten().map(|way| (way.steps, l.clone()))).min().map(|(_, l)| l)
+            };
+            if let Some(l) = nearest {
+                self.round.retain(|r| *r != l);
+                self.round.insert(0, l);
+            }
+        }
+        let Some(location) = self.round.first().cloned() else { return Step::Done };
         if w.free_slots() == 0 {
             return Step::Done;
         }
@@ -87,6 +101,59 @@ impl Task for Forage {
         self.goto = Some(GoTo::next_to(&location, at));
         Step::Wait(0.0)
     }
+}
+
+/// One thing lying near the way (a leek by the path): walked up to and taken, in passing.
+pub struct Grab {
+    location: String,
+    at: Pos,
+    goto: Option<GoTo>,
+    tried: bool,
+}
+
+impl Grab {
+    pub fn new(location: &str, at: Pos) -> Grab {
+        Grab { location: location.to_string(), at, goto: None, tried: false }
+    }
+}
+
+impl Task for Grab {
+    fn name(&self) -> String {
+        "pick up what lies by the way".to_string()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        // (walked on into another place, taken already, or gone: back to what was being done)
+        let there = wayside(w).iter().any(|(at, _)| *at == self.at);
+        if w.player.location != self.location || !there || self.tried || w.free_slots() == 0 {
+            return Step::Done;
+        }
+        if distance(w.player.pos(), self.at) == 1 {
+            self.tried = true;
+            ctx.maps.touch(&self.location);
+            return interact(self.at, None);
+        }
+        match self.goto.get_or_insert_with(|| GoTo::next_to(&self.location, self.at)).step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            Step::Fail(_) => Step::Done,
+            other => other,
+        }
+    }
+}
+
+/// What may be picked up in passing here: wild things lying about, and what grows wild and ripe (the spring onions
+/// south of the forest): (where, what).
+pub fn wayside(w: &World) -> Vec<(Pos, String)> {
+    let lying = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| ((o.x, o.y), o.name.clone()));
+    let wild = w.here.dirt.iter().filter(|d| !w.here.farm && d.crop.as_ref().is_some_and(|c| c.ready && !c.dead)).map(|d| ((d.x, d.y), "wild crop".to_string()));
+    lying.chain(wild).collect()
 }
 
 /// What there is to gather here: wild items lying about, spring onions and the like grown wild, dig spots, and bushes

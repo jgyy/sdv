@@ -150,6 +150,8 @@ pub struct Item {
     pub level: i64,
     /// a weapon's mean damage per blow
     pub damage: i64,
+    /// boots: what wearing them is worth (defence and immunity together)
+    pub wear: i64,
     /// a watering can's water
     pub water: i64,
     pub water_max: i64,
@@ -191,6 +193,7 @@ impl Item {
             edibility: v["edibility"].int_or(-300),
             level: v["level"].int(),
             damage: v["damage"].int(),
+            wear: v["wear"].int(),
             water: v["water"].int(),
             water_max: v["water_max"].int(),
             bait: v["bait"].as_i64().filter(|n| *n >= 0),

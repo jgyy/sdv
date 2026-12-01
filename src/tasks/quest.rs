@@ -226,6 +226,49 @@ impl Task for Between {
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         self.task.on_menu(ctx)
     }
+
+    fn wants(&self) -> Vec<(String, i64)> {
+        self.task.wants()
+    }
+}
+
+/// A task behind a house door shut until `open`: the wait is spent walking up to that door (begun at eight, a call
+/// on Marnie found "no way" to her and was dropped for the day).
+pub struct Behind {
+    pub open: i64,
+    pub door: String,
+    pub task: Box<dyn Task>,
+    pub goto: Option<GoTo>,
+}
+
+impl Task for Behind {
+    fn place(&self) -> Option<String> {
+        Some(self.door.clone())
+    }
+
+    fn name(&self) -> String {
+        self.task.name()
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        self.task.deadline()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if ctx.world.clock.time < self.open {
+            return crate::tasks::wait_at_door(ctx, &mut self.goto, &self.door);
+        }
+        self.goto = None;
+        self.task.step(ctx)
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        self.task.on_menu(ctx)
+    }
+
+    fn wants(&self) -> Vec<(String, i64)> {
+        self.task.wants()
+    }
 }
 
 /// Into the Community Center, where an area whose bundles are all done has its restoration run (it never ran when
@@ -462,6 +505,10 @@ impl Task for QuestErrand {
 
     fn place(&self) -> Option<String> {
         self.0.place()
+    }
+
+    fn wants(&self) -> Vec<(String, i64)> {
+        self.0.wants()
     }
 
     fn start_by(&self) -> Option<i64> {

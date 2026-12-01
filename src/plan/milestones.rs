@@ -22,6 +22,8 @@ use crate::world::item::category;
 use crate::world::map::{distance, Tile};
 use crate::world::{Grid, Pos, Storage, Tool, World};
 
+pub use crate::plan::economy::{next_upgrade, ore_to_buy, pickaxe_short, upgrade_choice, RICH_FOR_ORE};
+
 /// Gold kept back after any purchase (seeds and the unexpected).
 pub const CUSHION: i64 = 1500;
 /// Gold kept back after the first backpack: it pays for itself at once.
@@ -47,23 +49,27 @@ pub const SALAD_PRICE: i64 = 220;
 /// Most recipes crafted or cooked in one morning (each is a short trip at most).
 pub const RECIPES_A_DAY: usize = 6;
 
-/// The sword to buy at the Adventurer's Guild: the Claymore once the Mines are past floor 45, while only a starting
-/// sword is carried.
+/// Marlon's swords worth their gold: (the Mines floor that puts it on his shelf, name, price, its mean blow, gold kept
+/// back). The starting sword's blows of three take seven to a slime, and every one of the slime's lands meanwhile:
+/// the Silver Saber as soon as floor 20 is reached pays for itself in food not eaten and floors not turned back on.
+const SWORDS: [(i64, &str, i64, i64, i64); 3] = [(20, "Silver Saber", 750, 11, 500), (45, "Claymore", 2000, 26, 1000), (120, "Lava Katana", 25_000, 59, CUSHION * 10)];
+
+/// The sword to buy at the Adventurer's Guild: the best on sale that hits clearly harder than the one carried.
 pub fn sword_to_buy(world: &World) -> Option<(&'static str, i64)> {
-    const PRICE: i64 = 2000;
-    // the bottom of the Mines reached: Marlon sells the Lava Katana, twice the Claymore's blow (the slayer goals
-    // take thousands of them)
-    const KATANA: i64 = 25_000;
     let blow = world.weapon().map_or(0, |w| w.damage);
-    if world.player.deepest_mine >= 120 && blow < KATANA_DAMAGE && world.player.money >= KATANA + CUSHION * 10 {
-        return Some(("Lava Katana", KATANA));
-    }
-    let starter = world.weapon().is_some_and(|w| w.name == "Rusty Sword" || w.name == "Silver Saber");
-    (starter && world.player.deepest_mine >= 45 && world.player.money >= PRICE + CUSHION * 2).then_some(("Claymore", PRICE))
+    let (_, name, price, ..) = SWORDS.iter().rev().find(|(floor, _, price, damage, kept)| world.player.deepest_mine >= *floor && *damage >= blow + 4 && world.player.money >= price + kept)?;
+    Some((name, *price))
 }
 
-/// The Lava Katana's mean blow: a carried weapon this good is not replaced.
-pub const KATANA_DAMAGE: i64 = 55;
+/// Marlon's boots worth their gold: (the Mines floor that puts them on his shelf, name, price, what wearing them is
+/// worth, gold kept back). The Mines' chests give better ones away on floors 50, 80 and 110.
+const BOOTS: [(i64, &str, i64, i64, i64); 2] = [(10, "Leather Boots", 500, 2, 1500), (40, "Combat Boots", 1250, 3, 3000)];
+
+/// The boots to buy at the Adventurer's Guild: the best on sale better than the pair worn.
+pub fn boots_to_buy(world: &World) -> Option<(&'static str, i64)> {
+    let (_, name, price, ..) = BOOTS.iter().rev().find(|(floor, _, price, worth, kept)| world.player.deepest_mine >= *floor && *worth > world.player.worn && world.player.money >= price + kept)?;
+    Some((name, *price))
+}
 
 /// Pierre's fruit saplings: (sapling, fruit, price).
 const ORCHARD: [(&str, &str, i64); 6] = [("628", "638", 3400), ("629", "634", 2000), ("630", "635", 4000), ("631", "636", 6000), ("632", "637", 6000), ("633", "613", 4000)];
@@ -114,88 +120,10 @@ fn orchard(world: &World, progress: &Progress, mem: &Memory, farm: &Grid, keep: 
     out.push(Box::new(Sequence { label: "plant a fruit tree".to_string(), tasks }));
 }
 
-/// Bars kept in stock for machines and recipes: (bar, ore, ore price in the first year, from the second, bars).
-const BAR_STOCK: [(&str, &str, i64, i64, i64); 3] = [("334", "378", 75, 150, 3), ("335", "380", 150, 250, 5), ("336", "384", 400, 750, 3)];
-/// Coal kept by when there is money for it.
-const COAL_STOCK: i64 = 25;
-/// Gold to spare before ore is bought for stock.
-pub const RICH_FOR_ORE: i64 = 20_000;
-
-/// What to buy at Clint's: ore (and coal) to smelt at home. For the first copper axe, and, once there is money to
-/// spare, a small stock of bars for the machines and recipes that want them.
-pub fn ore_to_buy(all: &World) -> Vec<Want> {
-    // (Clint's prices go up after the first year: a budget at the old price buys nothing)
-    let later = all.clock.year >= 2;
-    let coal_price: i64 = if later { 250 } else { 150 };
-    let axe = all.player.upgrading.is_none() && all.tool(Tool::Axe).is_some_and(|a| a.level == 0);
-    let money = all.player.money;
-    let mut wants = Vec::new();
-    let mut coal = 0;
-    let mut cost = 0;
-    for (bar, ore, first, second, stock) in BAR_STOCK {
-        let price = if later { second } else { first };
-        let stock = if bar == "334" && axe { 5 } else { stock };
-        if !(axe && bar == "334") && money < RICH_FOR_ORE {
-            continue;
-        }
-        let short = stock - all.count(bar);
-        if short <= 0 {
-            continue;
-        }
-        coal += short;
-        let n = (short * 5 - all.count(ore)).max(0);
-        if n > 0 {
-            cost += n * price;
-            wants.push(Want::id(&format!("(O){ore}"), n, n * price));
-        }
-    }
-    // and coal by for the machines and recipes that burn it (a preserves jar and a bee house take eight)
-    let coal = if money >= RICH_FOR_ORE { coal + COAL_STOCK } else { coal };
-    let coal = (coal - all.count("382")).max(0);
-    if coal > 0 {
-        cost += coal * coal_price;
-        wants.push(Want::id("(O)382", coal, coal * coal_price));
-    }
-    if money < cost + CUSHION * 2 {
-        return Vec::new();
-    }
-    wants
-}
-
-/// A tool's next upgrade: (shop name, gold, bar id).
-pub fn next_upgrade(tool: Tool, level: i64) -> Option<(String, i64, &'static str)> {
-    let (tier, gold, bar) = match level {
-        0 => ("Copper", 2000, "334"),
-        1 => ("Steel", 5000, "335"),
-        2 => ("Gold", 10000, "336"),
-        3 => ("Iridium", 25000, "337"),
-        _ => return None,
-    };
-    Some((format!("{tier} {}", tool.name()), gold, bar))
-}
-
-/// The tool to have upgraded now, if any: the pickaxe first (deeper floors, faster ore), the axe when the Secret Woods
-/// log needs steel, the watering can and hoe only when Clint keeping them two days costs no crops.
-pub fn upgrade_choice(world: &World) -> Option<(String, i64, &'static str)> {
-    if world.player.upgrading.is_some() {
-        return None;
-    }
-    let quiet = world.clock.season == crate::world::Season::Winter || world.clock.days_left() <= 2;
-    // (a copper axe first: it breaks the farm's big stumps, and hardwood is what many recipes want)
-    let order = [(Tool::Axe, world.tool(Tool::Axe).is_some_and(|a| a.level == 0)), (Tool::Pickaxe, true), (Tool::Axe, world.tool(Tool::Axe).is_some_and(|a| a.level < 2)), (Tool::WateringCan, quiet), (Tool::Hoe, quiet), (Tool::Axe, true)];
-    for (tool, now) in order {
-        if !now {
-            continue;
-        }
-        let Some(item) = world.tool(tool) else { continue };
-        if let Some((name, gold, bar)) = next_upgrade(tool, item.level) {
-            if world.count(bar) >= 5 && world.player.money >= gold + CUSHION {
-                return Some((name, gold, bar));
-            }
-        }
-    }
-    None
-}
+/// Staircases kept in the pack for the Mines, the stone one takes, and the stone left alone for everything else.
+const STAIRS_CARRIED: i64 = 4;
+const STAIR_STONE: i64 = 99;
+const STONE_KEPT: i64 = 60;
 
 /// A free tile near `near` for a chest or a machine: open ground, off the plot and the farm's paths, with room to walk
 /// around it.
@@ -232,7 +160,9 @@ pub fn bundle_areas(world: &World, data: &GameData, progress: &Progress) -> Vec<
     for s in states.iter().filter(|s| !s.complete()) {
         let can = s.wanted().iter().any(|it| {
             if it.is_gold() {
-                world.player.money >= it.count + CUSHION
+                // (the Vault's bundles pay nothing back until all four are in: not while short of gold, when the
+                // same 2,500 buys three sprinklers' iron)
+                !crate::plan::activities::poor(world) && world.player.money >= it.count + CUSHION
             } else {
                 world.count_quality(&it.id, it.quality) >= it.count
             }
@@ -274,6 +204,8 @@ pub fn fetching(needs: Vec<(String, i64)>, task: Box<dyn Task>) -> Box<dyn Task>
 
 /// Most crab pots kept.
 pub const POTS: usize = SITES.len();
+/// And while short of gold.
+const POOR_POTS: usize = 3;
 
 /// Walk the pots set already, set the ones in hand, and come by more (made, or bought from Willy).
 /// Days a fetch that found no room in the pack keeps its item (and the recipes and pots that need it) set aside.
@@ -298,7 +230,10 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
         let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
         out.push(Box::new(Sequence { label: "tend the crab pots".to_string(), tasks: vec![tidy, fetching(vec![("685".to_string(), pots.len() as i64)], Box::new(TendPots::new(pots.clone())))] }));
     }
-    let spare = (POTS - pots.len().min(POTS)) as i64;
+    // (short of gold, three: two in the sea and one in fresh water catch every kind in time, and a pot pays its
+    // fifteen hundred back in a month, where a sprinkler's iron does in a week)
+    let most = if crate::plan::activities::poor(world) { POOR_POTS } else { POTS };
+    let spare = (most - pots.len().min(most)) as i64;
     // a full pack takes no pot it does not already carry: none is planned, rather than fetched and refused every morning
     let room = world.free_slots() > 0 || world.count(crabpot::CRAB_POT) > 0;
     // the sites whose shore took no pot lately are left out of the rota
@@ -320,7 +255,8 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
     }
     // one more a day
     let recipe = data.recipes.get("Crab Pot", false).filter(|_| progress.known_crafting.iter().any(|r| r == "Crab Pot"));
-    match recipe.filter(|r| from_chest(world, storage, &r.ingredients).is_some()) {
+    // (made at home only with gold to spare: a pot takes three iron bars, three sprinklers' worth)
+    match recipe.filter(|r| !crate::plan::activities::poor(world) && from_chest(world, storage, &r.ingredients).is_some()) {
         Some(r) => out.push(fetching(r.ingredients.clone(), Box::new(Craft::new("Crab Pot", false, 1)))),
         None if world.player.skills.fishing >= 3 && world.player.money >= POT_PRICE + CUSHION * 2 => {
             if let Some(s) = Shopping::new("FishShop", vec![Want::id(crabpot::CRAB_POT, 1, POT_PRICE)]) {
@@ -404,7 +340,10 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     let areas: Vec<usize> = bundle_areas(&all, data, progress).into_iter().filter(|a| !dry.iter().any(|d| crate::tasks::donate::AREAS.get(*a).is_some_and(|n| n == d))).collect();
     if !areas.is_empty() {
         let states = bundles::states(&data.bundles, &progress.center.bundles);
-        let needs: Vec<(String, i64)> = states.iter().flat_map(|s| s.wanted()).filter(|it| !it.is_gold()).map(|it| (it.id.clone(), it.count)).collect();
+        // (only what the boards visited take: fish for a tank whose note is not up yet rode along to the Crafts Room
+        // and back, ten kinds of it, and crowded the pack for the day)
+        let open = |s: &&BundleState| !s.complete() && area_number(&s.bundle.area).is_some_and(|a| areas.contains(&a));
+        let needs: Vec<(String, i64)> = states.iter().filter(open).flat_map(|s| s.wanted()).filter(|it| !it.is_gold()).map(|it| (it.id.clone(), it.count)).collect();
         // (what is fetched for the boards wants slots)
         let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
         let trip = fetching(needs, Box::new(Bundles::new(areas)));
@@ -417,7 +356,8 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     // bait for a rod that takes it
     if let Some(on_rod) = world.tool(Tool::FishingRod).and_then(|r| r.bait) {
         let carried: i64 = world.items().filter(|i| i.category == category::BAIT).map(|i| i.stack).sum();
-        if on_rod + carried < 20 && money >= 1000 {
+        // (bait halves the wait for a bite and costs five gold apiece: bought on the lightest purse)
+        if on_rod + carried < 20 && money >= 400 {
             let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
             out.extend(Shopping::new("FishShop", vec![Want::id("(O)685", 50, 300)]).map(|s| Box::new(Sequence { label: s.name(), tasks: vec![tidy, Box::new(s)] }) as Box<dyn Task>));
         }
@@ -444,10 +384,33 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.push(Box::new(Sequence { label: format!("fetch the {}", best.name), tasks: vec![tidy, Box::new(Fetch::new(vec![(best.id.clone(), 1)]))] }));
         }
     }
+    // staircases for the Mines while they are not walked to the bottom: ninety-nine stone each, and the way down to
+    // the next floor the elevator knows when the farmer is hurt with nothing to eat
+    let stairs = all.count(crate::tasks::mine::STAIRCASE);
+    if crate::plan::activities::mines_open(world, progress) && world.player.deepest_mine < 120 && progress.known_crafting.iter().any(|r| r == "Staircase") {
+        // (with a quest at the bottom every stone goes into them: three floors a trip are fought, the elevator stops
+        // every fifth, and two staircases are the difference between a trip that keeps its floors and one that does not)
+        let kept = if crate::plan::quests::digging(progress) { 0 } else { STONE_KEPT };
+        let n = ((all.count("390") - kept) / STAIR_STONE).min(STAIRS_CARRIED - stairs);
+        if n > 0 {
+            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+            out.push(Box::new(Sequence { label: format!("craft Staircase x{n}"), tasks: vec![tidy, fetching(vec![("390".to_string(), STAIR_STONE * n)], Box::new(Craft::new("Staircase", false, n)))] }));
+        }
+        // (and those lying in a chest come along)
+        if world.count(crate::tasks::mine::STAIRCASE) < stairs {
+            out.push(Box::new(Fetch::optional(vec![(crate::tasks::mine::STAIRCASE.to_string(), STAIRS_CARRIED)])));
+        }
+    }
     // a real sword for the deeper floors, in place of the one Marlon gave away
     if let Some((name, price)) = sword_to_buy(world) {
-        // (a slot for it first)
-        let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+        // (a slot for it first: one, not a day's worth of room. With the Guild next door and a pack two slots short of
+        // "roomy", the farmer walked home and back for the sword)
+        let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), 1));
+        out.extend(Shopping::new("AdventureShop", vec![Want::named(name, 1, price)]).map(|s| Box::new(Sequence { label: s.name(), tasks: vec![tidy, Box::new(s)] }) as Box<dyn Task>));
+    }
+    // boots from Marlon while the pair worn is worse: every point of defence is a point off every blow taken
+    if let Some((name, price)) = boots_to_buy(world) {
+        let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), 1));
         out.extend(Shopping::new("AdventureShop", vec![Want::named(name, 1, price)]).map(|s| Box::new(Sequence { label: s.name(), tasks: vec![tidy, Box::new(s)] }) as Box<dyn Task>));
     }
     // the Secret Woods: a steel axe opens the way, and the stumps in there grow back every day
@@ -474,14 +437,23 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         out.extend(Collect::new().map(|c| Box::new(Sequence { label: c.name(), tasks: vec![tidy, Box::new(c)] }) as Box<dyn Task>));
     }
     // short of bars: ore (and coal) from Clint, smelted at home
-    let wants = ore_to_buy(&all);
+    let wants = ore_to_buy(&all, crate::plan::irrigation::bars_wanted(&all, progress, mem));
     if !wants.is_empty() {
+        // (no tidying first: from Clint's door that is a walk home and back, an hour and fifty minutes of it seen)
         out.extend(Shopping::new("Blacksmith", wants).map(|s| Box::new(s) as Box<dyn Task>));
     }
     if let Some((name, gold, bar)) = upgrade_choice(&all) {
         let needs = vec![(bar.to_string(), 5)];
         if from_chest(world, storage, &needs).is_some() {
-            out.extend(Shopping::new("ClintUpgrade", vec![Want::named(&name, 1, gold)]).map(|s| fetching(needs, Box::new(s))));
+            // (the pickaxe is two days gone: an ore the board asks for today is dug first, and Clint's counter is walked
+            // to in the afternoon)
+            let digging = name.ends_with("Pickaxe") && progress.quests.open().any(|q| q.ask == crate::data::quests::Ask::Gather && !q.ready() && q.item.as_deref().is_some_and(|i| ["378", "380", "384", "382"].contains(&i)));
+            let upgrade = Shopping::new("ClintUpgrade", vec![Want::named(&name, 1, gold)]).map(|s| fetching(needs, Box::new(s)));
+            match upgrade {
+                Some(task) if digging && world.clock.time < 1400 => out.push(Box::new(crate::tasks::quest::Between { from: 1400, to: 1600, task })),
+                Some(task) => out.push(task),
+                None => {}
+            }
         }
     }
     // a day in the desert, every third day while anything there is wanted
@@ -574,6 +546,14 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                 build(key, "Chest", "(BC)130", home, &mut out);
             }
         }
+        // ... and the wood for it bought from Robin when there is none at hand: a full chest under a full pack stops
+        // nearly everything, and fifty wood cost less than the hour it takes to cut
+        let crowded = !mem.recall("chest").is_null() && storage.is_some_and(|s| s.chests.iter().all(|c| s.used(*c) >= CHEST_CROWDED - 2));
+        let short = crate::plan::CHEST_WOOD - all.count("388");
+        let price = if clock.year >= 2 { 50 } else { 10 };
+        if crowded && short > 0 && all.count("(BC)130") == 0 && money >= short * price + 300 {
+            out.extend(Shopping::new("Carpenter", vec![Want::id("(O)388", short, short * price)]).map(|s| Box::new(s) as Box<dyn Task>));
+        }
         build("furnace", "Furnace", "(BC)13", home, &mut out);
         // machines that turn spares into goods for the shipping collection: jelly and pickles, mayonnaise, honey, wine
         // and juice, cheese. One a day: the first the materials are at hand for.
@@ -589,7 +569,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             build("scarecrow", "Scarecrow", "(BC)8", centre, &mut out);
         }
     }
-    // the sprinkled field: a quality sprinkler set in the next block while the bars and quartz for one are at hand
+    // the sprinkled field: sprinklers set in the next blocks while the bars (and quartz) for them are at hand
     if let Some(farm) = farm {
         crate::plan::irrigation::errand(world, data, progress, storage, mem, farm, &mut out);
     }
@@ -812,10 +792,21 @@ mod tests {
 
     #[test]
     fn a_better_sword_once_deep_enough() {
-        let w = |deepest: i64, name: &str| World::parse(&json!({"player": {"money": 20000, "deepest_mine": deepest}, "inventory": [{"slot": 0, "id": "(W)0", "name": name, "type": "weapon"}]}));
-        assert_eq!(sword_to_buy(&w(50, "Rusty Sword")), Some(("Claymore", 2000)));
-        assert_eq!(sword_to_buy(&w(30, "Rusty Sword")), None);
-        assert_eq!(sword_to_buy(&w(90, "Obsidian Edge")), None);
+        let w = |deepest: i64, name: &str, damage: i64| World::parse(&json!({"player": {"money": 20000, "deepest_mine": deepest}, "inventory": [{"slot": 0, "id": "(W)0", "name": name, "type": "weapon", "tool": "MeleeWeapon", "damage": damage}]}));
+        assert_eq!(sword_to_buy(&w(50, "Rusty Sword", 3)), Some(("Claymore", 2000)));
+        assert_eq!(sword_to_buy(&w(30, "Rusty Sword", 3)), Some(("Silver Saber", 750)));
+        assert_eq!(sword_to_buy(&w(30, "Silver Saber", 11)), None);
+        assert_eq!(sword_to_buy(&w(15, "Rusty Sword", 3)), None, "not on Marlon's shelf yet");
+        assert_eq!(sword_to_buy(&w(90, "Obsidian Edge", 37)), None);
+        // boots: none worn, a floor-10 purse of two thousand buys the leather pair; a game that does not say what is worn buys none
+        let mut barefoot = w(15, "Rusty Sword", 3);
+        barefoot.player.worn = -1;
+        assert_eq!(boots_to_buy(&barefoot), Some(("Leather Boots", 500)));
+        barefoot.player.deepest_mine = 45;
+        assert_eq!(boots_to_buy(&barefoot), Some(("Combat Boots", 1250)));
+        barefoot.player.worn = 6;
+        assert_eq!(boots_to_buy(&barefoot), None);
+        assert_eq!(boots_to_buy(&w(45, "Rusty Sword", 3)), None);
     }
 
     #[test]
@@ -825,10 +816,15 @@ mod tests {
             {"slot": 1, "id": "(O)334", "type": "object", "stack": 3},
             {"slot": 2, "id": "(O)382", "type": "object", "stack": 9}
         ]}));
-        assert_eq!(ore_to_buy(&w)[0], Want::id("(O)378", 10, 750));
+        assert_eq!(ore_to_buy(&w, (0, 0, 0))[0], Want::id("(O)378", 10, 750));
         let mut later = w.clone();
         later.clock.year = 2;
-        assert_eq!(ore_to_buy(&later)[0], Want::id("(O)378", 10, 1500), "Clint's second-year price");
+        assert_eq!(ore_to_buy(&later, (0, 0, 0))[0], Want::id("(O)378", 10, 1500), "Clint's second-year price");
+        // two sprinklers' bars on top: the copper for them too, and their iron, though the purse is small
+        let wants = ore_to_buy(&w, (2, 2, 0));
+        assert_eq!(wants[0], Want::id("(O)378", 20, 1500));
+        assert_eq!(wants[1], Want::id("(O)380", 10, 1500));
+        assert_eq!(wants.len(), 2, "coal enough is carried");
     }
 
     #[test]
@@ -877,7 +873,9 @@ mod tests {
         };
         let w = World::parse(&json!({"player": {"money": 5000}, "inventory": [{"slot": 0, "id": "(O)24", "type": "object", "stack": 1}]}));
         let mut p = Progress::parse(&json!({"cc": {"unlocked": true, "can_read": true}}));
-        assert_eq!(bundle_areas(&w, &data, &p), vec![0, 4]);
+        assert_eq!(bundle_areas(&w, &data, &p), vec![0], "short of gold the Vault waits");
+        let rich = World::parse(&json!({"time": {"day": 10, "season": "spring"}, "player": {"money": 15000}, "inventory": [{"slot": 0, "id": "(O)24", "type": "object", "stack": 1}]}));
+        assert_eq!(bundle_areas(&rich, &data, &p), vec![0, 4]);
         p.center.can_read = false;
         assert!(bundle_areas(&w, &data, &p).is_empty());
     }

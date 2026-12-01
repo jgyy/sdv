@@ -106,6 +106,11 @@ impl Shop {
 
     /// Does it open at all on this day?
     pub fn opens_today(&self, clock: &Clock) -> bool {
+        // (the first year's green rain keeps the whole town behind its doors: Willy's counter was waited at for an
+        // hour and a half, and the Saloon, the smithy and the rest are the same)
+        if clock.weather == crate::world::Weather::GreenRain && clock.year <= 1 {
+            return false;
+        }
         self.open_at(&Clock { time: self.open, ..clock.clone() })
     }
 

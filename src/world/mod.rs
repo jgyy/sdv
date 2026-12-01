@@ -211,6 +211,8 @@ pub struct Player {
     pub walking: bool,
     /// on a horse
     pub riding: bool,
+    /// what the boots worn are worth (-1: none on)
+    pub worn: i64,
     /// where the horse is: (location, tile, named)
     pub horse: Option<(String, Pos, bool)>,
     /// the buffs on: "food", "drink" ...
@@ -265,6 +267,20 @@ pub struct Menu {
     pub responses: Vec<Response>,
     /// everything the bridge sent about it (per-menu details)
     pub raw: Value,
+}
+
+/// A festival under way: its booths and people, and the star tokens held (the Fair's).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fest {
+    pub id: String,
+    pub tokens: i64,
+    /// the grange displays have been judged
+    pub judged: bool,
+    /// things set out in the farmer's display
+    pub grange: i64,
+    /// booths by kind (wheel, prizes, grange, tokens ...), with their tiles
+    pub spots: Vec<(String, Pos)>,
+    pub actors: Vec<(String, Pos)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -518,6 +534,7 @@ pub struct World {
     pub inventory: Vec<Option<Item>>,
     pub menu: Option<Menu>,
     pub event: Option<EventInfo>,
+    pub festival: Option<Fest>,
     pub fishing: Fishing,
     pub here: Place,
 }
@@ -577,6 +594,7 @@ impl World {
                 eating: p["eating"].flag(),
                 walking: p["walking"].flag(),
                 riding: p["riding"].flag(),
+                worn: p["worn"].int_or(i64::MAX),
                 horse: p["horse"].is_object().then(|| (p["horse"]["location"].text(), (p["horse"]["x"].int(), p["horse"]["y"].int()), p["horse"]["named"].flag())),
                 buffs: p["buffs"].strings(),
                 buff_speed: p["buff_speed"].float(),
@@ -601,6 +619,18 @@ impl World {
             event: (!v["event"].is_null()).then(|| {
                 let e = &v["event"];
                 EventInfo { id: e["id"].text(), skippable: e["skippable"].flag(), ending: e["ending"].flag() }
+            }),
+            festival: (!v["festival"].is_null()).then(|| {
+                let f = &v["festival"];
+                let at = |t: &Value| (t["x"].int(), t["y"].int());
+                Fest {
+                    id: f["id"].text(),
+                    tokens: f["tokens"].int(),
+                    judged: f["judged"].flag(),
+                    grange: f["grange"].int(),
+                    spots: f["spots"].list().iter().map(|t| (t["kind"].text(), at(t))).collect(),
+                    actors: f["actors"].list().iter().map(|t| (t["name"].text(), at(t))).collect(),
+                }
             }),
             fishing: Fishing {
                 phase: f["phase"].text(),

@@ -27,7 +27,8 @@ pub const KEY: &str = "crabpots";
 /// periwinkle, oyster, clam.
 pub const CATCH: [&str; 10] = ["715", "716", "717", "718", "719", "720", "721", "722", "723", "372"];
 /// Where the pots go, in order: the sea for most kinds, fresh water for the rest.
-pub const SITES: [&str; 8] = ["Beach", "Beach", "Beach", "Forest", "Beach", "Forest", "Beach", "Town"];
+/// (The third is the first in fresh water: crayfish, snails and periwinkles are caught nowhere else.)
+pub const SITES: [&str; 8] = ["Beach", "Beach", "Forest", "Beach", "Forest", "Beach", "Beach", "Town"];
 
 /// The pots remembered: (location, water tile).
 pub fn placed(v: &Value) -> Vec<(String, Pos)> {

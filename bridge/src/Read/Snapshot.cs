@@ -50,6 +50,7 @@ namespace SdvBotBridge
             o["player"] = Player();
             o["inventory"] = Inventory();
             o["event"] = Event();
+            o["festival"] = Festival.State();
             o["fishing"] = Fishing.State();
             o["here"] = Here(Game1.currentLocation);
             return o;
@@ -221,6 +222,9 @@ namespace SdvBotBridge
                 },
                 ["house"] = p.HouseUpgradeLevel,
                 ["backpack"] = p.MaxItems,
+                // the boots worn: their name, and their defence and immunity together (-1: barefoot)
+                ["boots"] = p.boots.Value?.Name,
+                ["worn"] = p.boots.Value == null ? -1 : p.boots.Value.defenseBonus.Value + p.boots.Value.immunityBonus.Value,
                 ["deepest_mine"] = Math.Min(120, p.deepestMineLevel),
                 ["deepest_skull"] = Math.Max(0, MineShaft.lowestLevelReached - 120),
                 ["upgrading"] = upgrading == null ? null : new JObject { ["tool"] = upgrading.Name, ["days"] = p.daysLeftForToolUpgrade.Value },
