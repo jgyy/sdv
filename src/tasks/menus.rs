@@ -25,7 +25,8 @@ pub fn choose_profession(offered: &[i64]) -> Option<i64> {
 /// Answers given without asking: (the game's question key, answer key). The bot only climbs the Mines' ladder up
 /// (ExitMine) or steps to a shaft when it means to.
 /// (The desert's bus is only ever asked to go home.)
-pub const ANSWERS: [(&str, &str); 6] = [("Sleep", "Yes"), ("Shaft", "Yes"), ("ExitMine", "Leave"), ("Eat", "No"), ("Minecart", "Cancel"), ("DesertBus", "Yes")];
+/// (Nor is the island's dock asked anything but to sail home.)
+pub const ANSWERS: [(&str, &str); 7] = [("Sleep", "Yes"), ("Shaft", "Yes"), ("ExitMine", "Leave"), ("Eat", "No"), ("Minecart", "Cancel"), ("DesertBus", "Yes"), ("LeaveIsland", "Yes")];
 
 /// The answer to a question: a known one, else the most harmless (No, Leave, Cancel), else the last.
 pub fn answer(menu: &Menu) -> Option<String> {

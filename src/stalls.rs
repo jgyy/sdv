@@ -20,6 +20,9 @@ pub const REPEATS: i64 = 3;
 /// is waited for face to face.
 const REPEATS_BY_NATURE: [&str; 10] = ["use_tool", "fish_hold", "hook", "cast", "fish_ok", "fish_stop", "eat", "menu_ok", "menu_click", "face"];
 
+/// Actions that do not count as something done on the spot.
+const STILL_ALL_THE_SAME: [&str; 7] = ["walk", "walk_to", "step", "unstick", "face", "menu_close", "warp"];
+
 #[derive(Default)]
 pub struct Stalls {
     /// a walk under way that has not moved: where, since when (real seconds)
@@ -35,6 +38,13 @@ pub struct Stalls {
     held: std::collections::HashMap<String, i64>,
     pub stalls: i64,
     pub repeats: i64,
+    /// the farmer on one tile with nothing done: where, since when by the wall clock and by the bot's own
+    stand: Option<(String, Pos, f64, f64)>,
+    /// how often that was said of this spot, and whether the game took an action since the last look
+    said: i64,
+    acted: bool,
+    /// the farmer on one tile behind a menu, a cutscene or a freeze: where, since when (both clocks), and what it was
+    held_up: Option<(String, Pos, f64, f64, String)>,
     /// decisions made again on the same look (see [`Stalls::again`])
     again: i64,
     /// the looks since the last tally, by task: (seconds of the bot's own thinking, looks, seconds in requests made
@@ -91,6 +101,54 @@ impl Stalls {
         self.task = task.to_string();
     }
 
+    /// The rule the bot is held to: a farmer who has not moved for more than a second is stuck. How long the farmer
+    /// has stood on one tile, free to act, with nothing done and nothing on screen: (real seconds, the bot's own),
+    /// once both pass their marks (`least`: the bot's); `None` while moving, working or waiting on what shows. Said
+    /// once a second of standing, not at every look.
+    pub fn standing(&mut self, real: f64, now: f64, world: &World, least: f64) -> Option<(f64, f64)> {
+        let p = &world.player;
+        let acted = std::mem::take(&mut self.acted);
+        // (waiting by nature: a line in the water, a meal, the night, a soak)
+        let resting = !world.ready || world.title || !world.fishing.phase.is_empty() || p.eating || world.clock.time >= 2400 || p.location == crate::tasks::upkeep::POOL.0;
+        // (what shows on screen and holds the farmer: timed apart, and written down when it ends)
+        let shown = world.menu.as_ref().map(|m| format!("menu {}", m.kind)).or_else(|| world.event.as_ref().map(|_| "a cutscene".to_string())).or_else(|| (!p.can_move).then(|| "cannot move".to_string()));
+        let here = (p.location.clone(), p.pos());
+        let on = |l: &str, pos: &Pos| *l == here.0 && *pos == here.1;
+        let kept = self.held_up.as_ref().is_some_and(|(l, pos, _, _, what)| on(l, pos) && shown.as_deref() == Some(what.as_str()));
+        if !kept {
+            if let Some((loc, pos, since_real, since, what)) = self.held_up.take() {
+                if real - since_real > STALL_SECS && now - since > least {
+                    log_warning!(LOG, "still: {:.1}s ({:.0}s of the game's) on one tile at {loc} {pos:?} behind {what}, during \"{}\" (last action {})", real - since_real, now - since, self.task, self.last);
+                }
+            }
+            self.held_up = shown.clone().filter(|_| !resting).map(|what| (here.0.clone(), here.1, real, now, what));
+        }
+        let excused = resting || shown.is_some() || p.using_tool;
+        let same = self.stand.as_ref().is_some_and(|(l, pos, ..)| on(l, pos));
+        if excused || acted || !same {
+            if !same {
+                self.said = 0;
+            }
+            self.stand = (!excused).then(|| (here.0, here.1, real, now));
+            return None;
+        }
+        let (_, _, since_real, since) = self.stand.as_mut()?;
+        let stood = (real - *since_real, now - *since);
+        if stood.0 <= STALL_SECS || stood.1 <= least {
+            return None;
+        }
+        (*since_real, *since) = (real, now);
+        self.stalls += 1;
+        Some(stood)
+    }
+
+    /// A standstill was said or dealt with (`given_up`: the errand dropped, so the count for this spot begins again):
+    /// how many times it has been said here.
+    pub fn stood(&mut self, given_up: bool) -> i64 {
+        self.said = if given_up { 0 } else { self.said + 1 };
+        self.said
+    }
+
     /// May the task's "at once" be decided on the look in hand? (So many times a look; then the game is looked at.)
     pub fn again(&mut self) -> bool {
         self.again += 1;
@@ -143,6 +201,11 @@ impl Stalls {
     pub fn sent(&mut self, action: &Action, answer: &Value) {
         let said = action.to_string();
         self.last = said.chars().take(120).collect();
+        // (something done on the spot, a thing crafted, taken, bought or picked, is no standstill; a walk that goes
+        // nowhere and a click on nothing are)
+        if !crate::client::failed(answer) && answer["did"].as_bool() != Some(false) && !STILL_ALL_THE_SAME.contains(&action.name.as_str()) {
+            self.acted = true;
+        }
         if REPEATS_BY_NATURE.contains(&action.name.as_str()) {
             self.repeat = (String::new(), 0);
             return;
@@ -181,6 +244,28 @@ mod tests {
         s.look(2.5, &at(3, false), "x");
         s.look(3.0, &at(4, false), "x");
         assert_eq!(s.stalls, 1, "moving along");
+    }
+
+    #[test]
+    fn a_farmer_on_one_tile_for_over_a_second_is_stuck() {
+        let mut s = Stalls::default();
+        assert_eq!(s.standing(0.0, 0.0, &at(1, false), 8.0), None);
+        assert_eq!(s.standing(0.9, 20.0, &at(1, false), 8.0), None, "not yet a second");
+        let (real, game) = s.standing(1.5, 30.0, &at(1, false), 8.0).unwrap();
+        assert!(real > 1.0 && game > 8.0);
+        assert_eq!(s.standing(1.6, 31.0, &at(1, false), 8.0), None, "said once a second");
+        assert!(s.standing(2.7, 60.0, &at(1, false), 8.0).is_some());
+        // something done on the spot starts the count again; so does a step
+        s.sent(&Action::new("craft", json!({"name": "Staircase"})), &json!({"status": "ok"}));
+        assert_eq!(s.standing(4.0, 90.0, &at(1, false), 8.0), None);
+        s.sent(&Action::new("interact", json!({"x": 1, "y": 2})), &json!({"status": "ok", "did": false}));
+        assert!(s.standing(5.5, 120.0, &at(1, false), 8.0).is_some(), "a click on nothing is nothing done");
+        assert_eq!(s.standing(7.0, 150.0, &at(2, false), 8.0), None);
+        // a game that hardly ran is no standstill, however long the wall clock says
+        assert_eq!(s.standing(9.0, 152.0, &at(2, false), 8.0), None);
+        // a menu on screen is waited on, not stood through
+        let menu = World::parse(&json!({"ready": true, "time": {"time": 900}, "menu": {"type": "ShopMenu"}, "player": {"location": "Town", "x": 2, "y": 5, "can_move": true}}));
+        assert_eq!(s.standing(20.0, 300.0, &menu, 8.0), None);
     }
 
     #[test]

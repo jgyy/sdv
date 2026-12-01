@@ -244,6 +244,11 @@ impl GoTo {
         }
         self.sent_from((here.to_string(), pos));
         if pos == door {
+            // (a warp just past the map's edge, a barn's doorway, is walked onto: asked for from the tile before it
+            // the game answered "no warp here", six times, and the animals' round was dropped)
+            if exit != door {
+                return Some(Step::act("step", json!({"dir": facing(pos, exit)})));
+            }
             return Some(Step::act("warp", json!({})));
         }
         Some(Step::act("walk_to", json!({"x": door.0, "y": door.1})))
@@ -255,7 +260,7 @@ impl GoTo {
             Tile::Stone => w.tool(Tool::Pickaxe).map(|t| t.slot),
             Tile::Twig => w.tool(Tool::Axe).map(|t| t.slot),
             Tile::Tree => w.tool(Tool::Axe).filter(|_| fellable(w, at)).map(|t| t.slot),
-            Tile::Wall | Tile::Water | Tile::Object | Tile::Clump | Tile::Bush | Tile::Trellis => None,
+            Tile::Wall | Tile::Water | Tile::Object | Tile::Clump | Tile::Bush | Tile::Trellis | Tile::Lava => None,
             _ => crate::tasks::farm::scythe(w).map(|s| s.slot).or_else(|| w.weapon().map(|t| t.slot)),
         }
     }
@@ -705,7 +710,9 @@ impl GoTo {
                 self.knock = Some((door, now, tries + 1));
                 self.sent_from((here.to_string(), pos));
                 // the desert's bus home asks its question when stepped on, not when clicked
-                if here == "Desert" && exit == crate::tasks::bus::DESERT_BUS_DOOR {
+                // (and so does the island's dock: walked onto as a warp and "asked" at once, it had not yet put its
+                // question when the way was written off as shut, and eight errands were dropped for want of a route home)
+                if here == "Desert" && exit == crate::tasks::bus::DESERT_BUS_DOOR || here == crate::tasks::isle::DOCK && exit == crate::tasks::isle::LEAVE_TILE {
                     return Step::act("walk", json!({ "path": [[exit.0, exit.1]] }));
                 }
                 // (a minecart asks where to: the answer is the stop this way goes by)

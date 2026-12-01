@@ -47,3 +47,10 @@ pub fn pantry_run(world: &World, storage: Option<&Storage>, ingredients: &[(Stri
     }
     Some((wants, cost))
 }
+
+/// Is a crab pot's catch what a dish known and never cooked still waits for (a lobster, a shrimp, a periwinkle),
+/// with none at hand? (The pots' round ends once every kind of their catch has been caught for the collection; with
+/// it ended, four dishes waited on shellfish for years.)
+pub fn shellfish_wanted(all: &World, data: &GameData, progress: &Progress) -> bool {
+    progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)).filter_map(|n| data.recipes.get(n, true)).flat_map(|r| r.ingredients.iter()).any(|(id, _)| crate::tasks::crabpot::CATCH.contains(&id.as_str()) && all.count(id) == 0)
+}

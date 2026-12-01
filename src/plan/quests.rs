@@ -292,7 +292,8 @@ fn courting(world: &World, data: &GameData, progress: &Progress, all: &World, ou
 pub const QUEST_VALUE: f64 = 4.0;
 
 /// Mines floors where a quest's monsters keep, by a part of their name (the more particular names first).
-const LAIRS: [(&str, i64, i64); 17] = [
+const LAIRS: [(&str, i64, i64); 18] = [
+    ("Squid", 81, 119),
     ("Frost Bat", 41, 79),
     ("Lava Bat", 81, 119),
     ("Lava Crab", 81, 119),
@@ -420,6 +421,7 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
         }
     }
     slayer(out, world, progress);
+    drops(out, world, data, progress);
 }
 
 /// Days left on the board's order under which its hunt is begun first thing and runs long.
@@ -460,6 +462,24 @@ fn slayer(out: &mut Vec<Activity>, world: &World, progress: &Progress) {
     open.sort_by_key(|(share, _)| -share);
     if let Some((_, name)) = open.get(world.clock.days_played.max(0) as usize % open.len().clamp(1, 3)) {
         hunt_worth(out, world, name, SLAYER_VALUE);
+    }
+}
+
+/// What a monster of the Mines leaves behind that a dish known and never cooked, or the shipping collection, still
+/// waits for: (the thing, the monster). The squid kids' ink goes into two dishes and the bin.
+const DROPS: [(&str, &str); 1] = [("814", "Squid")];
+
+/// With no other hunt today, a trip for one of those things when none is at hand.
+fn drops(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: &Progress) {
+    if out.iter().any(|a| matches!(a.kind, Kind::Mine { lift: Some(_), .. })) {
+        return;
+    }
+    for (item, monster) in DROPS {
+        let cooked = progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)).filter_map(|n| data.recipes.get(n, true)).any(|r| r.ingredients.iter().any(|(id, _)| id == item));
+        if (cooked || progress.shipped.is_missing(item)) && world.count(item) == 0 {
+            hunt_worth(out, world, monster, SLAYER_VALUE);
+            return;
+        }
     }
 }
 

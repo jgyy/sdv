@@ -53,6 +53,16 @@ pub fn kept(progress: &Progress) -> Vec<(&'static str, i64)> {
     if !progress.has("henchmanGone") {
         out.push((VOID_MAYO, 1));
     }
+    // (a diamond for grandpa's shrine, while his verdict is short of four candles: loved by half the valley, every
+    // one found had gone as a present)
+    if progress.grandpa > 0 && progress.grandpa < 4 {
+        out.push(("72", 1));
+    }
+    // (and a prismatic shard for the galaxy sword of the desert's three pillars: two lay by and both went as
+    // birthday presents)
+    if !progress.has("galaxySword") {
+        out.push(("74", 1));
+    }
     out
 }
 
@@ -238,6 +248,312 @@ pub fn note_ink(world: &World, mem: &mut crate::tasks::Memory) {
     if world.player.location == "WizardHouse" && world.player.has("magic_ink") && mem.recall(INK_GIVEN).is_null() {
         mem.note(INK_GIVEN, json!(world.clock.days_played));
     }
+}
+
+/// The Wizard's obelisks: (the building, its gold, what else it takes). A point of Perfection each.
+pub const OBELISKS: [(&str, i64, &[(&str, i64)]); 4] = [
+    ("Water Obelisk", 500_000, &[("337", 5), ("372", 10), ("393", 10)]),
+    ("Earth Obelisk", 500_000, &[("337", 10), ("86", 10)]),
+    ("Desert Obelisk", 1_000_000, &[("337", 20), ("88", 10), ("90", 10)]),
+    ("Island Obelisk", 1_000_000, &[("337", 10), ("852", 10), ("91", 10)]),
+];
+/// ... and his gold clock: ten points of it.
+pub const GOLD_CLOCK: (&str, i64) = ("Gold Clock", 10_000_000);
+/// Gold left in the purse beside a building's price.
+const WIZARD_SPARE: i64 = 100_000;
+/// Where the Wizard's book of buildings lies.
+const TOWER: &str = "WizardHouse";
+
+/// What the Wizard builds, once he has the ink: the first obelisk whose gold and materials are at hand, and the
+/// clock when the purse holds its ten million. (Ordered in his tower and raised at once.)
+pub fn wizard(w: &World, all: &World, progress: &Progress) -> Vec<Box<dyn Task>> {
+    if !progress.has("hasPickedUpMagicInk") {
+        return Vec::new();
+    }
+    let purse = w.player.purse.max(w.player.money);
+    let order = |name: &str| Box::new(Order::new(&format!("have the Wizard raise the {name}"), TOWER, "build", json!({ "building": name })));
+    if !progress.gold_clock && purse >= GOLD_CLOCK.1 + WIZARD_SPARE {
+        return vec![order(GOLD_CLOCK.0)];
+    }
+    // (the anchor of Willy's boat has its five iridium bars first: the island beyond it is far more than a point)
+    let anchor = if progress.has("willyBackRoomInvitation") && !progress.has("willyBoatAnchor") && !progress.has("willyBoatFixed") { 5 } else { 0 };
+    for (name, gold, needs) in OBELISKS {
+        if progress.built.iter().any(|b| b == name) || purse < gold + WIZARD_SPARE || needs.iter().any(|(id, n)| all.count(id) < *n + if *id == "337" { anchor } else { 0 }) {
+            continue;
+        }
+        return vec![fetching(needs.iter().map(|(id, n)| (id.to_string(), *n)).collect(), order(name))];
+    }
+    Vec::new()
+}
+
+/// Something ordered where it is ordered: the walk into the place, and the one action sent there (the game's answer
+/// is in the log: a refusal is written down by the bot as "refused").
+pub struct Order {
+    label: String,
+    place: String,
+    action: &'static str,
+    body: serde_json::Value,
+    goto: Option<GoTo>,
+    sent: bool,
+}
+
+impl Order {
+    pub fn new(label: &str, place: &str, action: &'static str, body: serde_json::Value) -> Order {
+        Order { label: label.to_string(), place: place.to_string(), action, body, goto: None, sent: false }
+    }
+}
+
+impl Task for Order {
+    fn name(&self) -> String {
+        self.label.clone()
+    }
+
+    fn place(&self) -> Option<String> {
+        Some(self.place.clone())
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.sent {
+            crate::log_info!(LOG, "{}: ordered", self.label);
+            return Step::Done;
+        }
+        if ctx.world.player.location != self.place {
+            let place = self.place.clone();
+            return match self.goto.get_or_insert_with(|| GoTo::location(&place)).step(ctx) {
+                Step::Done => {
+                    self.goto = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            };
+        }
+        self.sent = true;
+        Step::act(self.action, self.body.clone())
+    }
+}
+
+/// Grandpa's shrine on the farm. From the third year his verdict stands there in candles; with all four lit the
+/// shrine holds his statue, which gives a few iridium ore every morning (the obelisks and the boat's anchor take
+/// forty bars between them, and the cavern gives them up slowly). With fewer, a diamond set in the shrine has him
+/// judge the farm again that night.
+const STATUE: &str = "(BC)160";
+const DIAMOND: &str = "(O)72";
+pub const STATUE_KEY: &str = "statue_of_perfection";
+
+pub fn shrine(w: &World, all: &World, progress: &Progress, mem: &crate::tasks::Memory) -> Vec<Box<dyn Task>> {
+    if w.clock.year < 3 {
+        return Vec::new();
+    }
+    if all.count(STATUE) > 0 {
+        if mem.recall(STATUE_KEY).is_null() {
+            return vec![fetching(vec![(STATUE.to_string(), 1)], Box::new(SetDown { id: STATUE, key: STATUE_KEY, inner: None }))];
+        }
+        return Vec::new();
+    }
+    if progress.statue || w.free_slots() == 0 {
+        return Vec::new();
+    }
+    if progress.grandpa >= 4 {
+        return vec![Box::new(Shrine { diamond: false, goto: None, presses: 0, had: None })];
+    }
+    if all.count(DIAMOND) > 0 {
+        return vec![fetching(vec![(crate::world::item::bare(DIAMOND).to_string(), 1)], Box::new(Shrine { diamond: true, goto: None, presses: 0, had: None }))];
+    }
+    Vec::new()
+}
+
+/// Presses of the shrine before it is left for the day (the first may only show grandpa's note).
+const SHRINE_PRESSES: i64 = 4;
+
+/// The shrine pressed: for the statue, or with a diamond held up to it.
+pub struct Shrine {
+    diamond: bool,
+    goto: Option<GoTo>,
+    presses: i64,
+    had: Option<i64>,
+}
+
+impl Task for Shrine {
+    fn name(&self) -> String {
+        if self.diamond { "set a diamond in grandpa's shrine" } else { "take grandpa's statue from his shrine" }.to_string()
+    }
+
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        let had = *self.had.get_or_insert(w.count(DIAMOND));
+        if !self.diamond && w.count(STATUE) > 0 || self.diamond && w.count(DIAMOND) < had {
+            crate::log_info!(LOG, "{}: done", self.name());
+            return Step::Done;
+        }
+        if w.player.location != "Farm" {
+            return match self.goto.get_or_insert_with(|| GoTo::location("Farm")).step(ctx) {
+                Step::Done => {
+                    self.goto = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            };
+        }
+        let Some(at) = ctx.here().ok().and_then(|g| g.spot("shrine")) else { return Step::Fail("the farm's map shows no shrine".to_string()) };
+        if distance(w.player.pos(), at) > 1 {
+            return match self.goto.get_or_insert_with(|| GoTo::next_to("Farm", at)).step(ctx) {
+                Step::Done => {
+                    self.goto = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            };
+        }
+        self.presses += 1;
+        if self.presses > SHRINE_PRESSES {
+            return Step::Fail(format!("nothing came of the shrine at {at:?} (grandpa's candles: {})", ctx.progress.grandpa));
+        }
+        let slot = if self.diamond { w.slot_of(DIAMOND) } else { w.items().find(|i| i.tool.is_some()).map(|i| i.slot) };
+        if self.diamond && slot.is_none() {
+            return Step::Fail("no diamond carried".to_string());
+        }
+        interact(at, slot)
+    }
+}
+
+/// A thing set down on a free spot of the farm near the shipping bin, and its place remembered under `key`.
+pub struct SetDown {
+    id: &'static str,
+    key: &'static str,
+    inner: Option<crate::tasks::craft::Place>,
+}
+
+impl Task for SetDown {
+    fn name(&self) -> String {
+        format!("set up the {}", self.id)
+    }
+
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(place) = self.inner.as_mut() {
+            return place.step(ctx);
+        }
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let grid = match ctx.grid("Farm") {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let near = grid.spot("bin").unwrap_or((grid.w / 2, grid.h / 2));
+        let mut taken: std::collections::HashSet<Pos> = crate::tasks::plot::from_json(ctx.mem.recall("plot")).into_iter().collect();
+        taken.extend(crate::tasks::plot::from_json(ctx.mem.recall(crate::tasks::craft::BAD_SPOTS)));
+        let Some(at) = crate::plan::milestones::free_spot(&grid, near, &taken) else { return Step::Fail("no free spot on the farm".to_string()) };
+        let mut place = crate::tasks::craft::Place::new(self.id, "Farm", at);
+        place.remember = Some(self.key.to_string());
+        self.inner = Some(place);
+        Step::Wait(0.0)
+    }
+}
+
+/// The cave of the masteries (in the forest's east, open to a farmer with every skill at ten): a pedestal for each
+/// skill, claimed for a level of mastery earned. In the order claimed: (the skill's number in the game's order, its
+/// name on the cave's map). Mining's teaches the heavy furnace and the dwarf king's statue, foraging's the mystic
+/// tree's seed and the treasure totem, combat's the anvil and the mini-forge, fishing's the challenge bait,
+/// farming's the statue of blessings: eight recipes the crafting collection counts.
+const MASTERIES: [(usize, &str); 5] = [(3, "Mining"), (2, "Foraging"), (4, "Combat"), (1, "Fishing"), (0, "Farming")];
+const CAVE: &str = "MasteryCave";
+
+/// A mastery to claim today, when a level of it is earned and not yet spent.
+pub fn mastery(progress: &Progress) -> Vec<Box<dyn Task>> {
+    let (level, spent) = progress.mastery;
+    if level <= spent {
+        return Vec::new();
+    }
+    match MASTERIES.iter().find(|(skill, _)| !progress.mastered.get(*skill).copied().unwrap_or(true)) {
+        Some((_, name)) => vec![Box::new(Claim { skill: name, goto: None, presses: 0, claimed: false })],
+        None => Vec::new(),
+    }
+}
+
+/// A pedestal of the mastery cave pressed, and its mastery claimed in the menu that comes up.
+pub struct Claim {
+    skill: &'static str,
+    goto: Option<GoTo>,
+    presses: i64,
+    claimed: bool,
+}
+
+impl Task for Claim {
+    fn name(&self) -> String {
+        format!("claim the mastery of {}", self.skill.to_lowercase())
+    }
+
+    fn place(&self) -> Option<String> {
+        Some("Forest".to_string())
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let menu = ctx.world.menu.as_ref().filter(|m| m.kind == "MasteryTrackerMenu")?;
+        let _ = menu;
+        if self.claimed {
+            // (the menu shuts itself once its candles are lit)
+            return Some(Step::Wait(0.5));
+        }
+        self.claimed = true;
+        crate::log_info!(LOG, "{}: claiming it", self.name());
+        Some(Step::act("mastery_claim", json!({})))
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.claimed {
+            return Step::Done;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        if w.player.location != CAVE {
+            self.goto = Some(GoTo::location(CAVE));
+            return Step::Wait(0.0);
+        }
+        let action = format!("MasteryCave_{}", self.skill);
+        let Some(at) = ctx.here().ok().and_then(|g| g.actions.iter().find(|(_, _, a)| *a == action).map(|(x, y, _)| (*x, *y))) else {
+            return Step::Fail(format!("the mastery cave shows no pedestal of {}", self.skill));
+        };
+        // (pressed from below it, across the pedestal's own tile if need be)
+        if distance(w.player.pos(), at) > 1 && w.player.pos() != (at.0, at.1 + 2) {
+            let below = (at.0, at.1 + 1);
+            let passable = ctx.here().is_ok_and(|g| g.passable(below.0, below.1));
+            self.goto = Some(if passable { GoTo::tile(CAVE, below) } else { GoTo::tile(CAVE, (at.0, at.1 + 2)) });
+            return Step::Wait(0.0);
+        }
+        self.presses += 1;
+        if self.presses > 4 {
+            return Step::Fail(format!("the pedestal of {} at {at:?} showed nothing", self.skill));
+        }
+        interact(at, w.items().find(|i| i.tool.is_some()).map(|i| i.slot))
+    }
+}
+
+/// Is the galaxy sword still to be had, and a prismatic shard by that nothing else waits for? (A day in the desert
+/// takes the shard between the three pillars.)
+pub fn sword_due(all: &World, progress: &Progress) -> bool {
+    !all.player.has("galaxySword") && !all.items().any(|i| i.id == crate::tasks::bus::GALAXY_SWORD) && all.count("74") > 0 && !progress.museum.is_missing("(O)74")
 }
 
 /// Is the sand dragon's meal due? (A day in the desert takes the essence along.)

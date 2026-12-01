@@ -87,12 +87,34 @@ pub fn best_spot(grid: &Grid, from: Pos, level: i64, taken: &[Pos]) -> Option<Sp
 /// on it: a goby bites only at the foot of the forest's river, a dorado anywhere in the river and never in the lake,
 /// and a morning's casts into the wrong water bring up every fish but the one the rod is out for.
 pub fn best_spot_in(grid: &Grid, from: Pos, level: i64, taken: &[Pos], zone: Option<(Pos, Pos)>, haunt: Option<&crate::data::fish::Haunt>) -> Option<Spot> {
+    best_spot_off(grid, from, level, taken, zone, haunt, 0, None)
+}
+
+/// How far from any land the water at `at` lies, as the game reckons it for a bobber: 0 beside the shore, up to 5 in
+/// the open (the rings of tiles round it searched outward for the first that is not water).
+pub fn off_shore(grid: &Grid, at: Pos) -> i64 {
+    for r in 1..=5 {
+        for d in -r..=r {
+            let ring = [(at.0 + d, at.1 - r), (at.0 + d, at.1 + r), (at.0 - r, at.1 + d), (at.0 + r, at.1 + d)];
+            if ring.iter().any(|p| grid.inside(p.0, p.1) && !grid.water(p.0, p.1)) {
+                return r - 1;
+            }
+        }
+    }
+    5
+}
+
+/// [`best_spot_in`], the bobber coming down at least `off` tiles from any shore (the Legend bites four out and more).
+/// `open`: the water that far out by the game's own reckoning, when it was asked (a rock drawn over water is water
+/// to the game, and a wall on the bot's map: by the map alone the mountain's lake has no such water at all).
+pub fn best_spot_off(grid: &Grid, from: Pos, level: i64, taken: &[Pos], zone: Option<(Pos, Pos)>, haunt: Option<&crate::data::fish::Haunt>, off: i64, open: Option<&std::collections::HashSet<Pos>>) -> Option<Spot> {
     let all = spots(grid, level);
     let dist = Distances::new(grid, from, &Avoid::none());
     let within = |p: Pos| zone.is_none_or(|(a, b)| p.0 >= a.0 && p.0 <= b.0 && p.1 >= a.1 && p.1 <= b.1) && haunt.and_then(|h| h.player).is_none_or(|s| crate::data::fish::on(&s, p));
     all.iter()
         .filter(|s| within(s.stand) && haunt.is_none_or(|h| h.lands(s.land)))
         .filter(|s| !taken.iter().any(|t| distance(*t, s.stand) <= 1))
+        .filter(|s| open.map_or_else(|| off <= 0 || off_shore(grid, s.land) >= off, |o| o.contains(&s.land)))
         .filter_map(|s| dist.to(s.stand).map(|d| ((4 - s.depth) * 12 + d, -((s.power * 100.0) as i64), s)))
         .min_by_key(|(cost, far, _)| (*cost, *far))
         .map(|(_, _, s)| *s)
@@ -124,11 +146,14 @@ pub struct Fishing {
     /// the longest it lasts once the first line is cast (game minutes), and where the last one was cast from
     span: Option<i64>,
     stood: Option<Pos>,
+    /// the bobber comes down so many tiles from any shore, at least; and the water that far out, as the game has it
+    off: i64,
+    open: Option<std::collections::HashSet<Pos>>,
 }
 
 impl Fishing {
     pub fn new(location: &str, until: i64) -> Fishing {
-        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0, on_line: None, progress: 0.0, landed: 0, lost: 0, wanted: Vec::new(), zone: None, haunt: None, span: None, stood: None }
+        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0, on_line: None, progress: 0.0, landed: 0, lost: 0, wanted: Vec::new(), zone: None, haunt: None, span: None, stood: None, off: 0, open: None }
     }
 }
 
@@ -149,6 +174,17 @@ impl Fishing {
     pub fn haunting(mut self, haunt: crate::data::fish::Haunt) -> Fishing {
         self.haunt = Some(haunt);
         self
+    }
+
+    /// The bobber so many tiles from any shore, at least.
+    pub fn off_shore(mut self, tiles: i64) -> Fishing {
+        self.off = tiles;
+        self
+    }
+
+    /// Under what a water with no cast to be had for these fish is remembered (see `goals::errands`).
+    pub fn no_water_key(place: &str, wanted: &[String]) -> String {
+        format!("no_water:{place}:{}", wanted.join("+"))
     }
 
     /// For so many game minutes from the first cast, at most (its hour to stop still holds).
@@ -186,6 +222,10 @@ impl Task for Fishing {
     }
 
     fn fishes(&self) -> bool {
+        true
+    }
+
+    fn stands_by(&self) -> bool {
         true
     }
 
@@ -291,14 +331,26 @@ impl Task for Fishing {
             self.casts_here = 0;
         }
         if self.spot.is_none() {
-            self.spot = best_spot_in(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref());
+            if self.off > 0 && self.open.is_none() {
+                use crate::base::JsonExt;
+                self.open = ctx.game.get(&format!("/shore?location={}&min={}", crate::base::url_quote(&self.location), self.off)).ok().filter(|v| !crate::client::failed(v)).map(|v| v["tiles"].list().iter().map(|t| (t[0].int(), t[1].int())).collect());
+            }
+            self.spot = best_spot_off(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref(), self.off, self.open.as_ref());
             // (a stretch of bank with every spot tried is fished again from the first: there is no other water for it)
-            if self.spot.is_none() && (self.zone.is_some() || self.haunt.is_some()) && !self.tried.is_empty() {
+            if self.spot.is_none() && (self.zone.is_some() || self.haunt.is_some() || self.off > 0 || !self.wanted.is_empty()) && !self.tried.is_empty() {
                 self.tried.clear();
-                self.spot = best_spot_in(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref());
+                self.spot = best_spot_off(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref(), self.off, self.open.as_ref());
             }
         }
-        let Some(spot) = self.spot else { return Step::Fail(format!("no water to fish in {}", self.location)) };
+        let Some(spot) = self.spot else {
+            // (a water with no cast to be had for the fish it was walked to for: remembered, and not walked to again
+            // for weeks. The goby's stretch below the forest's falls was a hundred and thirty steps there every
+            // morning, for "no water to fish in")
+            if !self.wanted.is_empty() {
+                ctx.mem.note(&Fishing::no_water_key(&self.location, &self.wanted), json!(w.clock.days_played));
+            }
+            return Step::Fail(format!("no water to fish in {}", self.location));
+        };
         if w.player.pos() != spot.stand {
             let goto = self.goto.get_or_insert_with(|| GoTo::tile(&self.location, spot.stand));
             return match goto.step(ctx) {

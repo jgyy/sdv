@@ -293,6 +293,9 @@ namespace SdvBotBridge
             int before = p.Money;
             // (a counter may be paid in star tokens or club coins: the Fair's scarecrow was bought and answered "could not buy")
             int tokens = p.festivalScore, coins = p.clubCoins;
+            // (or in kind: the island's trader takes bone and shards, the Walnut Room gems. What was bought then shows
+            // in the pack, or in a recipe newly known, with the purse as it was)
+            bool knew = item.IsRecipe && KnowsRecipe(item.Name);
             var purchase = ModEntry.Instance.Helper.Reflection.GetMethod(sm, "tryToPurchaseItem");
             int bought = 0;
             while (bought < count && sm.itemPriceAndStock.ContainsKey(item))
@@ -321,7 +324,9 @@ namespace SdvBotBridge
                 if (item.IsRecipe || item is StardewValley.Tool)
                     break;
             }
-            if (p.Money == before && p.festivalScore == tokens && p.clubCoins == coins)
+            bool learned = item.IsRecipe && !knew && KnowsRecipe(item.Name);
+            bool bartered = learned || (bought > 0 && !item.IsRecipe);
+            if (p.Money == before && p.festivalScore == tokens && p.clubCoins == coins && !bartered)
             {
                 // (which of the three: a cart's sea urchin was refused to a full pack, and the answer did not say so)
                 sm.itemPriceAndStock.TryGetValue(item, out var info);

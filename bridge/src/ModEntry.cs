@@ -92,6 +92,25 @@ namespace SdvBotBridge
             helper.Events.GameLoop.UpdateTicking += OnUpdateTicking;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.GameLoop.SaveLoaded += (s, e) => Settings.Apply(Config);
+            // every place's map as its unlocks have left it, from the first morning on: the game applies them only
+            // as the farmer walks in, so after a load the statue before the witch's cave stood again on the map,
+            // the bridges were unmended, and the bot's routes through them were "no way" until someone went there
+            helper.Events.GameLoop.DayStarted += (s, e) =>
+            {
+                try
+                {
+                    Utility.ForEachLocation(loc =>
+                    {
+                        if (loc != Game1.currentLocation)
+                            loc.MakeMapModifications();
+                        return true;
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Monitor.Log($"map modifications: {ex.Message}", LogLevel.Warn);
+                }
+            };
             // a walk still under way when the farmer passed out would carry on into the new day, in another place
             helper.Events.GameLoop.DayStarted += (s, e) =>
             {
@@ -271,6 +290,10 @@ namespace SdvBotBridge
                     return Maps.Map(req.Query("location"));
                 case "/graph":
                     return Maps.Graph();
+                case "/island":
+                    return Island.Report();
+                case "/shore":
+                    return Maps.Shore(req.Query("location"), int.TryParse(req.Query("min"), out int min) ? min : 1);
                 case "/npcs":
                     return Progress.Npcs();
                 case "/progress":

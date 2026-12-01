@@ -6,8 +6,18 @@ use super::*;
 const MEAL_SECONDS: f64 = 2.0;
 
 impl Bot {
+    /// At the bus stop on a day in the desert: the game walks the farmer to the bus's door itself once the ticket
+    /// is bought, and anything done meanwhile ends that walk. (A meal ordered then: "the bus did not leave", and
+    /// the day's dive with it.)
+    pub(super) fn boarding(&self, world: &World) -> bool {
+        world.player.location == "BusStop" && self.current.as_ref().is_some_and(|t| t.name() == "a day in the desert" || t.name().starts_with("take the bus"))
+    }
+
     /// Out of energy or badly hurt: eat something cheap that nothing else is waiting for.
     pub(super) fn eat(&mut self, world: &World) -> Option<Step> {
+        if self.boarding(world) {
+            return None;
+        }
         let p = &world.player;
         let health = p.health as f64 / p.max_health.max(1) as f64;
         let (dying, hurt) = (health < 0.25, health < EAT_HEALTH);
@@ -77,7 +87,7 @@ impl Bot {
     /// A book in the pack is read at once: experience for a skill (the farmer's levels count towards Perfection), or
     /// a power kept for good. (One the game will not have read, tried a few times, is left to be sold.)
     pub(super) fn read(&mut self, world: &World) -> Option<Step> {
-        if !world.free() || world.player.walking || !world.fishing.phase.is_empty() || world.here.mine_level > 0 {
+        if !world.free() || world.player.walking || !world.fishing.phase.is_empty() || world.here.mine_level > 0 || self.boarding(world) {
             return None;
         }
         // (and a stardrop handed over, not eaten where it was found (the statue in the woods holds its one out), is

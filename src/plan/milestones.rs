@@ -228,7 +228,7 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
     let bait = all.count(crabpot::BAIT);
     // bait for a few days of every pot
     // (one walk to Willy's for bait, not two: the rod's fifty and the pots' forty were bought two hours apart)
-    let catch_wanted = crabpot::CATCH.iter().any(|id| progress.fish.is_missing(id));
+    let catch_wanted = crabpot::CATCH.iter().any(|id| progress.fish.is_missing(id)) || crate::plan::goals::kitchen::shellfish_wanted(&all, data, progress);
     if !pots.is_empty() && catch_wanted && bait < pots.len() as i64 * 2 && world.player.money >= 500 && !out.iter().any(|t| t.name().contains(crabpot::BAIT)) {
         // (a fortnight's worth when the purse allows: forty at a time were a walk to the beach every other day)
         let (n, budget) = if world.player.money >= 4000 { (300, 1600) } else { (40, 250) };
@@ -241,7 +241,7 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
     // for the collection, every fourth once it is only gold)
     // (once it is only gold, not at all: three shores are three hours' walking for eight catches worth a hundred gold
     // each, less than an hour with the rod; a trash-collecting order off the board is what brings the round back)
-    let wanted = crabpot::CATCH.iter().any(|id| progress.fish.is_missing(id)) || progress.quests.kept().iter().any(|(id, _)| ["168", "169", "170", "171", "172"].contains(&id.as_str()));
+    let wanted = catch_wanted || progress.quests.kept().iter().any(|(id, _)| ["168", "169", "170", "171", "172"].contains(&id.as_str()));
     if !pots.is_empty() && wanted && world.clock.day % 2 == 1 {
         // (a round for each shore: the forest's pond is a step from the farm and an hour from the beach, and walked as
         // one round the pots took beach, forest and the way back to town, 360 steps of it for the one pot)
@@ -299,7 +299,7 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
 }
 
 /// The processing machines set up on the farm: (the name its place is remembered under, recipe, what it makes).
-pub const MACHINES: [(&str, &str, &str); 13] = [
+pub const MACHINES: [(&str, &str, &str); 15] = [
     ("mayonnaise", "Mayonnaise Machine", "(BC)24"),
     // wool into cloth, truffles into oil
     ("loom", "Loom", "(BC)17"),
@@ -316,8 +316,12 @@ pub const MACHINES: [(&str, &str, &str); 13] = [
     // a storm's lightning into battery packs (six recipes are made with one, and one is to be shipped)
     ("lightning_rod", "Lightning Rod", "(BC)9"),
     ("lightning_rod2", "Lightning Rod", "(BC)9"),
+    ("crystalarium", "Crystalarium", "(BC)21"),
+    ("crystalarium2", "Crystalarium", "(BC)21"),
 ];
 
+/// Slots made free before the geodes are taken to Clint (he breaks none into a pack with fewer than two).
+const GEODE_ROOM: i64 = 10;
 /// Stone never made into staircases for a dive in the Skull Cavern.
 const DIVE_STONE_KEPT: i64 = 500;
 
@@ -394,7 +398,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     if count >= GEODE_TRIP && !progress.museum.missing.is_empty() && money >= count * GEODE_PRICE + CUSHION {
         out.extend(Geodes::new().map(|g| {
             // (geodes and what comes out of them want slots)
-            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+            let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), GEODE_ROOM));
             let trip = fetching(geodes, Box::new(g));
             Box::new(Sequence { label: trip.name(), tasks: vec![tidy, trip] }) as Box<dyn Task>
         }));
@@ -554,13 +558,14 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             // (five of a crop the collection lacks; eighteen of one "Polyculture" still counts short)
             let short = !crate::plan::goals::honours::crops_short(progress).is_empty();
             let wants = seeds.iter().map(|s| Want::named(s, if short { crate::tasks::bus::SEED_POLY } else { crate::tasks::bus::SEED_SAMPLE }, 6000)).collect();
-            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+            // (a dive's day wants slots: three for the staircases' stone, the bombs' makings, and all the cavern gives)
+            let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), if dive.is_some() { crate::tasks::bus::DIVE_ROOM } else { crate::plan::keep::ROOM }));
             // (out of the stone beyond what buildings and machines take: two dives' staircases, eight hundred stone
             // each, left forty-four stone on a farm whose next coop asks for two hundred)
             let most = if world.player.money >= crate::plan::activities::DIVE_RICH { crate::plan::activities::DIVE_STAIRCASES_RICH } else { crate::plan::activities::DIVE_STAIRCASES };
             let stairs = ((all.count("390") - DIVE_STONE_KEPT).max(0) / 99).min(most) - all.count(crate::tasks::mine::STAIRCASE);
             let (carry, craft, recipe, ore) = if dive.is_some() { crate::plan::goals::bombs_for_dive(&all, progress) } else { (0, 0, "", "") };
-            out.push(Box::new(crate::tasks::bus::DesertTrip::new(Some(tidy), gift, wants, crate::tasks::bus::TRIP_UNTIL, fish).skull(skull).dive(dive, stairs.max(0)).bombs(carry, craft, recipe, ore).dragon(crate::plan::goals::story::dragon_due(&all, progress))));
+            out.push(Box::new(crate::tasks::bus::DesertTrip::new(Some(tidy), gift, wants, crate::tasks::bus::TRIP_UNTIL, fish).skull(skull).dive(dive, stairs.max(0)).bombs(carry, craft, recipe, ore).dragon(crate::plan::goals::story::dragon_due(&all, progress)).sword(crate::plan::goals::story::sword_due(&all, progress)).dig_first(["124", "125"].iter().any(|id| progress.museum.is_missing(id)))));
         }
     }
     // gifts: villagers short of their best want two a week each; when the stock of everyday gifts is short, the

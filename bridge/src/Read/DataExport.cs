@@ -38,6 +38,8 @@ namespace SdvBotBridge
                 "quests" => Wrap(JObject.FromObject(DataLoader.Quests(Game1.content))),
                 "mail" => Wrap(JObject.FromObject(DataLoader.Mail(Game1.content))),
                 "special_orders" => Wrap(JObject.FromObject(DataLoader.SpecialOrders(Game1.content))),
+                // (what each building costs, who builds it and on what condition)
+                "buildings" => Wrap(JObject.FromObject(DataLoader.Buildings(Game1.content))),
                 _ => Util.Error($"no data set called {name}"),
             };
         }

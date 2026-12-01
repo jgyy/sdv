@@ -258,6 +258,10 @@ impl Feast {
 }
 
 impl Task for Feast {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         "eat a meal".to_string()
     }

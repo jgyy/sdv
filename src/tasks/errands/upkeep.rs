@@ -95,6 +95,10 @@ impl Default for Sleep {
 }
 
 impl Task for Sleep {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn place(&self) -> Option<String> {
         Some("FarmHouse".to_string())
     }
@@ -249,6 +253,10 @@ fn viewing_spot(grid: &Grid, tv: Pos, from: Pos) -> Option<Pos> {
 }
 
 impl Task for WatchTv {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn place(&self) -> Option<String> {
         Some("FarmHouse".to_string())
     }
@@ -385,6 +393,10 @@ impl Soak {
 }
 
 impl Task for Soak {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn place(&self) -> Option<String> {
         Some(POOL.0.to_string())
     }
@@ -533,7 +545,7 @@ impl Task for Tidy {
         // (away from the farm an errand's "make room" is no reason to walk home while a slot is free: bait that stacks
         // on the bait carried was walked home for from the town square, an hour each way, and Willy had shut. At home
         // the bin and the chest are a few steps off, and the usual room is made)
-        let home = matches!(ctx.world.player.location.as_str(), "Farm" | "FarmHouse");
+        let home = crate::world::at_home(&ctx.world.player.location);
         let room = self.room.unwrap_or(if self.evening { ROOM + 2 } else if home { ROOM } else { 1 });
         if self.stage.is_none() && !self.stored {
             if !self.evening && ctx.world.free_slots() >= room {
@@ -734,7 +746,7 @@ impl Task for Fetch {
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
-        if self.at_home && self.inner.is_none() && self.passes == 0 && !matches!(ctx.world.player.location.as_str(), "Farm" | "FarmHouse") {
+        if self.at_home && self.inner.is_none() && self.passes == 0 && !crate::world::at_home(&ctx.world.player.location) {
             return Step::Done;
         }
         if self.inner.is_none() {

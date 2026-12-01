@@ -42,6 +42,8 @@ pub enum Tile {
     Clump,
     Bush,
     Object,
+    /// the volcano's lava: no ground until a watering can cools it
+    Lava,
 }
 
 impl Tile {
@@ -62,6 +64,7 @@ impl Tile {
             'R' => Tile::Clump,
             'B' => Tile::Bush,
             'O' => Tile::Object,
+            'L' => Tile::Lava,
             _ => Tile::Wall,
         }
     }
@@ -84,6 +87,7 @@ impl Tile {
             Tile::Clump => 'R',
             Tile::Bush => 'B',
             Tile::Object => 'O',
+            Tile::Lava => 'L',
         }
     }
 
@@ -148,6 +152,16 @@ pub struct Grid {
     pub refill: Vec<(i64, i64)>,
     /// tiles the game takes a crab pot on
     pub pots: Vec<(i64, i64)>,
+    /// a floor of the island's volcano: its number, its gates (tile, open) and their switches (tile, pressed)
+    pub volcano: Option<Volcano>,
+}
+
+/// What a floor of the volcano has besides its tiles.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Volcano {
+    pub level: i64,
+    pub gates: Vec<(Pos, bool)>,
+    pub switches: Vec<(Pos, bool)>,
 }
 
 impl Grid {
@@ -188,6 +202,11 @@ impl Grid {
             spots: v["spots"].entries().map(|(k, o)| (k.clone(), o["x"].int(), o["y"].int())).collect(),
             refill: v["refill"].list().iter().map(|p| (p[0].int(), p[1].int())).collect(),
             pots: v["pots"].list().iter().map(|p| (p[0].int(), p[1].int())).collect(),
+            volcano: v.get("volcano").filter(|o| o.is_object()).map(|o| Volcano {
+                level: o["level"].int(),
+                gates: o["gates"].list().iter().map(|g| ((g[0].int(), g[1].int()), g[2].flag())).collect(),
+                switches: o["switches"].list().iter().map(|s| ((s[0].int(), s[1].int()), s[2].flag())).collect(),
+            }),
         }
     }
 

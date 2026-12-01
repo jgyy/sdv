@@ -478,6 +478,10 @@ fn next_stone<'a>(w: &'a World, dist: &Distances, want_ore: bool, skip: &HashSet
 }
 
 impl Task for Mining {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         if self.skull {
             return format!("dive in the Skull Cavern to floor {}", self.target - 120);
@@ -758,6 +762,11 @@ impl Task for Mining {
             Ok(g) => g,
             Err(e) => return Step::Fail(e.0),
         };
+        // (a mummy struck down lies where it fell, and is a wall while it lies: walks keep off its tile. Walked
+        // into, one in a corridor jammed every walk for as long as it lay)
+        for m in w.here.monsters.iter().filter(|m| m.downed) {
+            ctx.maps.avoid_tile(&here, (m.x, m.y));
+        }
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         let Some(pick) = w.tool(Tool::Pickaxe) else { return Step::Fail("no pickaxe".to_string()) };
         // the Skull Cavern by the bomb, while there are bombs and stones enough for one

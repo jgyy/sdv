@@ -868,6 +868,13 @@ impl World {
     }
 }
 
+/// Is this place the farm or one of its own buildings (the bin and the chests a few steps off)? (A coop or a barn
+/// counted as "away": room made there before a day in the desert was one slot, as if in town, and the stone for the
+/// cavern's staircases found no room in the pack; the day's dive was skipped.)
+pub fn at_home(location: &str) -> bool {
+    matches!(location, "Farm" | "FarmHouse" | "Greenhouse" | "Cellar") || ["Coop", "Barn", "Shed", "Big Shed", "Slime Hutch"].iter().any(|b| location.starts_with(b))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

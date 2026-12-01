@@ -256,6 +256,10 @@ impl Fair {
 }
 
 impl Task for Fair {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         FAIR.to_string()
     }

@@ -103,8 +103,10 @@ impl Task for Forage {
             self.picked += 1;
             self.skip.insert((location.clone(), at));
             ctx.maps.touch(&location);
-            // a spot in the ground is dug up; everything else is picked
-            return match w.tool(Tool::Hoe).filter(|_| w.here.spots.iter().any(|s| (s.x, s.y) == at && s.kind != "panning")) {
+            // a spot in the ground is dug up (and the island's ginger, which grows wild and comes up only for the
+            // hoe); everything else is picked
+            let ginger = w.here.dirt.iter().any(|d| (d.x, d.y) == at && d.crop.as_ref().is_some_and(|c| c.harvest == GINGER));
+            return match w.tool(Tool::Hoe).filter(|_| ginger || w.here.spots.iter().any(|s| (s.x, s.y) == at && s.kind != "panning")) {
                 Some(hoe) => use_tool(hoe.slot, at),
                 None => interact(at, None),
             };
@@ -158,6 +160,9 @@ impl Task for Grab {
         }
     }
 }
+
+/// The island's ginger.
+pub const GINGER: &str = "829";
 
 /// What may be picked up in passing here: wild things lying about, and what grows wild and ripe (the spring onions
 /// south of the forest): (where, what).

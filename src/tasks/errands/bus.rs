@@ -23,6 +23,8 @@ pub const BUS_UNTIL: i64 = 1700;
 pub const DESERT_BUS_DOOR: crate::world::Pos = (18, 26);
 /// A dive in the Skull Cavern turns back by then (hhmm): the bus home and the walk to bed come after.
 pub const DIVE_UNTIL: i64 = 2200;
+/// Slots made free before a dive's day sets out.
+pub const DIVE_ROOM: i64 = 10;
 /// A day in the desert is not set out on after this (hhmm).
 pub const TRIP_LATEST_START: i64 = 1530;
 /// The game's ticks the bus is given to drive off once its question is answered, and the farmer to be set down
@@ -37,6 +39,9 @@ const SET_DOWN: i64 = 4;
 pub const TRIP_START_BY: i64 = 1200;
 /// Out of the desert by this (hhmm): the pond's fish and the forage end then, and the bus goes home.
 pub const TRIP_UNTIL: i64 = 1900;
+/// Where Pam stands when she drives: the ticket machine sells nothing unless she is on this very tile (the game's
+/// own check; with her still walking up to it, the machine answered "no driver" and the day's trip was given up).
+const PAM_POST: crate::world::Pos = (21, 10);
 /// Waited for Pam at the bus until this (hhmm).
 const PAM_LATE: i64 = 1300;
 /// Tries at the ticket machine (or the bus) before giving up for the day.
@@ -67,6 +72,10 @@ impl TakeBus {
 }
 
 impl Task for TakeBus {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         if self.to_desert { "take the bus to the desert" } else { "take the bus home" }.to_string()
     }
@@ -85,6 +94,13 @@ impl Task for TakeBus {
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let menu = ctx.world.menu.as_ref()?;
+        // (a notice after the answer is the machine's refusal: asked again once it is gone)
+        if menu.kind == "DialogueBox" && menu.responses.is_empty() && self.answered && self.to_desert && ctx.world.player.location == "BusStop" {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "the ticket machine said: {}", menu.text.chars().take(80).collect::<String>());
+            self.answered = false;
+            self.answered_at = None;
+            return None;
+        }
         if menu.kind != "DialogueBox" || menu.responses.is_empty() || self.answered {
             return None;
         }
@@ -145,7 +161,7 @@ impl Task for TakeBus {
         }
         // (the bus runs while Pam is at the wheel: before ten, or while she is not there yet, wait for her)
         if self.to_desert && !self.answered {
-            let pam_here = ctx.npc_at("Pam").ok().flatten().is_some_and(|(l, _)| l == from);
+            let pam_here = ctx.npc_at("Pam").ok().flatten().is_some_and(|(l, at)| l == from && at == PAM_POST);
             let now = w.clock.time;
             if now >= BUS_UNTIL {
                 return Step::Fail("the bus has stopped for the day".to_string());
@@ -274,6 +290,29 @@ impl DesertTrip {
         self
     }
 
+    /// And the desert's own ground looked over before anything else there (its artifact spots give the golden
+    /// mask and relic the museum lacks; left for after the dive, the forage was "out of time" every trip).
+    pub fn dig_first(mut self, go: bool) -> DesertTrip {
+        if go {
+            let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).map_or(self.steps.len() - 1, |i| i + 1);
+            self.steps.insert(at, (Box::new(Forage::new(vec!["Desert".to_string()], DIG_UNTIL)), Some(DIG_UNTIL)));
+        }
+        self
+    }
+
+    /// And a prismatic shard carried between the desert's three pillars, for the galaxy sword: the shard taken
+    /// along, the pillars walked to as soon as the bus is there.
+    pub fn sword(mut self, go: bool) -> DesertTrip {
+        if !go {
+            return self;
+        }
+        let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
+        self.steps.insert(bus, (Box::new(Fetch::new(vec![(SHARD.to_string(), 1)])), None));
+        let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).unwrap_or(self.steps.len() - 1);
+        self.steps.insert(at, (Box::new(Pillars::default()), Some(TRIP_UNTIL)));
+        self
+    }
+
     /// And the Skull Cavern's door opened before the bus home (the Skull Key's quest is done by unlocking it).
     pub fn skull(mut self, go: bool) -> DesertTrip {
         if go {
@@ -282,6 +321,68 @@ impl DesertTrip {
             self.steps.insert(at, (Box::new(crate::tasks::quest::Touch::new("open the Skull Cavern's door", cave, door)), Some(TRIP_UNTIL)));
         }
         self
+    }
+}
+
+/// The desert's ground is looked over until this hour when it comes before the dive.
+const DIG_UNTIL: i64 = 1230;
+/// The prismatic shard, and the sword the three pillars give for one.
+const SHARD: &str = "74";
+pub const GALAXY_SWORD: &str = "(W)4";
+/// Steps onto the tile between the pillars before it is given up.
+const PILLAR_STEPS: i64 = 4;
+
+/// The tile between the desert's three pillars stepped onto with a prismatic shard held up: the shard is taken, and
+/// the galaxy sword given.
+#[derive(Default)]
+pub struct Pillars {
+    goto: Option<GoTo>,
+    steps: i64,
+}
+
+impl Task for Pillars {
+    fn name(&self) -> String {
+        "carry a prismatic shard between the desert's three pillars".to_string()
+    }
+
+    fn place(&self) -> Option<String> {
+        Some("Desert".to_string())
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        if w.items().any(|i| i.id == GALAXY_SWORD) {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "the galaxy sword is in hand");
+            return Step::Done;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                other => return other,
+            }
+        }
+        let Some(slot) = w.slot_of(&format!("(O){SHARD}")) else { return Step::Fail("no prismatic shard carried".to_string()) };
+        let grid = match ctx.grid("Desert") {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let Some(spot) = grid.spot("pillars") else { return Step::Fail("the desert's map shows no pillars".to_string()) };
+        let me = w.player.pos();
+        if w.player.location != "Desert" || distance(me, spot) > 1 {
+            self.goto = Some(GoTo::next_to("Desert", spot));
+            return Step::Wait(0.0);
+        }
+        self.steps += 1;
+        if self.steps > PILLAR_STEPS {
+            return Step::Fail(format!("nothing came of the tile between the pillars at {spot:?}"));
+        }
+        // (off it and on again when stood on already: the tile acts when it is stepped onto)
+        let off = [(spot.0, spot.1 + 1), (spot.0 - 1, spot.1), (spot.0 + 1, spot.1), (spot.0, spot.1 - 1)].into_iter().find(|p| grid.passable(p.0, p.1)).unwrap_or(me);
+        let path = if me == spot { vec![[off.0, off.1], [spot.0, spot.1]] } else { vec![[spot.0, spot.1]] };
+        Step::act("walk", json!({ "path": path, "hold": slot }))
     }
 }
 
@@ -301,7 +402,7 @@ impl Task for DesertTrip {
 
     /// (A dive's day is begun an hour before the first bus: the staircases and bombs made, the walk to the stop.)
     fn not_before(&self) -> Option<i64> {
-        Some(if self.diving { BUS_FROM - 100 } else { BUS_FROM })
+        Some(if self.diving { BUS_FROM - 70 } else { BUS_FROM })
     }
 
     fn start_by(&self) -> Option<i64> {
@@ -310,6 +411,10 @@ impl Task for DesertTrip {
 
     fn fishes(&self) -> bool {
         self.steps.first().is_some_and(|(t, _)| t.fishes())
+    }
+
+    fn stands_by(&self) -> bool {
+        self.steps.first().is_some_and(|(t, _)| t.stands_by())
     }
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {

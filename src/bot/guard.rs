@@ -28,7 +28,9 @@ impl Guard {
     /// The blow for a monster close by, or the turn towards one coming (`now`: the bot's clock).
     pub fn step(&mut self, world: &World, now: f64) -> Option<Step> {
         let p = &world.player;
-        if world.here.mine_level != 0 || p.location.starts_with("UndergroundMine") {
+        // (nor in the island's volcano, which is climbed by a task that fights its monsters to the end: fended off
+        // here, fifty-eight sprites came at the farmer in two climbs and six of them fell)
+        if world.here.mine_level != 0 || p.location.starts_with("UndergroundMine") || p.location.starts_with("VolcanoDungeon") {
             return None;
         }
         let weapon = world.weapon()?;

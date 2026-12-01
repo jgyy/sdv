@@ -164,7 +164,9 @@ impl Geodes {
         }
         let held = menu.raw["held"].int() > 0;
         let slot = w.items().find(|i| GEODES.contains(&i.bare_id())).map(|i| i.slot);
-        if (!held && slot.is_none()) || w.player.money < GEODE_PRICE || w.free_slots() == 0 {
+        // (Clint breaks nothing into a pack with fewer than two slots free: asked all the same, he refused six
+        // times and the errand was dropped with the geodes unbroken)
+        if (!held && slot.is_none()) || w.player.money < GEODE_PRICE || w.free_slots() < 2 {
             self.finished = true;
             return Step::act("menu_close", json!({}));
         }

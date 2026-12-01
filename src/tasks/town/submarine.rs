@@ -119,6 +119,10 @@ impl Task for Ride {
         self.stage == Stage::Fish
     }
 
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn achieved(&self) -> Option<i64> {
         Some(self.casts)
     }

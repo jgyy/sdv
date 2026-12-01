@@ -160,6 +160,17 @@ pub struct Progress {
     pub walnuts: i64,
     pub obelisks: i64,
     pub gold_clock: bool,
+    /// every building standing on the farm, by its type
+    pub built: Vec<String>,
+    /// Ginger Island: its walnuts and its parrots
+    pub island: Island,
+    /// the masteries: (levels earned, levels spent at the cave's pedestals), and which skills have theirs (farming,
+    /// fishing, foraging, mining, combat)
+    pub mastery: (i64, i64),
+    pub mastered: Vec<bool>,
+    /// the candles lit at grandpa's shrine (0: not judged yet), and whether his statue exists anywhere
+    pub grandpa: i64,
+    pub statue: bool,
     pub monsters: Vec<MonsterProgress>,
     pub monsters_done: bool,
     pub center: Center,
@@ -184,6 +195,43 @@ pub struct Progress {
     pub children: i64,
     /// how many of each crop "Polyculture" counts have been shipped (fifteen of each earns it)
     pub crops_shipped: HashMap<String, i64>,
+}
+
+/// Ginger Island as a day's planning sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Island {
+    /// golden walnuts found in all (of 130), and those in hand to pay the parrots with
+    pub found: i64,
+    pub walnuts: i64,
+    /// the golden parrot is paid: every walnut still missing comes in overnight
+    pub golden_parrot: bool,
+    pub visited: bool,
+    pub perches: Vec<Perch>,
+}
+
+/// A parrot's perch: what it builds, where, for how many walnuts, and how it stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Perch {
+    pub name: String,
+    pub place: String,
+    pub at: (i64, i64),
+    pub nuts: i64,
+    /// not built and not being built
+    pub idle: bool,
+    /// what it waits on is done
+    pub available: bool,
+}
+
+impl Island {
+    pub fn parse(v: &Value) -> Island {
+        Island {
+            found: v["found"].int(),
+            walnuts: v["walnuts"].int(),
+            golden_parrot: v["golden_parrot"].flag(),
+            visited: v["visited"].flag(),
+            perches: v["perches"].list().iter().map(|p| Perch { name: p["name"].text(), place: p["place"].text(), at: (p["x"].int(), p["y"].int()), nuts: p["nuts"].int(), idle: p["state"].s() == "Idle", available: p["available"].flag() }).collect(),
+        }
+    }
 }
 
 /// One achievement as the game states it.
@@ -242,6 +290,12 @@ impl Progress {
             walnuts: v["walnuts"].int(),
             obelisks: v["obelisks"].int(),
             gold_clock: v["gold_clock"].flag(),
+            built: v["built"].strings(),
+            island: Island::parse(&v["island"]),
+            mastery: (v["mastery"]["level"].int(), v["mastery"]["spent"].int()),
+            mastered: v["mastery"]["claimed"].list().iter().map(|b| b.flag()).collect(),
+            grandpa: v["grandpa"]["score"].int(),
+            statue: v["grandpa"]["statue"].flag(),
             monsters: v["monsters"].list().iter().map(|m| MonsterProgress { key: m["key"].text(), killed: m["killed"].int(), count: m["count"].int() }).collect(),
             monsters_done: v["monsters_done"].flag(),
             center: Center {

@@ -28,7 +28,7 @@ namespace SdvBotBridge
             "ccDoorUnlock", "wizardJunimoNote", "canReadJunimoText", "landslideDone", "ccPantry", "ccCraftsRoom", "ccFishTank",
             "ccBoilerRoom", "ccVault", "ccBulletin", "ccIsComplete", "JojaMember", "jojaVault", "jojaPantry", "willyBoatFixed",
             "willyBackRoomInvitation", "beenToWoods", "guildMember", "museumComplete", "Beat_PK", "seenBoatJourney", "gotGoldenScythe",
-            "hasPickedUpMagicInk", "willyBoatHull", "willyBoatAnchor", "willyBoatTicketMachine", "raccoonTreeFallen", "raccoonMovedIn",
+            "hasPickedUpMagicInk", "galaxySword", "leoMoved", "willyBoatHull", "willyBoatAnchor", "willyBoatTicketMachine", "raccoonTreeFallen", "raccoonMovedIn",
             "TH_Tunnel", "TH_Railroad", "TH_MayorFridge", "TH_SandDragon", "TH_LumberPile", "OpenedSewer", "krobusUnseal",
             "witchStatueGone", "henchmanGone",
         };

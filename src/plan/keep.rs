@@ -112,6 +112,9 @@ pub fn junk(item: &Item) -> bool {
 /// The dish bought to be eaten (the Saloon's pizza: a hundred and fifty points of strength and sixty-seven of health).
 pub const RICH_DISH: &str = "206";
 
+/// So many of that dish carried, and nothing else is kept as food.
+const RICH_ENOUGH: i64 = 5;
+
 /// Winter's wild things kept while they go back into the ground as seed: all there are.
 const PACKET_STOCK: i64 = 999;
 
@@ -150,6 +153,10 @@ impl Keep {
         let packets = crate::plan::goals::seasons::packets_sown(&world.clock);
         for id in crate::plan::goals::seasons::packet_makings(data) {
             want(&mut counts, &id, if packets { PACKET_STOCK } else { crate::plan::goals::seasons::WILD_SETS_KEPT });
+        }
+        // honey for the farm totems that bring the farmer home from the island
+        if progress.has("willyBoatFixed") {
+            want(&mut counts, "340", crate::plan::goals::isle::TOTEM_HONEY);
         }
         // drinks and dishes that make the farmer faster
         for id in crate::plan::speed::DRINKS {
@@ -257,7 +264,9 @@ impl Keep {
             .filter(|i| i.price <= i.edibility * FOOD_WORTH)
             .collect();
         edible.sort_by_key(|i| -(i.edibility * 100 / i.price.max(1)));
-        let mut left = if mines_open { FOOD } else { 0 };
+        // (with the Saloon's dish by the dozen in the pack nothing else is carried to eat: cranberries, algae,
+        // blackberries and a miner's treat each held a slot of a pack that was full all day)
+        let mut left = if !mines_open || world.count(RICH_DISH) >= RICH_ENOUGH { 0 } else { FOOD };
         let mut food = Vec::new();
         for i in edible {
             if left <= 0 {
@@ -473,6 +482,8 @@ impl Keep {
         if blade.is_some() {
             out.extend(world.items().filter(|i| i.tool == Some(Tool::Weapon) && !i.name.contains("Scythe") && Some(i.slot) != blade).map(|i| i.slot).filter(|s| !out.contains(s)).collect::<Vec<_>>());
         }
+        // the pan: nothing pans, and it held a slot for good
+        out.extend(world.items().filter(|i| i.tool == Some(Tool::Pan)).map(|i| i.slot).filter(|s| !out.contains(s)).collect::<Vec<_>>());
         // a rod left over from before a better one was bought goes in whatever
         let best = world.tool(Tool::FishingRod).map(|r| r.slot);
         out.extend(world.items().filter(|i| i.tool == Some(Tool::FishingRod) && Some(i.slot) != best).map(|i| i.slot));

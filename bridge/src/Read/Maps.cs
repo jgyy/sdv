@@ -98,6 +98,48 @@ namespace SdvBotBridge
             return loc.isWaterTile(x, y) && loc.doesTileHaveProperty(x, y, "Passable", "Buildings") == null && loc.getTileIndexAt(x, y, "Buildings", null) < 0;
         }
 
+        /// <summary>The volcano's lava: 'L' while it flows (the watering can cools a tile of it into ground to walk
+        /// on), '.' once cooled; null for anything else.</summary>
+        private static char? Lava(GameLocation loc, int x, int y)
+        {
+            if (!(loc is VolcanoDungeon v))
+                return null;
+            // (the bridge a parrot builds over the lava at the volcano's mouth: three tiles wide between its rails,
+            // drawn on the buildings' layer and walked on all the same. Read as a wall, the mouth had "no way up")
+            if (v.level.Value == 0 && x >= 29 && x <= 31 && y >= 34 && y <= 37 && BridgeBuilt(v))
+                return '.';
+            if (v.isWaterTile(x, y) && !v.CanRefillWateringCanOnTile(x, y))
+                return v.IsCooledLava(x, y) ? '.' : 'L';
+            return null;
+        }
+
+        private static bool BridgeBuilt(VolcanoDungeon v)
+        {
+            try
+            {
+                return ModEntry.Instance.Helper.Reflection.GetField<Netcode.NetBool>(v, "bridgeUnlocked").GetValue().Value;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>The volcano's own things on a floor: its number, its gates (shut until every switch of theirs is
+        /// stepped on) and their switches.</summary>
+        private static JObject Volcano(VolcanoDungeon v)
+        {
+            var gates = new JArray();
+            var switches = new JArray();
+            foreach (var gate in v.dwarfGates)
+            {
+                gates.Add(new JArray(gate.tilePosition.Value.X, gate.tilePosition.Value.Y, gate.opened.Value));
+                foreach (var pair in gate.switches.Pairs)
+                    switches.Add(new JArray(pair.Key.X, pair.Key.Y, pair.Value));
+            }
+            return new JObject { ["level"] = v.level.Value, ["gates"] = gates, ["switches"] = switches };
+        }
+
         /// <summary>Is this tile in a stretch of the place's water whose own catches are no fish at all?</summary>
         private static bool Fishless(GameLocation loc, int x, int y)
         {
@@ -130,7 +172,9 @@ namespace SdvBotBridge
                     var v = new Vector2(x, y);
                     dig[x, y] = loc.doesTileHaveProperty(x, y, "Diggable", "Back") != null;
                     char c;
-                    if (Water(loc, x, y))
+                    if (Lava(loc, x, y) is char lava)
+                        c = lava;
+                    else if (Water(loc, x, y))
                         c = '~';
                     else if (!loc.isTilePassable(new Location(x, y), Game1.viewport))
                         c = '#';
@@ -302,6 +346,11 @@ namespace SdvBotBridge
                     if ((w[0] == "WarpMensLocker") == Game1.player.IsMale)
                         exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = w[3], ["tx"] = lx, ["ty"] = ly, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
                 }
+                // the cave of the masteries, in the forest's east: its door opens to a farmer with every skill at ten
+                else if (w.Length >= 1 && w[0] == "MasteryRoom" && Game1.player.Level >= 25)
+                {
+                    exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = "MasteryCave", ["tx"] = 7, ["ty"] = 11, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
+                }
                 // the back room of Willy's shop, where his boat lies: open to whoever he has written to
                 else if (w.Length >= 1 && w[0] == "WarpBoatTunnel" && Game1.MasterPlayer.mailReceived.Contains("willyBackRoomInvitation"))
                 {
@@ -376,6 +425,9 @@ namespace SdvBotBridge
                 Add("mailbox", mail.X, mail.Y);
                 var door = farm.GetMainFarmHouseEntry();
                 Add("house_door", door.X, door.Y);
+                // grandpa's shrine (the game's own position for it: pressed there, or a tile to either side)
+                var shrine = farm.GetGrandpaShrinePosition();
+                Add("shrine", shrine.X, shrine.Y);
             }
             if (loc is FarmHouse house)
             {
@@ -387,6 +439,27 @@ namespace SdvBotBridge
                 var tv = house.furniture.FirstOrDefault(f => f is TV);
                 if (tv != null)
                     Add("tv", (int)tv.TileLocation.X, (int)tv.TileLocation.Y);
+            }
+            // the island trader's counter (tile 2074 of the buildings' layer, the game's own check) and the bar of
+            // the resort on the island's beach
+            if (loc.Name == "IslandNorth")
+            {
+                var counters = loc.Map.GetLayer("Buildings");
+                for (int y = 0; counters != null && y < counters.LayerHeight && s["trader"] == null; y++)
+                    for (int x = 0; x < counters.LayerWidth && s["trader"] == null; x++)
+                        if (loc.getTileIndexAt(x, y, "Buildings", "untitled tile sheet") == 2074)
+                            Add("trader", x, y);
+            }
+            if (loc.Name == "IslandSouth")
+                Add("bar", 14, 22);
+            // the desert's three pillars: the tile between them that takes a prismatic shard for the galaxy sword
+            if (loc.Name == "Desert")
+            {
+                var ground = loc.Map.GetLayer("Back");
+                for (int y = 0; ground != null && y < ground.LayerHeight && s["pillars"] == null; y++)
+                    for (int x = 0; x < ground.LayerWidth && s["pillars"] == null; x++)
+                        if (loc.doesTileHaveProperty(x, y, "TouchAction", "Back") == "legendarySword")
+                            Add("pillars", x, y);
             }
             if (loc is CommunityCenter cc)
             {
@@ -533,7 +606,9 @@ namespace SdvBotBridge
                 for (int x = 0; x < w; x++)
                 {
                     dig[x, y] = loc.doesTileHaveProperty(x, y, "Diggable", "Back") != null;
-                    if (Water(loc, x, y))
+                    if (Lava(loc, x, y) is char lava)
+                        t[x, y] = lava;
+                    else if (Water(loc, x, y))
                         t[x, y] = '~';
                     else if (!loc.isTilePassable(new Location(x, y), Game1.viewport))
                         t[x, y] = '#';
@@ -629,7 +704,7 @@ namespace SdvBotBridge
                     distrusted.Add(key);
                 }
             }
-            if (distrusted.Contains(key))
+            if (distrusted.Contains(key) || loc is VolcanoDungeon)
                 t = Tiles(loc, out _);
             double mark2 = watch.Elapsed.TotalMilliseconds;
             if (k.Rows == null || !Same(t, k.Last))
@@ -651,7 +726,7 @@ namespace SdvBotBridge
             var exits = Exits(loc, k.Actions);
             var spots = Spots(loc, k.Actions);
             Ms[3] += watch.Elapsed.TotalMilliseconds - mark3;
-            return new JObject
+            var answer = new JObject
             {
                 ["name"] = key,
                 ["w"] = w,
@@ -665,6 +740,9 @@ namespace SdvBotBridge
                 ["actions"] = new JRaw(k.ActionsJson),
                 ["spots"] = spots,
             };
+            if (loc is VolcanoDungeon volcano)
+                answer["volcano"] = Volcano(volcano);
+            return answer;
         }
 
         private static bool Same(char[,] a, char[,] b)
@@ -677,6 +755,22 @@ namespace SdvBotBridge
                     if (a[x, y] != b[x, y])
                         return false;
             return true;
+        }
+
+        /// <summary>The water tiles of a place that lie at least <paramref name="min"/> tiles from any land, as the
+        /// game reckons it for a bobber (a rock drawn over water is water to it: the tile map alone cannot say).</summary>
+        public static JObject Shore(string name, int min)
+        {
+            var loc = Find(name);
+            if (loc?.Map == null)
+                return Util.Error($"no location called {name}");
+            var layer = loc.Map.Layers[0];
+            var tiles = new JArray();
+            for (int y = 0; y < layer.LayerHeight; y++)
+                for (int x = 0; x < layer.LayerWidth; x++)
+                    if (loc.isWaterTile(x, y) && StardewValley.Tools.FishingRod.distanceToLand(x, y, loc) >= min)
+                        tiles.Add(new JArray(x, y));
+            return new JObject { ["status"] = "ok", ["location"] = loc.NameOrUniqueName, ["min"] = min, ["tiles"] = tiles };
         }
 
         public static JObject Graph()

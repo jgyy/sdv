@@ -122,7 +122,8 @@ fn rarecrow(world: &World, storage: Option<&Storage>, mem: &Memory, farm: Option
 }
 
 /// Recipes the other shops sell (the Saloon's and Robin's are looked at by the milestones): (shop, recipes there).
-const RECIPE_SHOPS: [(&str, &[&str]); 2] = [("SeedShop", &["Dehydrator", "Grass Starter"]), ("FishShop", &["Fish Smoker"])];
+/// (And the Dwarf's in the Mines, once his speech is understood, and Krobus's in the sewer.)
+const RECIPE_SHOPS: [(&str, &[&str]); 4] = [("SeedShop", &["Dehydrator", "Grass Starter"]), ("FishShop", &["Fish Smoker"]), ("Dwarf", &["Weathered Floor"]), ("ShadowShop", &["Crystal Floor", "Wicked Statue"])];
 /// Gold kept back when buying them.
 const RECIPE_MONEY: i64 = 20_000;
 
@@ -134,6 +135,11 @@ fn recipes(world: &World, progress: &Progress) -> Vec<Box<dyn Task>> {
     RECIPE_SHOPS
         .iter()
         .filter(|(_, names)| names.iter().any(|n| !progress.known_crafting.iter().any(|k| k == n)))
+        .filter(|(shop, _)| match *shop {
+            "Dwarf" => world.player.has("dwarvish"),
+            "ShadowShop" => world.player.has("rusty_key"),
+            _ => true,
+        })
         .filter_map(|(shop, _)| crate::tasks::shop::Shopping::new(shop, vec![crate::tasks::shop::Want::recipes(world.player.money - RECIPE_MONEY)]))
         .map(|s| Box::new(s) as Box<dyn Task>)
         .collect()
@@ -313,6 +319,14 @@ pub fn upgrade_choice(world: &World) -> Option<(String, i64, &'static str)> {
 /// taken out on the morning's round before the walk to Clint's. (Planned at dawn by the bars in the chests alone,
 /// the steel axe waited a day with three iron bars lying finished in the furnaces.)
 pub fn upgrade_soon(world: &World, coming: i64) -> Option<(String, i64, &'static str)> {
+    // (no iridium bar goes into a tool while Willy's anchor and the Wizard's obelisks wait for forty of them)
+    upgrade_any(world, coming).filter(|(_, _, bar)| *bar != "337" || world.count("337") >= 5 + IRIDIUM_HELD)
+}
+
+/// Iridium bars spoken for by the boat's anchor (5) and the obelisks (10, 5, 20).
+pub const IRIDIUM_HELD: i64 = 40;
+
+fn upgrade_any(world: &World, coming: i64) -> Option<(String, i64, &'static str)> {
     if world.player.upgrading.is_some() {
         return None;
     }

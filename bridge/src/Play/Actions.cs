@@ -83,6 +83,7 @@ namespace SdvBotBridge
                 case "leave_mine": return LeaveMine();
                 case "museum_donate": return MuseumDonate();
                 case "museum_rewards": return MuseumRewards();
+                case "mastery_claim": return MasteryClaim();
                 case "crack_geode": return Menus.CrackGeode(Util.Int(body, "slot", -1));
                 case "bundle_deposit": return BundleDeposit();
                 case "quest_rewards": return Quests.ClaimRewards();
@@ -146,7 +147,12 @@ namespace SdvBotBridge
             for (int i = points.Count - 1; i >= 0; i--)
                 stack.Push(points[i]);
             Run();
-            HandsFree();
+            // (a thing held on purpose is walked with: the prismatic shard carried between the desert's three pillars)
+            int hold = Util.Int(body, "hold", -1);
+            if (hold >= 0 && hold < P.Items.Count && P.Items[hold] != null)
+                P.CurrentToolIndex = hold;
+            else
+                HandsFree();
             P.controller = new PathFindController(stack, Game1.currentLocation, P, points[points.Count - 1]);
             return Util.Ok($"walking {points.Count} tiles");
         }
@@ -586,6 +592,15 @@ namespace SdvBotBridge
         {
             if (Busy() is JObject busy)
                 return busy;
+            // the museum's translation guide: taken out of a reward box or a chest by hand it is read then and
+            // there (the game's own menus do it); put into the pack by this bridge it lay in a chest unread for years
+            if (slot >= 0 && slot < P.Items.Count && P.Items[slot]?.QualifiedItemId == "(O)326")
+            {
+                P.Items[slot] = null;
+                P.canUnderstandDwarves = true;
+                Game1.playSound("fireball");
+                return Util.Ok();
+            }
             if (!Select(slot) || P.ActiveObject == null || P.ActiveObject.bigCraftable.Value)
                 return Util.Error("nothing to use in that slot");
             string name = P.ActiveObject.Name;
@@ -781,6 +796,18 @@ namespace SdvBotBridge
                 P.completeQuest("24");
             Game1.playSound("newArtifact");
             return new JObject { ["status"] = "ok", ["donated"] = donated };
+        }
+
+        /// <summary>The mastery cave's pedestal menu: its button pressed, when a mastery can be claimed there.</summary>
+        private static JObject MasteryClaim()
+        {
+            if (!(Game1.activeClickableMenu is StardewValley.Menus.MasteryTrackerMenu menu))
+                return Util.Error("no mastery pedestal is open");
+            bool can = ModEntry.Instance.Helper.Reflection.GetField<bool>(menu, "canClaim").GetValue();
+            if (!can || menu.mainButton == null)
+                return Util.Error("nothing to claim at this pedestal");
+            menu.receiveLeftClick(menu.mainButton.bounds.Center.X, menu.mainButton.bounds.Center.Y, true);
+            return Util.Ok();
         }
 
         private static JObject MuseumRewards()

@@ -323,6 +323,10 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     // the bridge on the beach, the travelling cart, the pendant; and the Vault's bundle when it can be paid
     out.extend(goals::errands(w, i.data, i.progress, i.storage, mem));
     out.extend(vault);
+    // (a day on the island is the whole day: the desert waits for another one)
+    if out.iter().any(|t| t.name() == "a day on the island") {
+        out.retain(|t| t.name() != "a day in the desert");
+    }
     // the animals first thing: at six they are still indoors, where a round of sixteen is a walk along two walls; by
     // ten they are all over a farm with nothing left on it to stop them, and the same round took an hour and fifty
     // minutes of an afternoon
@@ -434,8 +438,9 @@ fn with_gifts(a: &Activity, w: &World, storage: Option<&Storage>, keep: &Keep, t
     Box::new(Sequence { label: tasks.last().map_or_else(String::new, |t| t.name()), tasks })
 }
 
-/// Furnaces given a quartz to refine in one round, at most.
+/// Furnaces given a quartz to refine in one round, at most; and the refined quartz below which they are.
 const QUARTZ_LOADS: usize = 3;
+const QUARTZ_KEPT: i64 = 12;
 
 /// What to have in hand to feed the furnaces: five of an ore and a coal for each, an ore of each kind in turn (the
 /// sprinklers want copper, iron and gold alike), then a quartz for one left over.
@@ -465,6 +470,19 @@ fn smelting(w: &World, storage: Option<&Storage>, smelting_quest: bool, furnaces
             short -= 1;
         }
     }
+    // refined quartz first while less than a dozen lie by, a furnace or three of it: with ore in the chests by the
+    // thousand every furnace was fed ore every day, and for want of one refined quartz the crystal floor and the
+    // farm computer (ten of it) stood unmade for years beside four hundred quartz
+    if all.count("338") < QUARTZ_KEPT {
+        if let Some(quartz) = ["82", "80"].into_iter().find(|q| all.count(q) > 0) {
+            // (a furnace in three at most: a farm with one or two still wants its bars first)
+            let n = furnaces.min(coal).saturating_sub(loads).min(QUARTZ_LOADS).min(furnaces / 3).min(all.count(quartz) as usize);
+            if n > 0 {
+                needs.push((quartz.to_string(), n as i64));
+                loads += n;
+            }
+        }
+    }
     'feeding: loop {
         let before = loads;
         for ore in order {
@@ -487,7 +505,7 @@ fn smelting(w: &World, storage: Option<&Storage>, smelting_quest: bool, furnaces
     // and a quartz (a fire quartz gives three), for the refined quartz several recipes want
     // (up to three at a time while under five are by: one a round left the quality sprinklers, a refined quartz each,
     // waiting on it day after day with a hundred quartz in the chest)
-    if loads < furnaces.min(coal) && all.count("338") < 5 {
+    if loads < furnaces.min(coal) && all.count("338") < 5 && !needs.iter().any(|(id, _)| id == "82" || id == "80") {
         if let Some(quartz) = ["82", "80"].into_iter().find(|q| all.count(q) > 0) {
             let n = (furnaces.min(coal) - loads).min(QUARTZ_LOADS).min(all.count(quartz) as usize);
             needs.push((quartz.to_string(), n as i64));
@@ -837,8 +855,9 @@ mod tests {
         // more furnaces: a load of each ore in turn while there is ore, then a quartz to refine
         let more = Storage { at: (1, 1), items: vec![stored("(O)378", 12), stored("(O)380", 5), stored("(O)382", 9), stored("(O)80", 2)], ..Default::default() };
         assert_eq!(smelting(&w, Some(&more), false, 2), vec![("380".to_string(), 5), ("378".to_string(), 5), ("382".to_string(), 2)]);
-        assert_eq!(smelting(&w, Some(&more), false, 3), vec![("380".to_string(), 5), ("378".to_string(), 10), ("382".to_string(), 3)]);
-        assert_eq!(smelting(&w, Some(&more), false, 4), vec![("380".to_string(), 5), ("378".to_string(), 10), ("80".to_string(), 1), ("382".to_string(), 4)]);
+        // (with three furnaces and more, one in three refines quartz first while little refined quartz lies by)
+        assert_eq!(smelting(&w, Some(&more), false, 3), vec![("80".to_string(), 1), ("380".to_string(), 5), ("378".to_string(), 5), ("382".to_string(), 3)]);
+        assert_eq!(smelting(&w, Some(&more), false, 4), vec![("80".to_string(), 1), ("380".to_string(), 5), ("378".to_string(), 10), ("382".to_string(), 4)]);
         let visits = vec![crate::tasks::social::Visit::new("Abigail", Some("66".to_string()))];
         let a = Activity { kind: Kind::Social(visits), value: 1.0, hours: 2.0, from: 900, to: 2000 };
         let task = with_gifts(&a, &w, Some(&chest), &Keep::default(), activity_task(&a, 1200, &w));

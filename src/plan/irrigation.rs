@@ -251,7 +251,9 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
             // (one more of it on top of all that is spoken for: the quality sprinkler's iron bar was counted again
             // for the plain one and for a magnet, and both crafts failed "0 of the 1")
             // (no iridium bar goes into a sprinkler while the anchor of Willy's boat waits for five of them)
-            let anchor = make.item == IRIDIUM.item && progress.has("willyBackRoomInvitation") && !progress.has("willyBoatAnchor") && !progress.has("willyBoatFixed");
+            // (nor while the Wizard's obelisks do: thirty-five more)
+            let obelisks = progress.has("hasPickedUpMagicInk") && crate::plan::goals::story::OBELISKS.iter().take(3).any(|(name, _, _)| !progress.built.iter().any(|b| b == name));
+            let anchor = make.item == IRIDIUM.item && (obelisks || progress.has("willyBackRoomInvitation") && !progress.has("willyBoatAnchor") && !progress.has("willyBoatFixed"));
             let needs = recipe.filter(|_| spare == 0 && !anchor).filter(|r| {
                 let kept = |id: &str| boards.get(crate::world::item::bare(id)).map_or(0, |(n, _, _)| *n);
                 let times: Vec<(String, i64)> = r.ingredients.iter().map(|(id, n)| (id.clone(), n + kept(id))).collect();

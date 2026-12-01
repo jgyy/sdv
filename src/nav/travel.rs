@@ -13,7 +13,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::rc::Rc;
 
-use crate::nav::route::{Link, WorldGraph, SPECIAL};
+use crate::nav::route::{leads_on, Link, WorldGraph};
 use crate::world::map::{distance, Grid, Tile};
 use crate::world::Pos;
 
@@ -220,7 +220,7 @@ impl Travel<'_> {
             }
             let links: Vec<Link> = self.graph.links.get(&here).cloned().unwrap_or_default();
             for link in links {
-                if link.to != goal.location && SPECIAL.contains(&link.to.as_str()) {
+                if link.to != goal.location && !leads_on(&goal.location, &here, &link.to) {
                     continue;
                 }
                 if link.door && !link.open_at(time) || !(self.allowed)(&link) {

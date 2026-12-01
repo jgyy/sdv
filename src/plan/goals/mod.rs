@@ -2,6 +2,7 @@
 //! Vault's bus first), the bridge on the beach, a marriage. Each as the errands it wants today.
 
 pub mod honours;
+pub mod isle;
 pub mod kitchen;
 pub mod orchard;
 pub mod seasons;
@@ -124,15 +125,35 @@ const CART_SPARE: i64 = 500;
 /// the fishing level it asks, only in the rain). From the game's own table of where fish bite: the Angler for a
 /// farmer standing north of the bridge by JojaMart (row 14 and above), the Glacierfish from the south tip of the
 /// forest river's island, the Crimsonfish from the beach's east pier, the Legend in the mountain lake in the rain.
-const LEGENDS: [(&str, &str, Season, ((i64, i64), (i64, i64)), i64, bool); 4] = [
-    ("160", "Town", Season::Fall, ((0, 0), (255, 14)), 3, false),
-    ("775", "Forest", Season::Winter, ((58, 87), (58, 87)), 6, false),
-    ("159", "Beach", Season::Summer, ((82, 0), (182, 100)), 5, false),
-    ("163", "Mountain", Season::Spring, ((0, 0), (255, 255)), 10, true),
+/// (... and how far from any shore its bobber must come down: the game's own figures.)
+const LEGENDS: [(&str, &str, Season, ((i64, i64), (i64, i64)), i64, bool, i64); 4] = [
+    ("160", "Town", Season::Fall, ((0, 0), (255, 14)), 3, false, 0),
+    ("775", "Forest", Season::Winter, ((58, 87), (58, 87)), 6, false, 3),
+    ("159", "Beach", Season::Summer, ((82, 0), (182, 100)), 5, false, 3),
+    ("163", "Mountain", Season::Spring, ((0, 0), (255, 255)), 10, true, 4),
 ];
+/// Fish that keep to one out-of-the-way water each and bite there the year round: (fish, place, what opens the way:
+/// a letter filed or a thing carried). The void salmon of the witch's swamp, the slimejack of the bug lair, the
+/// mutant carp of the sewer (one cast in ten).
+const HIDDEN_WATERS: [(&str, &str, &str); 3] = [("795", "WitchSwamp", "witchStatueGone"), ("796", "BugLand", "krobusUnseal"), ("682", "Sewer", "rusty_key")];
+/// The rod is out at one of them until this hour, for so many minutes from the first cast.
+const HIDDEN_UNTIL: i64 = 1900;
+const HIDDEN_MINUTES: i64 = 180;
+/// Days a water found to have no cast for its fish is left alone.
+const NO_WATER_DAYS: i64 = 28;
 /// The rod is out for one until this hour (hhmm) at the latest, for so many minutes.
 const LEGEND_UNTIL: i64 = 2130;
 const LEGEND_MINUTES: i64 = 240;
+/// The legend that bites only in the rain is fished for from this hour on a wet day.
+const RAINY_FROM: i64 = 830;
+/// What a rain totem is made of (a piece of hardwood, a bottle of truffle oil, five of pine tar).
+const TOTEM_MAKINGS: [(&str, i64); 3] = [("709", 1), ("432", 1), ("726", 5)];
+
+/// Is today the day of a legend that bites only in the rain (the Legend of the mountain lake, a wet day of spring,
+/// never caught)? The island and the desert wait for another day then.
+pub fn legend_day(w: &World, progress: &Progress) -> bool {
+    LEGENDS.iter().any(|(id, _, season, _, level, wet, _)| *wet && w.clock.season == *season && w.clock.weather.wet() && w.player.skills.fishing >= *level && progress.fish.is_missing(id) && w.tool(crate::world::Tool::FishingRod).is_some())
+}
 
 /// Days after a planting of the tappers' grove before what is still missing there is planted again.
 const GROVE_REPLANT: i64 = 10;
@@ -177,6 +198,13 @@ pub const BOMBS_RICH: i64 = 40;
 const BOMB_COAL_KEPT: i64 = 10;
 const BLAST_ORE: i64 = 160;
 const BLAST_COAL: i64 = 60;
+/// Coal for the furnaces (a lump a smelt, ten furnaces twice a day): bought up to so much when less than so much is
+/// left, with gold to spare. (None at all for a season: thirty-three iridium ore lay unsmelted with the anchor of
+/// Willy's boat one bar short, and the scarecrows went unmade.)
+const COAL_LOW: i64 = 60;
+const COAL_STOCK: i64 = 300;
+const COAL_PRICE: i64 = 250;
+const COAL_GOLD: i64 = 200_000;
 
 /// Bombs for a dive: (how many the chests and the pack hold already, how many more to craft first, of which recipe,
 /// made of which ore).
@@ -365,6 +393,35 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // Mr. Qi's treasure hunt and the witch's errand, a step at a time
     out.extend(story::errands(&all, progress));
     out.extend(story::witch(&all, progress, mem));
+    out.extend(story::wizard(w, &all, progress));
+    // the museum's translation guide, lying unread in a chest: read, the Dwarf can be talked to and befriended
+    if all.count("326") > 0 && !w.player.has("dwarvish") {
+        let read = crate::tasks::town::UseItem::new("read the Dwarvish Translation Guide", "(O)326");
+        out.push(fetching(vec![("326".to_string(), 1)], Box::new(read)));
+    }
+    // the heavy furnace is made of two furnaces: made for it and it of them in one go (a furnace lying by is set up
+    // on the farm by the next morning's plan)
+    let knows = |r: &str| progress.known_crafting.iter().any(|k| k == r);
+    if knows("Heavy Furnace") && progress.crafting.missing.iter().any(|r| r == "Heavy Furnace") {
+        if let (Some(furnace), Some(heavy)) = (data.recipes.get("Furnace", false), data.recipes.get("Heavy Furnace", false)) {
+            let mut needs: Vec<(String, i64)> = furnace.ingredients.iter().map(|(id, n)| (id.clone(), n * 2)).collect();
+            for (id, n) in heavy.ingredients.iter().filter(|(id, _)| !id.starts_with("(BC)")) {
+                match needs.iter_mut().find(|(have, _)| have == id) {
+                    Some((_, m)) => *m += n,
+                    None => needs.push((id.clone(), *n)),
+                }
+            }
+            if needs.iter().all(|(id, n)| all.count(id) >= *n) {
+                let tidy: Box<dyn Task> = Box::new(Tidy::with_room(keep.clone(), 4));
+                let both: Vec<Box<dyn Task>> = vec![tidy, Box::new(crate::tasks::upkeep::Fetch::new(needs)), Box::new(crate::tasks::craft::Craft::new("Furnace", false, 2)), Box::new(crate::tasks::craft::Craft::new("Heavy Furnace", false, 1))];
+                out.push(Box::new(Sequence { label: "make a heavy furnace of two furnaces".to_string(), tasks: both }));
+            }
+        }
+    }
+    // a day on the island, once the boat sails
+    out.extend(isle::trip(w, &all, data, progress, &keep));
+    out.extend(story::shrine(w, &all, progress, mem));
+    out.extend(story::mastery(progress));
     // Willy's boat: each part mended as soon as what it takes is at hand (the island beyond is a tenth of Perfection
     // and four of the achievements)
     if progress.has("willyBackRoomInvitation") && !progress.has("willyBoatFixed") {
@@ -424,9 +481,20 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
             }
         }
     }
+    if all.count("382") < COAL_LOW && w.player.money >= COAL_GOLD && clock.time < 1500 {
+        let n = COAL_STOCK - all.count("382");
+        if let Some(shop) = crate::tasks::shop::Shopping::new("Blacksmith", vec![Want::id("(O)382", n, n * COAL_PRICE * 2)]) {
+            let tidy = Box::new(Tidy::with_room(crate::plan::keep::Keep::build(w, data, progress, storage.is_some()), 2));
+            out.push(Box::new(Sequence { label: "buy coal for the furnaces".to_string(), tasks: vec![tidy, Box::new(shop)] }));
+        }
+    }
     // stone for the cavern's staircases, bought while the purse can spare it: twenty-five staircases a dive reach the
     // floors where the iridium is
-    if crate::plan::activities::cavern_wanted(&all, progress) && w.player.money >= crate::plan::activities::DIVE_RICH && all.count("390") < DIVE_STONE_LOW && progress.has("ccVault") {
+    // (not while the Wizard's gold clock is unbought: a staircase is ninety-nine stone, ten thousand gold a floor,
+    // and in thirty-two days a million and fifty thousand gold of stone went down the cavern while the clock, a
+    // tenth of Perfection for ten million, waited on a purse that grew by seven hundred thousand)
+    let clock_first = progress.has("hasPickedUpMagicInk") && !progress.gold_clock;
+    if crate::plan::activities::cavern_wanted(&all, progress) && w.player.money >= crate::plan::activities::DIVE_RICH && all.count("390") < DIVE_STONE_LOW && progress.has("ccVault") && !clock_first {
         if let Some(shop) = crate::tasks::shop::Shopping::new("Carpenter", vec![Want::id("(O)390", DIVE_STONE, DIVE_STONE * STONE_PRICE * 2)]) {
             let tidy = Box::new(Tidy::with_room(crate::plan::keep::Keep::build(w, data, progress, storage.is_some()), 3));
             out.push(Box::new(Sequence { label: shop.name(), tasks: vec![tidy, Box::new(shop)] }));
@@ -495,7 +563,8 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // a fish an open bundle waits for that can bite today: the rod is out at its water for its hours, as an errand
     // with a time to keep (left to the blocks of the day's spare hours, a year's last sunny summer afternoon went on
     // other errands and the pufferfish's bundle waits for the next summer)
-    for m in fish_to_meet(w, &all, data, progress) {
+    let dry = |place: &str, fish: &[String]| mem.recall(&crate::tasks::fish::Fishing::no_water_key(place, fish)).as_i64().is_some_and(|day| clock.days_played - day < NO_WATER_DAYS);
+    for m in fish_to_meet(w, &all, data, progress).into_iter().filter(|m| !dry(&m.place, &m.fish)) {
         let names: Vec<String> = m.fish.iter().map(|id| data.objects.name(id)).collect();
         let stretch = match (m.haunt.bobber, m.haunt.within, m.haunt.outside.is_empty()) {
             (Some(b), _, _) => format!(", the bobber within {b:?}"),
@@ -523,24 +592,46 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // (and while winter's packets of seed are sown, every morning: two of the four things a packet takes are only
     // ever dug up, and the field waits for them)
     let packets = seasons::packets_sown(clock);
-    if clock.season == Season::Winter && (lacking(SNOW_YAM) || packets) && w.tool(crate::world::Tool::Hoe).is_some() && clock.time < DIG_UNTIL - 200 {
+    if clock.season == Season::Winter && (lacking(SNOW_YAM) || packets) && w.tool(crate::world::Tool::Hoe).is_some() && clock.time < DIG_UNTIL - 200 && !crate::data::calendar::festival_at(clock, DIG_PLACE) {
         let dig = crate::tasks::town::Dig::new(DIG_PLACE, SNOW_YAM, DIG_UNTIL);
         out.push(Box::new(if packets { dig.many() } else { dig }));
     }
     // a legendary fish in its season, never caught: an hour or three a morning at its own stretch of bank, until it is
     // (each bites one cast in five to ten there, and nowhere and never else)
     let mut legend: Option<Box<dyn Task>> = None;
-    for (id, place, season, zone, level, wet) in LEGENDS {
-        let bites = clock.season == season && w.player.skills.fishing >= level && (!wet || clock.weather.wet()) && progress.fish.is_missing(id);
+    // a fish of a hidden water, never caught: one such water a day, three hours of it
+    let rod = w.tool(crate::world::Tool::FishingRod).is_some();
+    if let Some((id, place, _)) = HIDDEN_WATERS.iter().find(|(id, place, key)| rod && progress.fish.is_missing(id) && (progress.has(key) || w.player.has(key)) && !dry(place, &[id.to_string()])).filter(|_| clock.time < HIDDEN_UNTIL - 300) {
+        let fishing = crate::tasks::fish::Fishing::new(place, HIDDEN_UNTIL).wanting(vec![id.to_string()]).lasting(HIDDEN_MINUTES);
+        out.push(Box::new(crate::tasks::quest::Between { from: 600, to: HIDDEN_UNTIL, task: Box::new(fishing) }));
+    }
+    for (id, place, season, zone, level, wet, off) in LEGENDS {
+        let bites = clock.season == season && w.player.skills.fishing >= level && (!wet || clock.weather.wet()) && progress.fish.is_missing(id) && !dry(place, &[id.to_string()]);
         // (in the last four hours it bites, by half past nine at the latest: the day's counters and villagers keep
         // office hours, a fish that bites till two in the morning does not. A morning of it, three hours and a half,
         // had Robin gone from her counter before the stone for a coop was bought)
         let until = data.fish.get(id).and_then(|f| f.next_window(600)).map_or(LEGEND_UNTIL, |(_, to)| to.min(LEGEND_UNTIL));
-        let from = crate::world::time_of(crate::world::minutes_of(until) - LEGEND_MINUTES);
+        // (the one that waits for rain has the whole of a wet day, from the farm's round on: a spring has two or
+        // three such days, and one cast in ten brings it up. Its evening alone was five casts)
+        let from = if wet { RAINY_FROM } else { crate::world::time_of(crate::world::minutes_of(until) - LEGEND_MINUTES) };
         if bites && w.tool(crate::world::Tool::FishingRod).is_some() && clock.time < until - 100 && !crate::data::calendar::festival_at(clock, place) {
-            let fishing = crate::tasks::fish::Fishing::new(place, until).wanting(vec![id.to_string()]).standing(zone);
+            let fishing = crate::tasks::fish::Fishing::new(place, until).wanting(vec![id.to_string()]).standing(zone).off_shore(off);
             legend = Some(Box::new(crate::tasks::quest::Between { from, to: until, task: Box::new(fishing) }));
             break;
+        }
+    }
+    // rain for it called with a totem, when tomorrow would be dry: one carried or lying by, else made of what is by
+    if let Some((id, _, season, _, level, _, _)) = LEGENDS.iter().find(|l| l.5) {
+        let wanted = clock.season == *season && clock.day < 28 && w.player.skills.fishing >= *level && progress.fish.is_missing(id) && rod && !clock.tomorrow.wet();
+        if wanted && clock.time < 2000 {
+            let totem = Box::new(crate::tasks::town::UseItem::new("call tomorrow's rain with a totem", &format!("(O){RAIN_TOTEM}")));
+            if all.count(RAIN_TOTEM) > 0 {
+                out.push(fetching(vec![(RAIN_TOTEM.to_string(), 1)], totem));
+            } else if progress.known_crafting.iter().any(|r| r == "Rain Totem") && TOTEM_MAKINGS.iter().all(|(id, n)| all.count(id) >= *n) {
+                let needs = TOTEM_MAKINGS.iter().map(|(id, n)| (id.to_string(), *n)).collect();
+                let craft = fetching(needs, Box::new(crate::tasks::craft::Craft::new("Rain Totem", false, 1)));
+                out.push(Box::new(Sequence { label: "call tomorrow's rain with a totem".to_string(), tasks: vec![craft, totem] }));
+            }
         }
     }
     // the Night Market (winter 15 to 17, from five in the afternoon): its submarine dives to three fish found nowhere

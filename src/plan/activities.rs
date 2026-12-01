@@ -379,12 +379,16 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let v = if bundle_forage(world, data, progress) { v.max(BUNDLE_FORAGE) } else { v };
     let berries = matches!((world.clock.season, world.clock.day), (Season::Spring, 15..=18) | (Season::Fall, 8..=11));
     let v = if berries { v.max(BERRY_FORAGE) } else { v };
+    // while the museum lacks things that lie in the ground (its last sixteen all do: bones, dolls, a rusty cog),
+    // a long round a day of the places their spots come up in, every worm dug
+    let digging = !progress.museum.missing.is_empty() && world.tool(Tool::Hoe).is_some();
+    let v = if digging { v.max(MUSEUM_FORAGE) } else { v };
     let mut round: Vec<String> = FORAGE_ROUND.iter().filter(|l| !calendar::festival_at(&world.clock, l)).map(|s| s.to_string()).collect();
     // the Secret Woods' mushrooms and ferns, once the way is open
     if progress.has("beenToWoods") {
         round.insert(round.len().min(2), "Woods".to_string());
     }
-    out.push(Activity { kind: Kind::Forage(round), value: v, hours: 1.5, from: 600, to: 2000 });
+    out.push(Activity { kind: Kind::Forage(round), value: v, hours: if digging { 3.0 } else { 1.5 }, from: 600, to: 2000 });
     // clearing the farm: wood and stone for chests, the house, the boat
     let wood = world.count("388");
     let stone = world.count("390");
@@ -457,7 +461,7 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
     use crate::tasks::bus::{BUS_FROM, OASIS_SEEDS, TICKET};
     // (every other day while the cavern itself is wanted)
     let cavern = cavern_wanted(world, progress);
-    if !progress.has("ccVault") || world.clock.day % if cavern { 2 } else { 3 } != 0 || world.player.money < TICKET + 2000 || calendar::festival_at(&world.clock, "BusStop") {
+    if !progress.has("ccVault") || world.clock.day % if cavern { 2 } else { 3 } != 0 || world.player.money < TICKET + 2000 || calendar::festival_at(&world.clock, "BusStop") || calendar::festival_at(&world.clock, "Desert") || crate::plan::goals::legend_day(world, progress) {
         return None;
     }
     let sandy = progress.friend("Sandy").is_some_and(|f| !f.maxed());
@@ -503,8 +507,8 @@ pub fn reachable(name: &str, world: &World, progress: &Progress) -> bool {
         "Dwarf" => mines_open(world, progress),
         "Kent" => world.clock.year >= 2,
         "Wizard" => progress.center.can_read || progress.has("wizardJunimoNote"),
-        // on Ginger Island
-        "Leo" => false,
+        // on Ginger Island, until he moves into the tree house on the mountain
+        "Leo" => progress.has("leoMoved"),
         _ => true,
     }
 }
@@ -523,6 +527,10 @@ fn bundle_forage(world: &World, data: &GameData, progress: &Progress) -> bool {
     let wanted = bundles::wanted_items(&bundles::states(&data.bundles, &progress.center.bundles));
     in_season.iter().any(|id| wanted.contains_key(*id) && world.count(id) == 0)
 }
+
+/// What a round of foraging is worth while the museum still lacks what artifact spots give: under a hunt for the
+/// Guild's lists, over a day's fishing.
+const MUSEUM_FORAGE: f64 = 3.0;
 
 /// Villagers to visit today and the friendship points each visit would give, best first.
 pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &Keep, most: usize) -> Vec<(Visit, f64)> {

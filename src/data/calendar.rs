@@ -51,7 +51,9 @@ pub fn big_festival(clock: &Clock) -> Option<&'static Festival> {
 /// it runs starts it.
 pub fn festival_at(clock: &Clock, location: &str) -> bool {
     // (during the Night Market the beach is another map all day: a walk to the Beach would go in and out for ever)
-    festivals_on(clock.season, clock.day).any(|f| (f.ends_day || f.name == "Night Market") && f.location == location && clock.time < f.close)
+    // (and during the Desert Festival the desert: the bus set the farmer down in "DesertFestival", from where every
+    // errand of the day had "no route", the bus home included)
+    festivals_on(clock.season, clock.day).any(|f| (f.ends_day || f.name == "Night Market" || f.name == "Desert Festival") && f.location == location && clock.time < f.close)
 }
 
 #[derive(Clone, Debug, PartialEq)]

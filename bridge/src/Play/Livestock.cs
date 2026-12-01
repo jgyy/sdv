@@ -196,12 +196,19 @@ namespace SdvBotBridge
         public static JObject Build(JObject body)
         {
             string type = Util.Str(body, "building");
-            if (Game1.currentLocation?.NameOrUniqueName != "ScienceHouse")
-                return Util.Error("building is ordered at Robin's");
             if (!DataLoader.Buildings(Game1.content).TryGetValue(type, out var data))
                 return Util.Error($"no building called {type}");
+            // (the Wizard's own: ordered from the book in his tower by whoever brought him the magic ink, and raised
+            // at once, as his menu does it)
+            bool wizard = data.Builder == "Wizard";
+            if (Game1.currentLocation?.NameOrUniqueName != (wizard ? "WizardHouse" : "ScienceHouse"))
+                return Util.Error(wizard ? "the Wizard's buildings are ordered in his tower" : "building is ordered at Robin's");
+            if (wizard && !P.hasMagicInk && !P.mailReceived.Contains("hasPickedUpMagicInk"))
+                return Util.Error("the Wizard builds for the magic ink only");
+            if (!string.IsNullOrEmpty(data.BuildCondition) && !GameStateQuery.CheckConditions(data.BuildCondition, Game1.getFarm(), P))
+                return Util.Error($"not to be built yet ({data.BuildCondition})");
             var farm = Game1.getFarm();
-            if (P.daysUntilHouseUpgrade.Value >= 0 || farm.buildings.Any(b => b.daysOfConstructionLeft.Value > 0 || b.daysUntilUpgrade.Value > 0))
+            if (!wizard && (P.daysUntilHouseUpgrade.Value >= 0 || farm.buildings.Any(b => b.daysOfConstructionLeft.Value > 0 || b.daysUntilUpgrade.Value > 0)))
                 return Util.Error("Robin is busy");
             if (P.Money < data.BuildCost)
                 return Util.Error("not enough money");
@@ -215,13 +222,14 @@ namespace SdvBotBridge
                 if (!Roomy(farm, site, data.Size.X, data.Size.Y, null))
                     continue;
                 roomy++;
-                if (!farm.buildStructure(type, new Vector2(site.X, site.Y), P, out var built, magicalConstruction: false, skipSafetyChecks: true))
+                if (!farm.buildStructure(type, new Vector2(site.X, site.Y), P, out var built, magicalConstruction: wizard, skipSafetyChecks: true))
                     continue;
                 for (int y = site.Y; y < site.Y + data.Size.Y; y++)
                     for (int x = site.X; x < site.X + data.Size.X; x++)
                         farm.terrainFeatures.Remove(new Vector2(x, y));
                 built.daysOfConstructionLeft.Value = data.BuildDays;
-                Game1.netWorldState.Value.MarkUnderConstruction("Robin", built);
+                if (data.BuildDays > 0)
+                    Game1.netWorldState.Value.MarkUnderConstruction(wizard ? "Wizard" : "Robin", built);
                 P.Money -= data.BuildCost;
                 foreach (var m in materials ?? new())
                     P.Items.ReduceId(m.ItemId, m.Amount);

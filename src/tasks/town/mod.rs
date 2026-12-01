@@ -125,8 +125,10 @@ impl Task for Press {
         Some(self.location.clone())
     }
 
+    /// (None until the tile is known: one looked up by its name or its action is found on arrival, and priced as
+    /// "the tile (0, 0)" the walk to it had no way: the witch's ink was the day's last errand, every day)
     fn spot(&self) -> Option<Pos> {
-        Some(self.at)
+        (self.spot_name.is_none() && self.action_name.is_none()).then_some(self.at)
     }
 
     fn deadline(&self) -> Option<i64> {
@@ -263,6 +265,10 @@ impl Task for Foremost {
         self.0.fishes()
     }
 
+    fn stands_by(&self) -> bool {
+        self.0.stands_by()
+    }
+
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         self.0.step(ctx)
     }
@@ -299,6 +305,10 @@ impl Task for Early {
 
     fn fishes(&self) -> bool {
         self.task.fishes()
+    }
+
+    fn stands_by(&self) -> bool {
+        self.task.stands_by()
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
@@ -392,6 +402,10 @@ impl Task for Pressing {
 
     fn fishes(&self) -> bool {
         self.task.fishes()
+    }
+
+    fn stands_by(&self) -> bool {
+        self.task.stands_by()
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
@@ -572,6 +586,10 @@ impl Default for Statue {
 }
 
 impl Task for Statue {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         "have the statue in the woods give its stardrop".to_string()
     }
@@ -695,6 +713,9 @@ impl Task for Dig {
         if let Some(goto) = self.goto.as_mut() {
             match goto.step(ctx) {
                 Step::Done => self.goto = None,
+                // (no way to the place at all: a festival had taken the Forest over, the walk failed at once and was
+                // begun again at every look, and the farmer stood on the farm from ten to noon)
+                Step::Fail(why) if ctx.world.player.location != self.place => return Step::Fail(why),
                 Step::Fail(_) => {
                     if let Some((at, _)) = self.target.take() {
                         self.dug.insert(at);

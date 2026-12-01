@@ -140,6 +140,10 @@ impl Booth {
 }
 
 impl Task for Booth {
+    fn stands_by(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("{BOOTH} {}", self.festival.name)
     }

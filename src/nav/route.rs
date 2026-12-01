@@ -53,7 +53,18 @@ pub struct WorldGraph {
 /// Locations the bot never routes through on its own (they need a ticket, a boat or a key it plans for separately).
 /// (Not the sewer: its grate in town is a door only for the holder of its key, and the bug lair lies beyond it.
 /// Listed here, "no route from the Woods to the bug lair" was all the talisman's errand ever got.)
-pub const SPECIAL: [&str; 5] = ["Desert", "IslandSouth", "Club", "SkullCave", "WitchSwamp"];
+pub const SPECIAL: [&str; 4] = ["Desert", "Club", "SkullCave", "WitchSwamp"];
+
+/// May a route to `goal` pass through the special location `through`? (The witch's hut stands in her swamp and has
+/// no other door: with the swamp never passed through, "no route to WitchHut" was all the magic ink's errand got,
+/// day after day, with the henchman long gone.)
+pub fn leads_on(goal: &str, from: &str, through: &str) -> bool {
+    // (and out of the hut again by the same swamp; and Sandy's shop, the cavern's mouth and the casino stand in the
+    // desert: from one to another, or out of one to the bus, the way is the desert's own sand. With the desert never
+    // passed through, every walk begun in Sandy's shop had "no way out" and was left to the game's path follower)
+    const IN_DESERT: [&str; 3] = ["SandyHouse", "SkullCave", "Club"];
+    !SPECIAL.contains(&through) || through == "WitchSwamp" && (goal == "WitchHut" || from == "WitchHut") || through == "Desert" && (IN_DESERT.contains(&from) || IN_DESERT.contains(&goal) && from == "Desert")
+}
 
 impl WorldGraph {
     pub fn parse(v: &Value) -> WorldGraph {
@@ -61,6 +72,11 @@ impl WorldGraph {
         for (from, exits) in v["locations"].entries() {
             let list = links.entry(from.clone()).or_default();
             for e in exits.list() {
+                // (the minecart's stop in the quarry sets the farmer down in a pocket the quarry's stones wall in:
+                // "the Mountain" reached that way had no water to fish in and no way on, three days of four)
+                if e["answer"].as_str() == Some("Quarry") {
+                    continue;
+                }
                 list.push(Link {
                     from: from.clone(),
                     x: e["x"].int(),
@@ -75,6 +91,12 @@ impl WorldGraph {
                     answer: e["answer"].as_str().map(str::to_string),
                 });
             }
+        }
+        // the island's dock: its end asks "leave?" of whoever steps onto it, and the boat sails home to the back
+        // room of Willy's shop. (No way leads the other way but the ticket bought there: the boat is a task.)
+        if links.contains_key(crate::tasks::isle::DOCK) {
+            let (x, y) = crate::tasks::isle::LEAVE_TILE;
+            links.entry(crate::tasks::isle::DOCK.to_string()).or_default().push(Link { from: crate::tasks::isle::DOCK.to_string(), x, y, to: crate::tasks::isle::BOAT_ROOM.to_string(), tx: 6, ty: 12, door: true, open: 0, close: 2600, answer: None });
         }
         WorldGraph { links }
     }
@@ -128,7 +150,7 @@ impl WorldGraph {
                 if link.door && !link.open_at(time) {
                     continue;
                 }
-                if link.to != goal && SPECIAL.contains(&link.to.as_str()) {
+                if link.to != goal && !leads_on(goal, &here, &link.to) {
                     continue;
                 }
                 if !reaches(&here, at, link.exit()) {
@@ -213,6 +235,19 @@ mod tests {
         assert!(!g.leads_to_festival("BusStop", (0, 23), &egg));
         let open = |loc: &str, _: Pos, exit: Pos| !g.leads_to_festival(loc, exit, &egg);
         assert!(g.route_within("Farm", (64, 15), "SeedShop", 1000, &open).is_none());
+    }
+
+    #[test]
+    fn the_witchs_hut_is_reached_through_her_swamp() {
+        let g = WorldGraph::parse(&json!({"locations": {
+            "Railroad": [{"x": 54, "y": 33, "to": "WitchWarpCave", "tx": 4, "ty": 9}],
+            "WitchWarpCave": [{"x": 4, "y": 5, "to": "WitchSwamp", "tx": 20, "ty": 42}, {"x": 4, "y": 10, "to": "Railroad", "tx": 54, "ty": 34}],
+            "WitchSwamp": [{"x": 20, "y": 20, "to": "WitchHut", "tx": 7, "ty": 15, "door": true}, {"x": 20, "y": 42, "to": "WitchWarpCave", "tx": 4, "ty": 5}],
+            "WitchHut": [{"x": 7, "y": 16, "to": "WitchSwamp", "tx": 20, "ty": 21}],
+        }}));
+        let hops = |r: Option<Vec<Link>>| r.unwrap().iter().map(|l| l.to.clone()).collect::<Vec<_>>();
+        assert_eq!(hops(g.route("Railroad", (44, 40), "WitchHut", 1000)), vec!["WitchWarpCave", "WitchSwamp", "WitchHut"]);
+        assert_eq!(hops(g.route("WitchHut", (4, 12), "Railroad", 1000)), vec!["WitchSwamp", "WitchWarpCave", "Railroad"], "and home again");
     }
 
     #[test]

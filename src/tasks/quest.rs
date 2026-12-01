@@ -385,6 +385,10 @@ impl Task for Between {
         self.task.fishes()
     }
 
+    fn stands_by(&self) -> bool {
+        self.task.stands_by()
+    }
+
     fn not_before(&self) -> Option<i64> {
         Some(self.from)
     }
@@ -431,6 +435,10 @@ impl Task for Behind {
 
     fn fishes(&self) -> bool {
         self.task.fishes()
+    }
+
+    fn stands_by(&self) -> bool {
+        true
     }
 
     fn deadline(&self) -> Option<i64> {
@@ -692,6 +700,10 @@ impl Task for QuestErrand {
 
     fn fishes(&self) -> bool {
         self.0.fishes()
+    }
+
+    fn stands_by(&self) -> bool {
+        self.0.stands_by()
     }
 
     fn place(&self) -> Option<String> {

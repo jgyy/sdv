@@ -8,6 +8,7 @@ pub mod fish;
 pub mod forage;
 pub mod fishing_bar;
 pub mod goto;
+pub mod isle;
 pub mod menus;
 pub mod mine;
 pub mod plot;
@@ -77,6 +78,11 @@ pub trait Task {
     }
     /// Is this task the one working the fishing rod?
     fn fishes(&self) -> bool {
+        false
+    }
+    /// Does this task stand in one place on purpose (a line in the water, a bus waited for, a door about to open)?
+    /// One that does not, and has the farmer on one tile for more than a second with nothing done, is stuck.
+    fn stands_by(&self) -> bool {
         false
     }
     /// The location the task is mainly done in (a shop, the farm), for ordering errands by the walking between them;
@@ -567,6 +573,10 @@ impl Task for Sequence {
         self.tasks.first().is_some_and(|t| t.fishes())
     }
 
+    fn stands_by(&self) -> bool {
+        self.tasks.first().is_some_and(|t| t.stands_by())
+    }
+
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         self.tasks.first_mut().and_then(|t| t.on_menu(ctx))
     }
@@ -644,6 +654,10 @@ impl Task for Interrupt {
         self.then.fishes()
     }
 
+    fn stands_by(&self) -> bool {
+        self.then.stands_by()
+    }
+
     fn place(&self) -> Option<String> {
         self.then.place()
     }
@@ -670,6 +684,10 @@ impl Task for Waits {
 
     fn fishes(&self) -> bool {
         self.task.fishes()
+    }
+
+    fn stands_by(&self) -> bool {
+        self.task.stands_by()
     }
 
     fn place(&self) -> Option<String> {

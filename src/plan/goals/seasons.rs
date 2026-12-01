@@ -86,7 +86,7 @@ pub fn agenda(w: &World, all: &World, data: &GameData, progress: &Progress) -> V
         out.push(Due { kind: "fish", what: f.name.clone(), how: format!("{} {}{}", f.places(season).join("/"), hours, weather), last_chance: !fishable(f, season.next()) });
     }
     // the legends, each in its season
-    for (id, place, legend_season, _, level, wet) in super::LEGENDS {
+    for (id, place, legend_season, _, level, wet, _) in super::LEGENDS {
         if legend_season == season && progress.fish.is_missing(id) {
             let name = data.fish.get(id).map_or_else(|| id.to_string(), |f| f.name.clone());
             out.push(Due { kind: "legend", what: name, how: format!("{place}, fishing {level}{}", if wet { ", in the rain" } else { "" }), last_chance: true });

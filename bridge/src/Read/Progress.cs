@@ -117,6 +117,19 @@ namespace SdvBotBridge
                 ["walnuts"] = Game1.netWorldState.Value.GoldenWalnutsFound,
                 ["obelisks"] = Utility.GetObeliskTypesBuilt(),
                 ["gold_clock"] = Game1.IsBuildingConstructed("Gold Clock"),
+                ["island"] = Island.Summary(),
+                // the masteries: levels earned and levels spent at the cave's pedestals, and which skills (farming,
+                // fishing, foraging, mining, combat: the game's order) have theirs
+                ["mastery"] = new JObject
+                {
+                    ["level"] = StardewValley.Menus.MasteryTrackerMenu.getCurrentMasteryLevel(),
+                    ["spent"] = (int)Game1.stats.Get("masteryLevelsSpent"),
+                    ["claimed"] = new JArray(Enumerable.Range(0, 5).Select(skill => Game1.player.stats.Get(StardewValley.Constants.StatKeys.Mastery(skill)) > 0)),
+                },
+                // every building standing on the farm, by its type; and grandpa's verdict (candles lit at his shrine),
+                // with whether his statue has been taken from it
+                ["built"] = new JArray(Game1.getFarm().buildings.Where(b => b.daysOfConstructionLeft.Value <= 0).Select(b => b.buildingType.Value)),
+                ["grandpa"] = new JObject { ["score"] = Game1.getFarm().grandpaScore.Value, ["note"] = Game1.getFarm().hasSeenGrandpaNote, ["statue"] = Utility.doesItemExistAnywhere("(BC)160") },
                 ["monsters"] = monsters,
                 ["monsters_done"] = p.hasCompletedAllMonsterSlayerQuests.Value,
                 ["cc"] = new JObject
