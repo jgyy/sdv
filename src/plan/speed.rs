@@ -63,7 +63,9 @@ pub fn hardwood_wanted(progress: &crate::data::perfection::Progress) -> i64 {
     let boat = if progress.has("willyBackRoomInvitation") && !progress.has("willyBoatFixed") { crate::plan::goals::BOAT_HARDWOOD } else { 0 };
     let house = if progress.house == 1 { crate::plan::goals::honours::NURSERY_HARDWOOD } else { 0 };
     let stump = if progress.has("raccoonTreeFallen") && !progress.has("raccoonMovedIn") { crate::plan::goals::STUMP_HARDWOOD } else { 0 };
-    boat + stump + house + if progress.stable.is_none() { STABLE_HARDWOOD + 10 } else { 30 }
+    // (and the ostrich incubator's fifty, while it is unmade: the field office hands its recipe out last)
+    let incubator = if progress.crafting.is_missing("Ostrich Incubator") { 60 } else { 0 };
+    (boat + stump + house + if progress.stable.is_none() { STABLE_HARDWOOD + 10 } else { 30 }).max(incubator)
 }
 
 /// The stable, once its gold, hardwood and iron are at hand; coffee from the Saloon when the stock runs low and the

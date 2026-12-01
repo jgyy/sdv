@@ -12,7 +12,12 @@ pub const TAPPER: &str = "(BC)105";
 /// Where the bot remembers the tappers it set: a list of tree species.
 pub const KEY: &str = "tappers";
 /// The game's numbers for oak, maple and pine.
-pub const SPECIES: [&str; 3] = ["1", "2", "3"];
+/// (And the mystic tree, 13, grown of the seed the mastery of foraging teaches: its syrup is the bin's, and the
+/// treasure totem's.)
+pub const SPECIES: [&str; 4] = ["1", "2", "3", "13"];
+/// The mystic tree's seed, and how far down the grove's row from its first tree it is set.
+pub const MYSTIC_SEED: &str = "MysticTreeSeed";
+pub const MYSTIC_OFF: i64 = 4;
 
 /// Species already tapped, as remembered.
 pub fn tapped(mem: &crate::tasks::Memory) -> Vec<String> {
@@ -249,8 +254,10 @@ pub fn candidates(trees: &[TreeAt]) -> Vec<&TreeAt> {
 /// to `near` (the house).
 pub fn spared(trees: &[TreeAt], near: Pos, grove: &[Pos]) -> Vec<Pos> {
     // (with a grove laid out, its trees and no others)
+    // (and a mystic tree wherever it stands: its seed is made, of twenty other seeds, and the one set between the
+    // grove's trees was felled as a sapling with the farm's wild ones)
     if !grove.is_empty() {
-        return trees.iter().map(|t| (t.x, t.y)).filter(|p| grove.contains(p)).collect();
+        return trees.iter().filter(|t| grove.contains(&(t.x, t.y)) || t.species == "13").map(|t| (t.x, t.y)).collect();
     }
     let done: Vec<&str> = trees.iter().filter(|t| t.tapped).map(|t| t.species.as_str()).collect();
     SPECIES
@@ -335,7 +342,7 @@ mod tests {
 
     #[test]
     fn one_tapper_a_species() {
-        let tree = |x: i64, species: &str, stage: i64, tapped: bool| TreeAt { x, y: 1, kind: "tree".to_string(), stage, fruit: 0, tapped, species: species.to_string() };
+        let tree = |x: i64, species: &str, stage: i64, tapped: bool| TreeAt { x, y: 1, kind: "tree".to_string(), stage, fruit: 0, tapped, species: species.to_string(), seed: false };
         let trees = vec![tree(1, "1", 5, true), tree(2, "1", 5, false), tree(3, "2", 3, false), tree(4, "3", 5, false)];
         let c: Vec<i64> = candidates(&trees).iter().map(|t| t.x).collect();
         assert_eq!(c, vec![4], "oak is tapped, the maple not grown");

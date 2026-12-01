@@ -24,6 +24,8 @@ pub enum At {
     Spot(&'static str),
     /// the tile whose action on the place's map begins so
     Action(&'static str),
+    /// this very tile (a counter the map does not name: the desert's trader)
+    Tile(Pos),
 }
 
 pub struct Stall {
@@ -56,6 +58,18 @@ impl Stall {
         }
         if next.is_none() {
             next = self.wants.iter().find(|(id, _)| fresh(id, false, &self.bought) && stock.iter().any(|e| e["id"].s() == id && !e["recipe"].flag())).map(|(id, n)| (id.clone(), *n, false));
+            // (of a thing paid for in kind, no more than what is carried pays for: eleven troves asked for with the
+            // geodes for three were refused altogether)
+            if let Some((id, n, _)) = next.as_mut() {
+                if let Some(e) = stock.iter().find(|e| e["id"].s() == id && !e["recipe"].flag() && !e["trade"].s().is_empty()) {
+                    let pay = e["trade"].s();
+                    // (Mr. Qi's gems are a count the farmer has, not a thing carried: reckoned as none, three galaxy
+                    // souls asked for with 123 gems in hand were not bought)
+                    let carried = if pay == "(O)858" { ctx.progress.qi_gems } else { ctx.world.count(pay.rsplit(')').next().unwrap_or(pay)) };
+                    *n = (*n).min(carried / e["trade_count"].int().max(1));
+                }
+            }
+            next = next.filter(|(_, n, _)| *n > 0);
         }
         match next.filter(|_| self.bought.len() < MOST) {
             Some((id, n, recipe)) => {
@@ -109,6 +123,7 @@ impl Task for Stall {
         let at: Option<Pos> = match &self.at {
             At::Spot(name) => grid.spot(name),
             At::Action(prefix) => grid.actions.iter().find(|(_, _, a)| a.starts_with(prefix)).map(|(x, y, _)| (*x, *y)),
+            At::Tile(at) => Some(*at),
         };
         let Some(at) = at else { return Step::Fail(format!("the map of {} shows no counter ({:?})", self.place, self.at)) };
         // (pressed from beside it, or across it from two tiles below: a counter is reached over)

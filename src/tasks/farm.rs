@@ -47,8 +47,11 @@ impl Job {
 
 /// The scythe (a weapon to the game).
 pub fn scythe(world: &World) -> Option<&Item> {
-    world.items().filter(|i| i.name.contains("Scythe")).max_by_key(|i| i.price)
+    world.items().filter(|i| i.name.contains("Scythe")).max_by_key(|i| (i.id == IRIDIUM_SCYTHE, i.price))
 }
+
+/// The scythe that reaps any crop (the mastery of farming gives it).
+pub const IRIDIUM_SCYTHE: &str = "(W)66";
 
 /// About what a seed costs, for how much ground a purse is worth breaking ahead of the seeds.
 const SEED_PRICE: usize = 80;
@@ -76,10 +79,13 @@ pub fn trellis_tiles(plot: &[Pos]) -> HashSet<Pos> {
 pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData, progress: &Progress, trellis_room: bool) -> Option<&'a Item> {
     let season = world.clock.season;
     let day = world.clock.day;
-    let mixed = || world.items().find(|i| mixed_grow(&world.clock) && MIXED_SEEDS.contains(&i.id.as_str()));
+    // (not while the statue of blessings waits for its fiber: the packets are made into fiber seeds then)
+    let mixed = || world.items().find(|i| mixed_grow(&world.clock) && MIXED_SEEDS.contains(&i.id.as_str()) && !crate::plan::goals::fiber::saves_mixed(progress));
     world
         .items()
         .filter(|i| i.is_seed())
+        // (taro tubers are the greenhouse's while the solar panel's order waits on them)
+        .filter(|i| !((i.id == crate::tasks::town::glass::TUBER || i.id == crate::tasks::town::glass::PINE_SEED) && crate::plan::goals::panel::wanted(progress)))
         .filter(|i| ctx_data.crops.by_seed(&i.id).is_some_and(|c| c.harvests(c.days_available(season, day), 0.0) > 0 && (trellis_room || !c.trellis)))
         // what the shipping collection still wants goes in first, then what sells best
         .max_by_key(|i| ctx_data.crops.by_seed(&i.id).map_or((false, 0), |c| (progress.shipped.is_missing(&c.harvest), c.sell)))
@@ -92,6 +98,7 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
     let energy = world.player.energy();
     let rain = world.clock.weather.wet() || !world.here.outdoors;
     let can = world.tool(Tool::WateringCan);
+    let reaps = world.items().any(|i| i.id == IRIDIUM_SCYTHE);
     // what lies on the farm: the pigs' truffles, and wild things sprung up
     if world.here.farm {
         for o in world.here.objects.iter().filter(|o| o.kind == "forage" && !skip.contains(&(o.x, o.y))) {
@@ -101,6 +108,12 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
     // fruit hanging on the orchard's trees
     for t in world.here.trees.iter().filter(|t| t.kind == "fruit" && t.fruit > 0 && !skip.contains(&(t.x, t.y))) {
         out.push((Job::Harvest, (t.x, t.y)));
+    }
+    // the tea bushes' leaves (the last week of a season)
+    if world.here.farm {
+        for &b in world.here.bushes.iter().filter(|b| !skip.contains(b)) {
+            out.push((Job::Harvest, b));
+        }
     }
     for d in &world.here.dirt {
         let at = (d.x, d.y);
@@ -113,7 +126,9 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
                     out.push((Job::ClearDead, at));
                 }
             }
-            Some(c) if c.ready => out.push((if c.scythe { Job::Scythe } else { Job::Harvest }, at)),
+            // (with the iridium scythe every crop is reaped, several tiles a swing: picked by hand one tile at a
+            // time, a field of five hundred was a three hours' morning and still "out of time" at noon)
+            Some(c) if c.ready => out.push((if c.scythe || reaps { Job::Scythe } else { Job::Harvest }, at)),
             Some(_) if !d.watered && !rain && can.is_some() && energy > RESERVE => out.push((Job::Water, at)),
             _ => {}
         }
@@ -122,7 +137,7 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
     // in the evening, when there is no strength left to break it (and a day's growth was lost to that, twice)
     let empty = plot_tiles.iter().filter(|p| world.here.dirt_at(p.0, p.1).is_some_and(|d| d.crop.is_none())).count();
     let afford = (world.player.money.max(0) as usize * 9 / 10) / SEED_PRICE;
-    let mut ahead = if seed.is_none() && world.here.farm && world.clock.time < 900 && world.clock.season != crate::world::Season::Winter && world.clock.days_left() >= 4 { afford.saturating_sub(empty) } else { 0 };
+    let mut ahead = if seed.is_none() && world.here.farm && world.clock.time < 900 && world.clock.season != crate::world::Season::Winter && world.clock.days_left() >= 4 { afford.min(crate::plan::farming::sown_a_day(world)).saturating_sub(empty) } else { 0 };
     if seed.is_some() || ahead > 0 {
         for &at in plot_tiles {
             if skip.contains(&at) {

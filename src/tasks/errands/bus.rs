@@ -205,7 +205,7 @@ impl Task for TakeBus {
 /// Sandy's seeds for crops the collection still lacks: (seed name, harvest id), and how many of each.
 pub const OASIS_SEEDS: [(&str, &str, crate::world::Season); 3] =
     [("Rhubarb Seeds", "252", crate::world::Season::Spring), ("Starfruit Seeds", "268", crate::world::Season::Summer), ("Beet Seeds", "284", crate::world::Season::Fall)];
-pub const SEED_SAMPLE: i64 = 5;
+pub const SEED_SAMPLE: i64 = 12;
 /// ... and of a crop of which fifteen are to be shipped.
 pub const SEED_POLY: i64 = 18;
 
@@ -258,7 +258,10 @@ impl DesertTrip {
         let mut mining = crate::tasks::mine::Mining::new(DIVE_UNTIL, target, true);
         mining.skull = true;
         // (right after Sandy: the dive is the day, the shopping and foraging fit round it or not at all)
-        let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).map_or(self.steps.len() - 1, |i| i + 1);
+        // (her seeds before it too: they are a step from where she stands, and after the dive they were "out of time"
+        // or refused to a pack full of the cavern's stones, so no beet was ever grown)
+        let after = |prefix: &str| self.steps.iter().position(|(t, _)| t.name().starts_with(prefix)).map(|i| i + 1);
+        let at = after("shop at Sandy").or_else(|| after("visit")).unwrap_or(self.steps.len() - 1);
         self.steps.insert(at, (Box::new(mining), Some(DIVE_UNTIL + 100)));
         self
     }
@@ -272,8 +275,10 @@ impl DesertTrip {
             let made = crate::plan::milestones::fetching(vec![(ore.to_string(), craft * 4), ("382".to_string(), craft)], Box::new(crate::tasks::craft::Craft::new(recipe, false, craft)));
             self.steps.insert(at, (made, None));
         }
+        // (by their bare ids, as a fetch names things: asked for as "(O)287" nothing matched, no bomb was ever taken
+        // along, and every mummy struck down rose again)
         if carry > 0 {
-            self.steps.insert(at, (Box::new(Fetch::optional(crate::tasks::mine::BOMBS.iter().map(|id| (id.to_string(), carry)).collect())), None));
+            self.steps.insert(at, (Box::new(Fetch::optional(crate::tasks::mine::BOMBS.iter().map(|id| (crate::world::item::bare(id).to_string(), carry)).collect())), None));
         }
         self
     }
@@ -296,6 +301,45 @@ impl DesertTrip {
         if go {
             let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).map_or(self.steps.len() - 1, |i| i + 1);
             self.steps.insert(at, (Box::new(Forage::new(vec!["Desert".to_string()], DIG_UNTIL)), Some(DIG_UNTIL)));
+        }
+        self
+    }
+
+    /// And the desert trader's counter on the way to the cavern: an artifact trove for every five omni geodes while
+    /// the museum lacks what troves hold (nine of its last sixteen things come out of them and the ground alone),
+    /// and the desert's warp totem recipe for ten iridium bars while it is not known.
+    pub fn trader(mut self, all: &crate::world::World, progress: &crate::data::perfection::Progress) -> DesertTrip {
+        let troves = if TROVE_HOLDS.iter().any(|id| progress.museum.is_missing(id)) { all.count(OMNI) / 5 } else { 0 };
+        let recipe = !progress.known_crafting.iter().any(|r| r == "Warp Totem: Desert") && all.count(IRIDIUM_BAR) >= 10 + BARS_LEFT;
+        let doll = progress.has("secretNote18") && !progress.has("secretNote18_done") && progress.museum.is_missing("127") && all.count("127") == 0;
+        if troves == 0 && !recipe {
+            if doll {
+                let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).unwrap_or(self.steps.len() - 1);
+                self.steps.insert(at, (Box::new(crate::tasks::town::HoeAt::new("dig up the doll a secret note tells of", "Desert", (40, 55))), Some(TRIP_UNTIL)));
+            }
+            return self;
+        }
+        let carry: Vec<(String, i64)> = [(OMNI, troves * 5), (IRIDIUM_BAR, if recipe { 10 } else { 0 })].into_iter().filter(|(_, n)| *n > 0).map(|(id, n)| (id.to_string(), n)).collect();
+        let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
+        self.steps.insert(bus, (Box::new(Fetch::optional(carry)), None));
+        let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).unwrap_or(self.steps.len() - 1);
+        // (and the yellow doll under the desert's sand at (40, 55), once its secret note has been read)
+        if doll {
+            self.steps.insert(at, (Box::new(crate::tasks::town::HoeAt::new("dig up the doll a secret note tells of", "Desert", (40, 55))), Some(TRIP_UNTIL)));
+        }
+        let wants = if troves > 0 { vec![("(O)275".to_string(), troves)] } else { Vec::new() };
+        self.steps.insert(at, (Box::new(crate::tasks::isle::stall::Stall::new("barter with the desert's trader", "Desert", crate::tasks::isle::stall::At::Tile(TRADER), wants, recipe)), Some(TRIP_UNTIL)));
+        self
+    }
+
+    /// And the casino behind Sandy's shop (the club card opens it): ten thousand Qi coins bought with gold, a hundred
+    /// at a time, and its rarecrow for them, the one of the eight no festival or shop sells for gold.
+    pub fn casino(mut self, go: bool) -> DesertTrip {
+        if go {
+            let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).map_or(self.steps.len() - 1, |i| i + 1);
+            let shop = crate::tasks::isle::stall::Stall::new("buy the casino's rarecrow", "Club", crate::tasks::isle::stall::At::Action("ClubShop"), vec![(CASINO_RARECROW.to_string(), 1)], false);
+            self.steps.insert(at, (Box::new(shop), Some(TRIP_UNTIL)));
+            self.steps.insert(at, (Box::new(ClubCoins::new(CASINO_COINS / 100)), Some(TRIP_UNTIL)));
         }
         self
     }
@@ -328,6 +372,79 @@ impl DesertTrip {
 const DIG_UNTIL: i64 = 1230;
 /// The prismatic shard, and the sword the three pillars give for one.
 const SHARD: &str = "74";
+/// The casino's rarecrow, its price in Qi coins, and what a hundred coins cost in gold.
+pub const CASINO_RARECROW: &str = "(BC)126";
+const CASINO_COINS: i64 = 10_000;
+pub const CASINO_GOLD: i64 = 100_000;
+/// The casino's coin counter (pressed from below it).
+const COIN_COUNTER: crate::world::Pos = (12, 4);
+
+/// Qi coins bought at the casino's counter, a hundred for a thousand gold at each asking.
+pub struct ClubCoins {
+    hundreds: i64,
+    bought: i64,
+    presses: i64,
+    goto: Option<GoTo>,
+}
+
+impl ClubCoins {
+    pub fn new(hundreds: i64) -> ClubCoins {
+        ClubCoins { hundreds, bought: 0, presses: 0, goto: None }
+    }
+}
+
+impl Task for ClubCoins {
+    fn name(&self) -> String {
+        "buy Qi coins at the casino".to_string()
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let menu = ctx.world.menu.as_ref()?;
+        match menu.responses.iter().find(|r| r.key.eq_ignore_ascii_case("Yes") || r.text.contains("Yes")) {
+            Some(yes) if self.bought < self.hundreds => {
+                self.bought += 1;
+                Some(Step::act("answer", json!({ "key": yes.key })))
+            }
+            Some(_) => menu.responses.last().map(|no| Step::act("answer", json!({ "key": no.key }))),
+            None => Some(Step::act("menu_click", json!({}))),
+        }
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if self.bought >= self.hundreds {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "{} hundreds of Qi coins bought", self.bought);
+            return Step::Done;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        let me = w.player.pos();
+        let near = w.player.location == "Club" && (distance(me, COIN_COUNTER) <= 1 || me == (COIN_COUNTER.0, COIN_COUNTER.1 + 2));
+        if !near {
+            self.goto = Some(GoTo::next_to("Club", COIN_COUNTER));
+            return Step::Wait(0.0);
+        }
+        self.presses += 1;
+        if self.presses > self.hundreds * 3 + 10 {
+            return Step::Fail(format!("the casino's counter sold {} hundreds of coins and no more", self.bought));
+        }
+        interact(COIN_COUNTER, None)
+    }
+}
+/// The desert trader's counter (the game's own tile for it), what is bartered there, and the museum's things an
+/// artifact trove may hold. Iridium bars left at home when ten go for the totem's recipe.
+const TRADER: crate::world::Pos = (41, 24);
+const OMNI: &str = "749";
+const IRIDIUM_BAR: &str = "337";
+const BARS_LEFT: i64 = 15;
+const TROVE_HOLDS: [&str; 9] = ["101", "106", "109", "112", "116", "118", "119", "124", "125"];
 pub const GALAXY_SWORD: &str = "(W)4";
 /// Steps onto the tile between the pillars before it is given up.
 const PILLAR_STEPS: i64 = 4;
@@ -381,6 +498,10 @@ impl Task for Pillars {
         }
         // (off it and on again when stood on already: the tile acts when it is stepped onto)
         let off = [(spot.0, spot.1 + 1), (spot.0 - 1, spot.1), (spot.0 + 1, spot.1), (spot.0, spot.1 - 1)].into_iter().find(|p| grid.passable(p.0, p.1)).unwrap_or(me);
+        // (stood on it with nothing come of the step: the tile's own action asked for, shard in hand)
+        if me == spot && self.steps % 2 == 0 {
+            return Step::act("touch", json!({ "slot": slot }));
+        }
         let path = if me == spot { vec![[off.0, off.1], [spot.0, spot.1]] } else { vec![[spot.0, spot.1]] };
         Step::act("walk", json!({ "path": path, "hold": slot }))
     }

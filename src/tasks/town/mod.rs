@@ -2,6 +2,9 @@
 //! question answered (the broken bridge on the beach, the old mariner with his pendant), and the travelling cart
 //! that stands in the forest two days a week.
 
+pub mod glass;
+pub mod hunt;
+pub mod soil;
 pub mod submarine;
 
 use std::collections::HashSet;
@@ -377,6 +380,130 @@ impl Task for UseItem {
         self.sent = true;
         crate::log_info!(LOG, "{}: using the {}", self.label, self.id);
         Step::act("use", json!({ "slot": slot }))
+    }
+}
+
+/// Galaxy souls forged into the galaxy sword, one after another, with the mini-forge and the cinder shards carried
+/// (the bridge's `forge` asks the forge's own rules): done when none is left or the forge takes no more.
+pub struct ForgeSword {
+    label: String,
+    sword: String,
+    with: String,
+    tries: i64,
+}
+
+impl ForgeSword {
+    pub fn new(sword: &str, with: &str) -> ForgeSword {
+        ForgeSword { label: "forge the galaxy souls into the sword".to_string(), sword: sword.to_string(), with: with.to_string(), tries: 0 }
+    }
+}
+
+impl Task for ForgeSword {
+    fn name(&self) -> String {
+        self.label.clone()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        let soul = w.items().find(|i| i.bare_id() == self.with).map(|i| i.slot);
+        // (the sword by its place among the weapons: forged, it is still the first blade carried)
+        let sword = w.items().find(|i| i.id == self.sword).or_else(|| w.weapon()).map(|i| (i.slot, i.name.clone()));
+        let (Some(soul), Some((sword, name))) = (soul, sword) else { return Step::Done };
+        self.tries += 1;
+        if self.tries > 5 {
+            return Step::Fail(format!("the forge would not take the souls into the {name}"));
+        }
+        crate::log_info!(LOG, "{}: a soul into the {name}", self.label);
+        Step::act("forge", json!({ "slot": sword, "with": soul }))
+    }
+}
+
+/// A tile dug up with the hoe for what a secret note says lies under it: walked up to, struck, and stood on for what
+/// comes out of the ground.
+pub struct HoeAt {
+    label: String,
+    location: String,
+    at: Pos,
+    goto: Option<GoTo>,
+    blows: i64,
+    waited: i64,
+    /// shaken by hand, not dug: a fruit tree under the greenhouse's glass, whose fruit falls at the farmer's feet
+    by_hand: bool,
+}
+
+impl HoeAt {
+    pub fn new(label: &str, location: &str, at: Pos) -> HoeAt {
+        HoeAt { label: label.to_string(), location: location.to_string(), at, goto: None, blows: 0, waited: 0, by_hand: false }
+    }
+
+    pub fn by_hand(mut self) -> HoeAt {
+        self.by_hand = true;
+        self
+    }
+}
+
+impl Task for HoeAt {
+    fn name(&self) -> String {
+        self.label.clone()
+    }
+
+    fn place(&self) -> Option<String> {
+        Some(self.location.clone())
+    }
+
+    fn spot(&self) -> Option<Pos> {
+        Some(self.at)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(why) => return Step::Fail(why),
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        let hoe = w.tool(crate::world::Tool::Hoe).map(|t| t.slot);
+        if hoe.is_none() && !self.by_hand {
+            return Step::Fail("no hoe carried".to_string());
+        }
+        if self.blows < 2 {
+            if w.player.location != self.location || distance(w.player.pos(), self.at) != 1 {
+                self.goto = Some(GoTo::next_to(&self.location, self.at));
+                return Step::Wait(0.0);
+            }
+            self.blows += 1;
+            if self.by_hand {
+                // (what stands there, for the log: a tree that bears nothing says so here)
+                let tree = w.here.trees.iter().find(|t| (t.x, t.y) == self.at).map(|t| format!("a {} tree, stage {}, {} fruit", t.kind, t.stage, t.fruit));
+                crate::log_info!(LOG, "{}: at {} {:?} stands {}", self.label, self.location, self.at, tree.unwrap_or_else(|| "no tree".to_string()));
+                return interact(self.at, None);
+            }
+            crate::log_info!(LOG, "{}: the hoe into {} {:?}", self.label, self.location, self.at);
+            return crate::tasks::use_tool(hoe.unwrap_or(0), self.at);
+        }
+        if self.by_hand {
+            self.waited += 1;
+            return if self.waited < 6 { Step::Wait(0.3) } else { Step::Done };
+        }
+        // onto the tile for what came up (it flies to the farmer from a tile or two off)
+        if w.player.pos() != self.at && self.waited == 0 {
+            self.waited = 1;
+            self.goto = Some(GoTo::tile(&self.location, self.at));
+            return Step::Wait(0.0);
+        }
+        self.waited += 1;
+        if self.waited < 6 {
+            return Step::Wait(0.3);
+        }
+        Step::Done
     }
 }
 

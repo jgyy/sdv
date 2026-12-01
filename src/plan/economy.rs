@@ -123,7 +123,7 @@ fn rarecrow(world: &World, storage: Option<&Storage>, mem: &Memory, farm: Option
 
 /// Recipes the other shops sell (the Saloon's and Robin's are looked at by the milestones): (shop, recipes there).
 /// (And the Dwarf's in the Mines, once his speech is understood, and Krobus's in the sewer.)
-const RECIPE_SHOPS: [(&str, &[&str]); 4] = [("SeedShop", &["Dehydrator", "Grass Starter"]), ("FishShop", &["Fish Smoker"]), ("Dwarf", &["Weathered Floor"]), ("ShadowShop", &["Crystal Floor", "Wicked Statue"])];
+const RECIPE_SHOPS: [(&str, &[&str]); 4] = [("SeedShop", &["Dehydrator", "Grass Starter"]), ("FishShop", &["Fish Smoker"]), ("Dwarf", &["Weathered Floor", "Big Stone Chest"]), ("ShadowShop", &["Crystal Floor", "Wicked Statue"])];
 /// Gold kept back when buying them.
 const RECIPE_MONEY: i64 = 20_000;
 
@@ -134,7 +134,8 @@ fn recipes(world: &World, progress: &Progress) -> Vec<Box<dyn Task>> {
     }
     RECIPE_SHOPS
         .iter()
-        .filter(|(_, names)| names.iter().any(|n| !progress.known_crafting.iter().any(|k| k == n)))
+        // (the Dwarf sells the big stone chest's recipe only to one who knows the stone chest's, Robin's order's)
+        .filter(|(_, names)| names.iter().any(|n| !progress.known_crafting.iter().any(|k| k == n) && (*n != "Big Stone Chest" || progress.known_crafting.iter().any(|k| k == "Stone Chest"))))
         .filter(|(shop, _)| match *shop {
             "Dwarf" => world.player.has("dwarvish"),
             "ShadowShop" => world.player.has("rusty_key"),

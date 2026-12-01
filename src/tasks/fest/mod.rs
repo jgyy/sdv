@@ -7,6 +7,7 @@
 //! this task does its walking and clicking.
 
 pub mod booth;
+pub mod luau;
 
 use serde_json::json;
 
@@ -310,6 +311,8 @@ pub fn errand(world: &World, current: Option<String>) -> Option<Box<dyn Task>> {
     let id = world.festival.as_ref()?.id.as_str();
     let task: Box<dyn Task> = if id == "festival_fall16" {
         Box::new(Fair::default())
+    } else if id == luau::ID {
+        Box::new(luau::Luau::new(crate::data::calendar::festival_named("Luau")?))
     } else {
         let (name, _) = booth::BOOTHS.iter().find(|(_, fest)| *fest == id)?;
         let wants = crate::plan::economy::RARECROWS.iter().filter(|r| world.count(r) == 0).map(|r| r.to_string()).collect();

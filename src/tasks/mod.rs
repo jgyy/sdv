@@ -230,7 +230,9 @@ impl Maps {
         let mut fields = std::mem::take(&mut self.fields);
         let way = {
             let mut grids = |name: &str| -> Option<Rc<Grid>> {
-                if self.no_map.contains(name) || name.starts_with("UndergroundMine") {
+                // (nor a floor of the volcano: each is laid out anew when it is walked into, and a map read from afar is
+                // of a floor that will never be. Kept, it sent the climb looking for a way up that was not there)
+                if self.no_map.contains(name) || name.starts_with("UndergroundMine") || (name.starts_with("VolcanoDungeon") && name != "VolcanoDungeon0") {
                     return None;
                 }
                 match self.grid(game, name) {

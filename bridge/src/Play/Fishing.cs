@@ -93,6 +93,8 @@ namespace SdvBotBridge
                     ["motion"] = bar.motionType,
                     ["sink"] = bar.floaterSinkerAcceleration,
                     ["fish_id"] = bar.whichFish,
+                    // a treasure chest on the track, shown and not yet caught: where (else -1)
+                    ["treasure"] = bar.treasure && !bar.treasureCaught && bar.treasureAppearTimer <= 0 ? bar.treasurePosition : -1f,
                 };
             }
             return o;

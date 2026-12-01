@@ -137,7 +137,9 @@ impl Task for FirstNote {
 }
 
 /// Geode, frozen geode, magma geode, omni geode; and the mystery boxes, which Clint opens the same way.
-pub const GEODES: [&str; 6] = ["535", "536", "537", "749", "MysteryBox", "GoldenMysteryBox"];
+/// (And artifact troves and golden coconuts: five troves lay in a chest unopened while the museum waited for nine
+/// things only they and the ground give.)
+pub const GEODES: [&str; 8] = ["535", "536", "537", "749", "MysteryBox", "GoldenMysteryBox", "275", "791"];
 /// What Clint charges to break one.
 pub const GEODE_PRICE: i64 = 25;
 
@@ -163,7 +165,9 @@ impl Geodes {
             return Step::Wait(0.3);
         }
         let held = menu.raw["held"].int() > 0;
-        let slot = w.items().find(|i| GEODES.contains(&i.bare_id())).map(|i| i.slot);
+        // (the golden coconuts first: one of them in a while holds the fossilized skull the field office waits
+        // for, and behind thirty mystery boxes, with the pack filling up, their turn never came)
+        let slot = w.items().find(|i| i.bare_id() == "791").or_else(|| w.items().find(|i| GEODES.contains(&i.bare_id()))).map(|i| i.slot);
         // (Clint breaks nothing into a pack with fewer than two slots free: asked all the same, he refused six
         // times and the errand was dropped with the geodes unbroken)
         if (!held && slot.is_none()) || w.player.money < GEODE_PRICE || w.free_slots() < 2 {

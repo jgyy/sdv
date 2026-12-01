@@ -679,6 +679,8 @@ impl Task for Withdraw {
 pub fn shortfall(world: &World, storage: &Storage, needs: &[(String, i64)]) -> Vec<(String, i64)> {
     let mut out: Vec<(String, i64)> = Vec::new();
     for (id, n) in needs {
+        // (an object named with its "(O)": the same thing)
+        let id = id.strip_prefix("(O)").unwrap_or(id);
         let mut short = n - Recipe::have(world, id);
         for item in &storage.items {
             if short <= 0 {
@@ -773,6 +775,11 @@ impl Task for Fetch {
                 full.insert(id, serde_json::json!(ctx.world.clock.days_played));
                 ctx.mem.note("no_room", serde_json::Value::Object(full));
                 return Step::Fail(format!("no room in the backpack for {}", take[0].0));
+            }
+            // (and a full pack asked twice already: what "stacks" is of another quality and does not, the game
+            // refuses it, and six refusals in a row dropped the whole round of the machines for five grapes)
+            if ctx.world.free_slots() == 0 && self.passes >= 2 {
+                return Step::Done;
             }
             // one chest at a time: what the others hold is taken on the next pass
             let at = storage.home_of(&take[0].0);

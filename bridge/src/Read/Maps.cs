@@ -273,6 +273,23 @@ namespace SdvBotBridge
                         list.Add((x, y, action));
                 }
             }
+            // (and the actions a building brings with it, on tiles the map itself has nothing on: the lumber pile
+            // beside the farmhouse, where Mr. Qi's treasure hunt ends, is the farmhouse's own tile)
+            foreach (var b in loc.buildings)
+            {
+                for (int y = b.tileY.Value - 3; y < b.tileY.Value + b.tilesHigh.Value + 3; y++)
+                {
+                    for (int x = b.tileX.Value - 3; x < b.tileX.Value + b.tilesWide.Value + 3; x++)
+                    {
+                        if (x < 0 || y < 0 || x >= layer.LayerWidth || y >= layer.LayerHeight)
+                            continue;
+                        // (a building's own table of action tiles, as the game's click on a building reads it)
+                        string action = b.GetData()?.GetActionAtTile(x - b.tileX.Value, y - b.tileY.Value);
+                        if (!string.IsNullOrEmpty(action) && !list.Any(a => a.Item1 == x && a.Item2 == y))
+                            list.Add((x, y, action));
+                    }
+                }
+            }
             return list;
         }
 
@@ -318,6 +335,16 @@ namespace SdvBotBridge
             // is the only way into the witch's swamp)
             foreach (var (x, y, to, tx, ty) in TouchWarps(loc))
                 exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = to, ["tx"] = tx, ["ty"] = ty, ["door"] = false });
+            // Mr. Qi's Walnut Room: its door in the island's west is a wall tile the game itself answers for (it opens
+            // to whoever has found a hundred walnuts), and no map action names it
+            if (loc is IslandWest && IslandWest.IsQiWalnutRoomDoorUnlocked(out _))
+            {
+                var walls = loc.Map.GetLayer("Buildings");
+                for (int y = 0; walls != null && y < walls.LayerHeight; y++)
+                    for (int x = 0; x < walls.LayerWidth; x++)
+                        if (loc.getTileIndexAt(x, y, "Buildings", "untitled tile sheet") == 1470)
+                            exits.Add(new JObject { ["x"] = x, ["y"] = y, ["to"] = "QiNutRoom", ["tx"] = 7, ["ty"] = 8, ["door"] = true, ["open"] = 0, ["close"] = 2600 });
+            }
             foreach (var (x, y, action) in actions ?? Actions(loc))
             {
                 string[] w = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);

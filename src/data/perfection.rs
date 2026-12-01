@@ -190,6 +190,8 @@ pub struct Progress {
     pub stable: Option<i64>,
     /// every achievement, earned or not (the game's own, and the ones only the platform shows)
     pub achievements: Vec<Achievement>,
+    /// Mr. Qi's gems in hand
+    pub qi_gems: i64,
     /// the farmhouse's size (0 as built, 1 with a kitchen, 2 with a nursery, 3 with a cellar), and the children in it
     pub house: i64,
     pub children: i64,
@@ -320,6 +322,7 @@ impl Progress {
             unreachable: Vec::new(),
             quests: crate::data::quests::QuestLog::parse(&v["quests"]),
             stable: v["livestock"]["stable"].as_i64(),
+            qi_gems: v["qi_gems"].int(),
             achievements: v["achievements"].list().iter().map(|a| Achievement { id: a["id"].int_or(-1), name: a["name"].text(), what: a["what"].text(), earned: a["earned"].flag() }).collect(),
             house: v["house"].int(),
             children: v["children"].int(),

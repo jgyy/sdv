@@ -1,10 +1,13 @@
 //! What the farm is steered by once it feeds itself: the Community Center's bundles and what each restores (the
 //! Vault's bus first), the bridge on the beach, a marriage. Each as the errands it wants today.
 
+pub mod books;
+pub mod fiber;
 pub mod honours;
 pub mod isle;
 pub mod kitchen;
 pub mod orchard;
+pub mod panel;
 pub mod seasons;
 pub mod story;
 
@@ -135,12 +138,16 @@ const LEGENDS: [(&str, &str, Season, ((i64, i64), (i64, i64)), i64, bool, i64); 
 /// Fish that keep to one out-of-the-way water each and bite there the year round: (fish, place, what opens the way:
 /// a letter filed or a thing carried). The void salmon of the witch's swamp, the slimejack of the bug lair, the
 /// mutant carp of the sewer (one cast in ten).
+/// Where the mystic tree was set, that it was fed, and what it is fed with.
+const MYSTIC_AT: &str = "mystic_at";
+const MYSTIC_FED: &str = "mystic_fed";
+const TREE_FERTILIZER: &str = "(O)805";
 const HIDDEN_WATERS: [(&str, &str, &str); 3] = [("795", "WitchSwamp", "witchStatueGone"), ("796", "BugLand", "krobusUnseal"), ("682", "Sewer", "rusty_key")];
 /// The rod is out at one of them until this hour, for so many minutes from the first cast.
 const HIDDEN_UNTIL: i64 = 1900;
 const HIDDEN_MINUTES: i64 = 180;
 /// Days a water found to have no cast for its fish is left alone.
-const NO_WATER_DAYS: i64 = 28;
+const NO_WATER_DAYS: i64 = 3;
 /// The rod is out for one until this hour (hhmm) at the latest, for so many minutes.
 const LEGEND_UNTIL: i64 = 2130;
 const LEGEND_MINUTES: i64 = 240;
@@ -232,6 +239,18 @@ const WILD: [(&str, Season, &[&str]); 3] = [
 ];
 /// Such a round ends by this hour (hhmm).
 const FORAGE_UNTIL: i64 = 1130;
+/// The town day's round of the ground for the museum, and when it ends.
+const MUSEUM_ROUND: [&str; 7] = ["Farm", "BusStop", "Town", "Beach", "Forest", "Mountain", "Backwoods"];
+const MUSEUM_ROUND_UNTIL: i64 = 2100;
+/// The museum's last three things and the one place the ground gives each (by the game's own tables).
+const LAST_THREE: [(&str, &str); 3] = [("581", "Mountain"), ("582", "Backwoods"), ("116", "Beach")];
+/// Slots free when it sets out.
+const MUSEUM_ROOM: i64 = 10;
+/// What Robin asks for the cellar.
+const CELLAR_GOLD: i64 = 100_000;
+/// The hours the Mines' soil is turned over in for a strange doll.
+const SOIL_FROM: i64 = 1100;
+const SOIL_UNTIL: i64 = 1900;
 /// The snow yam, where it is dug for (the forest south of the farm: hundreds of bare tiles), and until when.
 const SNOW_YAM: &str = "416";
 const DIG_PLACE: &str = "Forest";
@@ -256,6 +275,9 @@ pub fn sweetheart(progress: &Progress) -> Option<String> {
     // (max_by_key keeps the last of equals: the list is walked backwards so that the first named wins a tie)
     SWEETHEARTS.iter().rev().filter_map(|n| known(&n)).max_by_key(|f| f.points).map(|f| f.name.clone())
 }
+
+/// The most paid on the cart for one of a thing a collection lacks.
+const CART_DEAR: i64 = 30_000;
 
 /// What the travelling cart is looked over for: one of each thing an open bundle still wants and neither pack nor
 /// chest holds (the cart is where a thing out of season or out of reach can be had: a snow yam in summer, a truffle
@@ -285,6 +307,20 @@ pub fn cart_wants(all: &World, data: &GameData, progress: &Progress, rarecrows: 
     let berry_wanted = !progress.stardrop("CF_Statue") || progress.shipped.is_missing(SWEET_GEM_BERRY);
     if berry_wanted && all.count(RARE_SEED) == 0 && all.count(SWEET_GEM_BERRY) == 0 {
         wants.push(Want::id(&format!("(O){RARE_SEED}"), 1, RARE_SEED_PRICE));
+    }
+    // whatever the shipping collection or the museum still lacks, when the cart happens to carry it (green tea stood
+    // on it one winter Sunday, a thing the farm was a season from making, and was passed by), and what a dish known
+    // and never cooked is short of
+    let dishes = progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)).filter_map(|n| data.recipes.get(n, true)).flat_map(|r| r.ingredients.iter().map(|(id, _)| id.clone()));
+    let lacking = progress.shipped.missing.iter().chain(progress.museum.missing.iter()).map(|id| crate::world::item::bare(id).to_string()).chain(dishes);
+    for id in lacking.filter(|id| !id.starts_with('-') && all.count(id) == 0) {
+        if !wants.iter().any(|w| w.id.as_deref() == Some(format!("(O){id}").as_str())) {
+            wants.push(Want::id(&format!("(O){id}"), 1, CART_DEAR));
+        }
+    }
+    // (and grapes up to the dehydrator's five, while no raisins were ever shipped)
+    if progress.shipped.is_missing("Raisins") && all.count("398") < 5 {
+        wants.push(Want::id("(O)398", 5 - all.count("398"), CART_DEAR));
     }
     // a rarecrow not had yet (the cart brings one of the festivals' now and then: the Festival of Ice's was missed at
     // a notice on its gate, and its day comes once a year)
@@ -324,10 +360,15 @@ pub fn fish_to_meet(w: &World, all: &World, data: &GameData, progress: &Progress
     let mut seasonal = seasons::fish_in_season(data, progress, w.clock.season);
     seasonal.sort_by_key(|(_, later)| *later);
     wanted.extend(seasonal.into_iter().map(|(id, _)| id).filter(|id| !wanted.contains(id)).collect::<Vec<_>>());
+    // (and a fish a dish known and never cooked is made of, none of it at hand: the seafoam pudding waited two years
+    // for a midnight carp, a fish of fall and winter nights long since in the collection and so never sat for again)
+    let dishes = progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)).filter_map(|n| data.recipes.get(n, true));
+    let for_a_dish: Vec<String> = dishes.flat_map(|r| r.ingredients.iter().map(|(id, _)| id.clone())).filter(|id| data.fish.get(id).is_some() && all.count(id) == 0 && !wanted.contains(id)).collect();
+    wanted.extend(for_a_dish);
     for id in wanted {
         let Some(f) = data.fish.get(&id).filter(|f| !f.legendary && f.bites_today(&w.clock, level)) else { continue };
         // (its hours still to come today, an hour of them at least)
-        let Some((from, to)) = f.next_window(w.clock.time).map(|(a, b)| (a.max(w.clock.time), b.min(FISH_UNTIL))).filter(|(a, b)| crate::world::minutes_of(*b) - crate::world::minutes_of(*a) >= 60) else { continue };
+        let Some((from, to)) = f.next_window(w.clock.time).map(|(a, b)| (a.max(w.clock.time), b.min(if a >= FISH_UNTIL { NIGHT_FISH_UNTIL } else { FISH_UNTIL }))).filter(|(a, b)| crate::world::minutes_of(*b) - crate::world::minutes_of(*a) >= 60) else { continue };
         let fished = |h: &&crate::data::fish::Haunt| f.haunt_season(h, w.clock.season) && crate::plan::activities::FISHING_PLACES.contains(&h.location.as_str()) && !crate::data::calendar::festival_at(&w.clock, &h.location);
         let Some(haunt) = f.haunts.iter().find(fished) else { continue };
         match out.iter_mut().find(|m| m.haunt.same_water(haunt)) {
@@ -349,6 +390,8 @@ const MEETS_A_DAY: usize = 2;
 
 /// No rod is out for a bundle's fish after this (hhmm): the walk home and bed.
 const FISH_UNTIL: i64 = 2130;
+/// ... and a fish of the night alone (the midnight carp bites from ten) is sat for until then: home by two.
+const NIGHT_FISH_UNTIL: i64 = 2440;
 /// The longest the rod is out for one as an errand, from its first cast. (The errand's own hours are the fish's:
 /// held to three and a half hours from the first of them, the forest's morning sitting was over before the farm's
 /// round let the farmer leave, sixty-five mornings running.)
@@ -361,6 +404,120 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     let all = w.with_stored(storage);
     let clock = &w.clock;
     let keep = crate::plan::keep::Keep::build(w, data, progress, storage.is_some());
+    // three galaxy souls bought of Mr. Qi: forged into the galaxy sword at home, with the mini-forge out of the chest
+    // and twenty cinder shards a soul (the third makes it the infinity blade)
+    let sword = isle::GALAXY_SWORD;
+    if all.count(isle::SOUL) >= 3 && all.items().any(|i| i.id == sword) && all.count("848") >= 60 && all.items().any(|i| i.id == "(BC)MiniForge") {
+        let needs = vec![("(BC)MiniForge".to_string(), 1), (isle::SOUL.to_string(), 3), ("848".to_string(), 60)];
+        let forge = crate::tasks::town::ForgeSword::new(sword, isle::SOUL);
+        out.push(Box::new(Sequence { label: forge.name(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(crate::tasks::upkeep::Fetch::new(needs)), Box::new(forge)] }));
+    }
+    // the mystic tree's seed, once made: into the ground in the tappers' grove, four tiles down from its first tree
+    // (the clearing spares it as it spares the grove's own, and a tapper goes on it when it is grown)
+    if all.count(crate::tasks::tapper::MYSTIC_SEED) > 0 {
+        // (between two of the grove's trees that stand far enough apart: the row's own ground, walked every day.
+        // Four tiles beyond its last tree was a corner nothing could stand beside)
+        let mut row = crate::tasks::tapper::grove(mem);
+        row.sort_by_key(|p| p.1);
+        let between = row.windows(2).find(|w| w[1].1 - w[0].1 >= 6 && w[0].0 == w[1].0).map(|w| (w[0].0, (w[0].1 + w[1].1) / 2));
+        if let Some(at) = between.or_else(|| row.first().map(|p| (p.0, p.1 - crate::tasks::tapper::MYSTIC_OFF))) {
+            let mut plant = crate::tasks::craft::Place::new(&format!("(O){}", crate::tasks::tapper::MYSTIC_SEED), "Farm", at);
+            plant.remember = Some(MYSTIC_AT.to_string());
+            out.push(crate::plan::milestones::fetching(vec![(crate::tasks::tapper::MYSTIC_SEED.to_string(), 1)], Box::new(plant)));
+        }
+    } else if progress.shipped.is_missing("MysticSyrup") && mem.recall(MYSTIC_AT).is_null() && all.count("309") < 5 && w.tool(crate::world::Tool::Axe).is_some() && clock.time < 1500 {
+        // (short of acorns for it: the forest's oaks are felled for theirs, two hours of an afternoon; shaking
+        // them gave none in a whole spring)
+        let fell = crate::tasks::forage::Lumber::oaks("Forest", 1700, 0.3);
+        out.push(Box::new(crate::tasks::quest::Between { from: 1300, to: 1700, task: Box::new(Sequence { label: "fell the forest's oaks for their acorns".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 6)), Box::new(fell)] }) }));
+    } else if progress.shipped.is_missing("MysticSyrup") && mem.recall(MYSTIC_AT).is_null() {
+        // (another seed made while no mystic tree is remembered standing: the first was felled as a sapling)
+        if let Some(r) = data.recipes.get("Mystic Tree Seed", false).filter(|r| r.ingredients.iter().all(|(id, n)| all.count(id) >= *n)) {
+            out.push(crate::plan::milestones::fetching(r.ingredients.clone(), Box::new(crate::tasks::craft::Craft::new("Mystic Tree Seed", false, 1))));
+        }
+    } else if let Some(at) = crate::tasks::plot::from_json(&serde_json::json!([mem.recall(MYSTIC_AT)])).first().copied().filter(|_| mem.recall(MYSTIC_FED).is_null() && progress.shipped.is_missing("MysticSyrup")) {
+        // (and a tree's fertilizer on it, once: it grows a stage every night with it, and in winter only with it)
+        let mut feed = crate::tasks::craft::Place::new(TREE_FERTILIZER, "Farm", at);
+        feed.remember = Some(MYSTIC_FED.to_string());
+        if all.count(TREE_FERTILIZER) > 0 {
+            out.push(crate::plan::milestones::fetching(vec![(TREE_FERTILIZER.to_string(), 1)], Box::new(feed)));
+        } else if let Some(r) = data.recipes.get("Tree Fertilizer", false).filter(|r| progress.known_crafting.iter().any(|k| k == "Tree Fertilizer") && r.ingredients.iter().all(|(id, n)| all.count(id) >= *n)) {
+            out.push(crate::plan::milestones::fetching(r.ingredients.clone(), Box::new(Sequence { label: "feed the mystic tree".to_string(), tasks: vec![Box::new(crate::tasks::craft::Craft::new("Tree Fertilizer", false, 1)), Box::new(feed)] })));
+        }
+    }
+    // the museum's last two things, the prehistoric skull and the skeletal hand: the haunted skulls of the quarry's
+    // mine drop them (the ground gives one for some twenty-five artifact spots dug in the right place, and two spots
+    // a week show there), so the afternoon goes on those skulls until both are had
+    let bones = ["581", "582"].iter().any(|id| progress.museum.is_missing(id) && all.count(id) == 0);
+    // (pizzas for it from the Saloon, which opens at noon: the skulls cost some twenty-five of them a day, and the
+    // hunt is not gone on, or is left, with fewer than three pieces of food. With none in hand the hunt waits for
+    // the Saloon's door)
+    let pizzas = all.count("206");
+    if bones && pizzas < 30 && w.player.money >= 100_000 {
+        out.extend(crate::tasks::shop::Shopping::new("Saloon", vec![Want::id("(O)206", 40 - pizzas, 30_000)]).map(|s| Box::new(s) as Box<dyn Task>));
+    }
+    let fed = w.count("206") >= 3;
+    if bones && progress.has("ccCraftsRoom") && w.weapon().is_some() && clock.time < 1700 {
+        let from = if fed { 1000 } else { 1300 };
+        let hunt = Sequence { label: "hunt the quarry mine's skulls for the museum".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 10)), Box::new(crate::tasks::town::hunt::Quarry::new(1930))] };
+        out.push(Box::new(crate::tasks::quest::Between { from, to: 2010, task: Box::new(hunt) }));
+    }
+    // an order off the board for bug meat by the hundred (Willy's, for the quality bobber's recipe): the mutant bug
+    // lair under the sewers every day of it, where the bugs and grubs are thick (the Mines' floors gave thirteen
+    // pieces in four days)
+    let meat = progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == "CollectObjective" && !ob.complete && ob.tags.iter().any(|t| t.contains("bug_meat"))));
+    if meat && (progress.has("krobusUnseal") || w.player.has("krobusUnseal")) && w.weapon().is_some() && clock.time < 1700 {
+        out.push(Box::new(crate::tasks::quest::Between { from: 900, to: 1900, task: Box::new(crate::tasks::town::hunt::Lair::new("BugLand", 1900)) }));
+    }
+    // an order off the board for things people threw away (Linus's twenty, for the fiber seeds' recipe): the rod in
+    // the farm's own pond, where no fish lives and all that bites is rubbish (the town's river at the shortest cast
+    // gave one piece in three afternoons), an afternoon a day while the order is open
+    let trash = progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == "CollectObjective" && !ob.complete && ob.tags.iter().any(|t| t.contains("trash"))));
+    if trash && w.tool(crate::world::Tool::FishingRod).is_some() && clock.time < 1700 {
+        let rod = crate::tasks::fish::Fishing::new("Farm", 1900);
+        out.push(Box::new(crate::tasks::quest::Between { from: 1100, to: 1900, task: Box::new(Sequence { label: "fish the pond for what was thrown away".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 6)), Box::new(rod)] }) }));
+    }
+    // the jack-o-lantern, known since a Spirit's Eve and never made: a pumpkin and a torch, and the torch is made
+    // first (a stick of wood and two of sap); the day's loop of recipes makes nothing whose makings must be made
+    let lantern = progress.crafting.missing.iter().any(|r| r == "Jack-O-Lantern") && progress.known_crafting.iter().any(|r| r == "Jack-O-Lantern");
+    if lantern && all.count("276") > 0 && all.count("388") > 0 && all.count("92") >= 2 {
+        let torch = crate::tasks::craft::Craft::new("Torch", false, 1);
+        let made = crate::tasks::craft::Craft::new("Jack-O-Lantern", false, 1);
+        let needs = vec![("276".to_string(), 1), ("388".to_string(), 1), ("92".to_string(), 2)];
+        out.push(Box::new(Sequence { label: "make the jack-o-lantern".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 3)), Box::new(crate::tasks::upkeep::Fetch::optional(needs)), Box::new(torch), Box::new(made)] }));
+    }
+    // the tub o' flowers (the Flower Dance's recipe, never made): a tulip bulb and jazz seeds bought in spring's last
+    // days and poppy and spangle seeds in summer's, when it is too late for the chores to put them in the ground, and
+    // kept by until all four lie together
+    let tub = progress.crafting.missing.iter().any(|r| r == "Tub o' Flowers") && progress.known_crafting.iter().any(|r| r == "Tub o' Flowers");
+    let pair: &[&str] = match clock.season { Season::Spring => &["427", "429"], Season::Summer => &["453", "455"], _ => &[] };
+    let short: Vec<Want> = pair.iter().filter(|id| all.count(id) == 0).map(|id| Want::id(&format!("(O){id}"), 1, 400)).collect();
+    if tub && clock.day >= 24 && !short.is_empty() && !crate::data::calendar::festival_at(clock, "Town") {
+        out.extend(crate::tasks::shop::Shopping::new("SeedShop", short).map(|s| Box::new(s) as Box<dyn Task>));
+    }
+    // Caroline's sunroom, walked into on a dry day between nine and five: she shows her tea, and sends the tea
+    // sapling's recipe (the leaves and the green tea are two of the shipping collection's last things). Nothing ever
+    // took the farmer in there
+    let tea = progress.known_crafting.iter().any(|r| r == "Tea Sapling");
+    if !tea && !clock.weather.wet() && clock.time < 1500 && progress.friend("Caroline").is_some_and(|f| f.points >= 500) && !crate::data::calendar::festival_at(clock, "Town") {
+        let call = crate::tasks::upkeep::Visit::new("call at Caroline's sunroom", crate::tasks::GoTo::location("Sunroom"));
+        out.push(Box::new(crate::tasks::quest::Between { from: 900, to: 1650, task: Box::new(call) }));
+    }
+    // the tea sapling made of that recipe: set at the end of the orchard's row (its leaves come in the last week of
+    // spring, summer and fall, and the chores pick them)
+    if all.count("251") > 0 {
+        if let Some(first) = orchard::row(mem).first() {
+            let plant = crate::tasks::craft::Place::new("(O)251", "Farm", (first.0 - 3, first.1));
+            out.push(crate::plan::milestones::fetching(vec![("251".to_string(), 1)], Box::new(plant)));
+        }
+    }
+    // a banana or a mango sapling bartered for on the island: under the greenhouse's glass
+    out.extend(orchard::tropical(&all, mem, progress.built.iter().any(|b| b == "Greenhouse")));
+    // (and their fruit picked, two days in three: a tree holds three at the most; not on the island's day, which
+    // leaves from the barn door)
+    if clock.day % 3 != 1 {
+        out.extend(orchard::pick_under_glass(mem));
+    }
     // the orchard's row: a sapling set down anywhere else is taken up again, to be planted in the row
     for (key, at) in orchard::strays(mem) {
         out.push(Box::new(orchard::Uproot::new(&key, at)));
@@ -419,7 +576,12 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
         }
     }
     // a day on the island, once the boat sails
-    out.extend(isle::trip(w, &all, data, progress, &keep));
+    out.extend(isle::trip(w, &all, data, progress, &keep, mem));
+    out.extend(isle::keepsake(&all, progress));
+    out.extend(fiber::errands(w, &all, data, progress, &keep));
+    out.extend(panel::errands(w, &all, progress, &keep));
+    out.extend(panel::summit(w, progress));
+    out.extend(books::errands(w, &all, progress, &keep));
     out.extend(story::shrine(w, &all, progress, mem));
     out.extend(story::mastery(progress));
     // Willy's boat: each part mended as soon as what it takes is at hand (the island beyond is a tenth of Perfection
@@ -454,6 +616,17 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
             out.push(fetching(vec![("709".to_string(), honours::NURSERY_HARDWOOD)], Box::new(robin.costing(honours::NURSERY_GOLD))));
         }
     }
+    // the Dwarf's rarecrow (2,500 gold), the seventh of the eight: all eight bring the deluxe scarecrow's recipe
+    if all.count("(BC)138") == 0 && mem.recall("rarecrow_138").is_null() && w.player.has("dwarvish") && w.player.money >= 20_000 && clock.day % 3 == 0 {
+        out.extend(crate::tasks::shop::Shopping::new("Dwarf", vec![Want::id("(BC)138", 1, 5_000)]).map(|s| Box::new(s) as Box<dyn Task>));
+    }
+    // the house's third enlargement, the cellar (a hundred thousand gold, nothing else): with it comes the cask's
+    // recipe, one of the crafting collection's
+    if w.player.house == 2 && w.player.house_upgrade_days <= 0 && w.player.money >= CELLAR_GOLD * 3 && !progress.known_crafting.iter().any(|r| r == "Cask") {
+        if let Some(robin) = crate::tasks::shop::Service::new("Carpenter", "have Robin dig the cellar", &["Upgrade", "Yes"]) {
+            out.push(Box::new(robin.costing(CELLAR_GOLD)));
+        }
+    }
     // food for a farm with gold: the Saloon's pizza by the dozen, eaten below ground and on a long evening by the water
     let dish = crate::plan::keep::RICH_DISH;
     if w.player.money >= crate::world::RICH_MEALS && all.count(dish) < DISHES_LOW && clock.time < 2200 {
@@ -463,8 +636,22 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
             out.push(Box::new(Sequence { label: shop.name(), tasks: vec![tidy, Box::new(shop)] }));
         }
     }
+    // the green doll the museum lacks: under Town (98, 5), once the secret note that says so has been read
+    if progress.has("secretNote17") && !progress.has("secretNote17_done") && progress.museum.is_missing("126") && all.count("126") == 0 && clock.time < 1800 {
+        out.push(Box::new(crate::tasks::town::HoeAt::new("dig up the doll a secret note tells of", "Town", (98, 5))));
+    }
+    // Krobus's void eggs for the mayonnaise machine: a jar for the bin and one for the strange bun (the henchman's
+    // jar was the only one ever made)
+    let void_wanted = i64::from(progress.shipped.is_missing("308")) + i64::from(progress.cooking.missing.iter().any(|d| d == "Strange Bun"));
+    let void_short = void_wanted - all.count("305") - all.count("308");
+    if void_short > 0 && w.player.has("rusty_key") && w.player.money >= 30_000 {
+        if let Some(shop) = crate::tasks::shop::Shopping::new("ShadowShop", vec![Want::id("(O)305", void_short, void_short * 10_000)]) {
+            out.push(Box::new(shop));
+        }
+    }
     // Krobus's iridium sprinkler, one every Friday: twenty-four tiles watered for ten thousand gold
-    if clock.weekday() == 5 && w.player.has("rusty_key") && w.player.money >= SPRINKLER_PRICE * 10 {
+    // (not while some lie by unset: eight did, and the ninth was bought)
+    if clock.weekday() == 5 && w.player.has("rusty_key") && w.player.money >= SPRINKLER_PRICE * 10 && all.count("645") == 0 {
         if let Some(shop) = crate::tasks::shop::Shopping::new("ShadowShop", vec![Want::id(crate::plan::irrigation::IRIDIUM.item, 1, SPRINKLER_PRICE * 2)]) {
             out.push(Box::new(shop));
         }
@@ -587,6 +774,46 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
             let round: Vec<String> = round.iter().filter(|p| !crate::data::calendar::festival_at(clock, p)).map(|p| p.to_string()).collect();
             out.push(Box::new(crate::tasks::forage::Forage::new(round, FORAGE_UNTIL).seeking(id)));
         }
+    }
+    // the museum's last things lie in the ground (each kind under the artifact spots of its own places: the rib in
+    // town, the vertebra by the bus stop, the trilobite and the dried starfish on the beach, the egg, the cog and the
+    // sword on the mountain and in the forest): on the day in three that is the town's, a round of all of them for
+    // whatever the ground shows, with the hoe
+    // (and on the desert's day too in winter, when the ground shows several times as many spots and the desert has
+    // nothing the Guild still asks for)
+    // (every day of winter once only the last three are missing: each lies in one place, and the three are an hour's walk)
+    let last = progress.museum.missing.iter().all(|id| LAST_THREE.iter().any(|(m, _)| *m == crate::world::item::bare(id)));
+    let round_day = clock.day % 3 == 0 || (clock.season == Season::Winter && (clock.day % 3 == 2 || last));
+    if round_day && !progress.museum.missing.is_empty() && w.tool(crate::world::Tool::Hoe).is_some() && clock.time < MUSEUM_ROUND_UNTIL - 200 {
+        // (only where what is still missing lies, when that is known: the rib on the mountain, the vertebra in the
+        // backwoods, the dried starfish on the beach)
+        let places: Vec<&str> = if last { LAST_THREE.iter().filter(|(m, _)| progress.museum.is_missing(m)).map(|(_, p)| *p).collect() } else { MUSEUM_ROUND.to_vec() };
+        let round: Vec<String> = places.iter().filter(|p| !crate::data::calendar::festival_at(clock, p)).map(|p| p.to_string()).collect();
+        // (from noon: an errand with no place of its own counts as "right here" and goes before every walk to town,
+        // and begun at ten the round kept the call at Caroline's sunroom waiting until her door had shut)
+        // (with room made first: a round ends the moment the pack is full, and begun with a morning's harvest in
+        // the pack it was over at the bus stop ten minutes on, every time)
+        let dig = crate::tasks::forage::Forage::new(round, MUSEUM_ROUND_UNTIL);
+        let with_room = Sequence { label: "dig the ground over for the museum".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), MUSEUM_ROOM)), Box::new(dig)] };
+        // (from ten in winter: there is no field to see to, and a round begun at noon was "out of time" two places short)
+        // (and from three the rest of the year, into the evening: with no place of its own the round goes ahead of
+        // every walk to a counter, and begun at half past twelve it ended at half past five with Pierre and Robin
+        // gone home and five errands dropped. The ground does not shut)
+        // (and only once the museum has shut on a day there is something to hand in there: the round, "right here"
+        // at three, went ahead of the walk to Gunther with a rusty cog and a golden mask, and came back at nine)
+        let to_donate = progress.museum.missing.iter().any(|id| all.count(crate::world::item::bare(id)) > 0);
+        let from = if to_donate { 1800 } else if clock.season == Season::Winter { 1300 } else { 1500 };
+        out.push(Box::new(crate::tasks::quest::Between { from, to: MUSEUM_ROUND_UNTIL, task: Box::new(with_room) }));
+    }
+    // a strange doll the museum lacks and no secret note is left to lead to (the green one was dug up in town and
+    // lost in the grass): the Mines' soil gives one for every few hundred tiles the hoe turns, and an afternoon turns
+    // a hundred or two
+    let dolls = ["126", "127"].iter().any(|id| progress.museum.is_missing(id) && all.count(id) == 0);
+    let notes_spent = (!progress.museum.is_missing("126") || progress.has("secretNote17_done")) && (!progress.museum.is_missing("127") || progress.has("secretNote18_done"));
+    if dolls && notes_spent && w.tool(crate::world::Tool::Hoe).is_some() && w.player.deepest_mine >= 5 && clock.time < SOIL_UNTIL - 200 {
+        // (with a dozen slots free: what the soil gives filled the pack by half past three)
+        let dig = Sequence { label: "turn over the Mines' soil for the museum".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 14)), Box::new(crate::tasks::town::soil::Soil::new(SOIL_UNTIL))] };
+        out.push(Box::new(crate::tasks::quest::Between { from: SOIL_FROM, to: SOIL_UNTIL, task: Box::new(dig) }));
     }
     // a snow yam: under one tile in a dozen hoed anywhere off the farm, in winter (never lying about to be found)
     // (and while winter's packets of seed are sown, every morning: two of the four things a packet takes are only

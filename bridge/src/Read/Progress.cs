@@ -98,8 +98,93 @@ namespace SdvBotBridge
             var donated = museum?.museumPieces.Values.ToList() ?? new List<string>();
             var museumMissing = objects.Where(d => LibraryMuseum.IsItemSuitableForDonation(d.QualifiedItemId, true)).Select(d => d.ItemId);
             var flags = new JArray(Snapshot.Flags.Where(f => p.mailReceived.Contains(f) || Game1.MasterPlayer.mailReceived.Contains(f)));
+            // the secret notes that say where the museum's two strange dolls are buried (the ground gives them up
+            // only to one who has read the note), and whether each was dug up
+            foreach (int note in new[] { 17, 18 })
+            {
+                if (p.secretNotesSeen.Contains(note))
+                    flags.Add($"secretNote{note}");
+                if (p.mailReceived.Contains($"SecretNote{note}_done"))
+                    flags.Add($"secretNote{note}_done");
+            }
+            // the greenhouse's bed of taro (grown ahead for Caroline's order): plants, ripe ones, sprinklers
+            if (Game1.getLocationFromName("Greenhouse") is GameLocation glass)
+            {
+                int sown = 0, ripe = 0, sprinklers = 0;
+                foreach (var feature in glass.terrainFeatures.Values)
+                    if (feature is StardewValley.TerrainFeatures.HoeDirt soil && soil.crop != null && !soil.crop.dead.Value && soil.crop.indexOfHarvest.Value == "830")
+                    {
+                        sown++;
+                        if (soil.readyForHarvest())
+                            ripe++;
+                    }
+                foreach (var thing in glass.objects.Values)
+                    if (thing.QualifiedItemId == "(O)645")
+                        sprinklers++;
+                flags.Add($"taroSown{sown}");
+                flags.Add($"taroReady{ripe}");
+                flags.Add($"glassSprinklers{sprinklers}");
+            }
+            // (and the island farm's pineapples, for the same order)
+            if (Game1.getLocationFromName("IslandWest") is GameLocation isle)
+            {
+                int sown = 0, ripe = 0, sprinklers = 0;
+                foreach (var feature in isle.terrainFeatures.Values)
+                    if (feature is StardewValley.TerrainFeatures.HoeDirt soil && soil.crop != null && !soil.crop.dead.Value && soil.crop.indexOfHarvest.Value == "832")
+                    {
+                        sown++;
+                        if (soil.readyForHarvest())
+                            ripe++;
+                    }
+                foreach (var thing in isle.objects.Values)
+                    if (thing.QualifiedItemId == "(O)645")
+                        sprinklers++;
+                flags.Add($"pineSown{sown}");
+                flags.Add($"pineReady{ripe}");
+                flags.Add($"pineSprinklers{sprinklers}");
+            }
+            // the books of the "Well-read" achievement that were read, and whether the bookseller is in town today
+            foreach (string book in new[] { "Book_Trash", "Book_Crabbing", "Book_Bombs", "Book_Roe", "Book_WildSeeds", "Book_Woodcutting", "Book_Defense", "Book_Friendship", "Book_Void", "Book_Speed", "Book_Marlon", "Book_PriceCatalogue", "Book_Diamonds", "Book_Mystery", "Book_AnimalCatalogue", "Book_Speed2", "Book_Artifact", "Book_Horse", "Book_Grass" })
+                if (p.stats.Get(book) > 0)
+                    flags.Add($"read:{book}");
+            if (Utility.getDaysOfBooksellerThisSeason().Contains(Game1.dayOfMonth))
+                flags.Add("booksellerToday");
+            // the island's journal scraps read (the tenth says where an ostrich egg is buried), and that egg dug up
+            int scraps = p.secretNotesSeen.Count(n => n >= 1001 && n <= 1011);
+            flags.Add($"journalScraps{scraps}");
+            if (p.secretNotesSeen.Contains(1010))
+                flags.Add("journalScrap10");
+            if (p.hasOrWillReceiveMail("Island_N_BuriedTreasure"))
+                flags.Add("Island_N_BuriedTreasure");
             if (p.eventsSeen.Contains("611439"))
                 flags.Add("ccIntroSeen");
+            // the island's field office: the professor's cave blown open, and each of the eleven fossil pieces given
+            if (p.hasOrWillReceiveMail("islandNorthCaveOpened") || (Game1.getLocationFromName("IslandNorth") as StardewValley.Locations.IslandNorth)?.caveOpened.Value == true)
+                flags.Add("islandNorthCaveOpened");
+            if (Game1.getLocationFromName("IslandFieldOffice") is StardewValley.Locations.IslandFieldOffice office)
+            {
+                for (int piece = 0; piece < office.piecesDonated.Count; piece++)
+                    if (office.piecesDonated[piece])
+                        flags.Add($"fossil{piece}");
+                // (and its two surveys: the purple flowers counted, then the purple starfish)
+                if (office.plantsRestoredLeft.Value)
+                    flags.Add("surveyFlowers");
+                if (office.plantsRestoredRight.Value)
+                    flags.Add("surveyStarfish");
+                // (and which fossils its case still has a free place for)
+                for (int id = 820; id <= 828; id++)
+                {
+                    // (a place in the case names the thing it takes by its number)
+                    int piece = id;
+                    // (the list is empty until the first piece is given: eleven places in all)
+                    for (int spot = 0; spot < 11; spot++)
+                        if (!(spot < office.piecesDonated.Count && office.piecesDonated[spot]) && StardewValley.Menus.FieldOfficeMenu.getDonationPieceIndexNeededForSpot(spot) == piece)
+                        {
+                            flags.Add($"fossilWanted{id}");
+                            break;
+                        }
+                }
+            }
             // Willy has handed over the first fishing rod
             if (p.eventsSeen.Contains("739330"))
                 flags.Add("rodGiven");
@@ -145,6 +230,7 @@ namespace SdvBotBridge
                 },
                 ["museum"] = Collection(donated, museumMissing),
                 ["money"] = p.Money,
+                ["qi_gems"] = p.QiGems,
                 ["earned"] = (long)p.totalMoneyEarned,
                 ["flags"] = flags,
                 ["quests"] = Quests.Report(),

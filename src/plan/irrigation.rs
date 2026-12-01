@@ -238,6 +238,17 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
     // into the field, and the walk to the Boiler Room found "nothing to put in these bundles")
     let states = crate::data::bundles::states(&data.bundles, &progress.center.bundles);
     let boards = crate::data::bundles::wanted_items(&states);
+    // (nor is the refined quartz of a recipe known and never made: every one smelted went into a quality sprinkler
+    // the same morning, and the farm computer waited for its ten for years)
+    // (held back from the sprinklers only: put into the shared ledger it was "spoken for" against the very recipe it
+    // was kept for, and the farm computer went unmade beside fourteen refined quartz)
+    let mut reserved: Vec<(String, i64)> = Vec::new();
+    for name in progress.crafting.missing.iter().filter(|n| progress.known_crafting.contains(n)) {
+        let held: Vec<(String, i64)> = data.recipes.get(name, false).map(|r| r.ingredients.iter().filter(|(id, _)| id == "338").cloned().collect()).unwrap_or_default();
+        if !held.is_empty() {
+            reserved = crate::plan::milestones::with_spoken(&held, &reserved);
+        }
+    }
     let mut planned = 0;
     for make in MAKES {
         if !make.known(progress) {
@@ -257,7 +268,7 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
             let needs = recipe.filter(|_| spare == 0 && !anchor).filter(|r| {
                 let kept = |id: &str| boards.get(crate::world::item::bare(id)).map_or(0, |(n, _, _)| *n);
                 let times: Vec<(String, i64)> = r.ingredients.iter().map(|(id, n)| (id.clone(), n + kept(id))).collect();
-                from_chest(world, storage, &crate::plan::milestones::with_spoken(&times, spoken)).is_some()
+                from_chest(world, storage, &crate::plan::milestones::with_spoken(&crate::plan::milestones::with_spoken(&times, &reserved), spoken)).is_some()
             });
             if spare == 0 && needs.is_none() {
                 break;

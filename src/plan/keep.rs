@@ -24,15 +24,23 @@ pub const KEEP_CATEGORIES: [i64; 7] =
 /// dragon tooth (obelisks), sweet gem berry and rare seed (a stardrop), and crab pots waiting to be set (they have no
 /// category of their own, and one went out with the shipping the day it was bought).
 /// And Pierre's pantry goods, bought for dishes still to be cooked: two dishes may want one each.
-pub const KEEP_IDS: [&str; 34] = [
+pub const KEEP_IDS: [&str; 39] = [
     "178", "245", "246", "247", "419", "423", "388", "390", "709", "771", "382", "330", "92", "378", "380", "384", "386", "334", "335", "336", "337", "338", "787", "80", "86", "84", "82",
     "393", "372", "90", "88", "417", "347", "710",
+    // (mussels, seventy-five of them the island trader's price for a mango sapling; dragon's teeth and magma caps)
+    "719", "852", "851",
+    // (bananas: ten for the island's obelisk)
+    "91",
+    // (galaxy souls, bought of Mr. Qi for the forge)
+    "896",
 ];
 
 /// Made once for the crafting collection and good for nothing after: fences, gates, floors, paths, torches, signs,
 /// music blocks, the campfire.
-pub const JUNK_IDS: [&str; 24] = [
-    "(O)322", "(O)323", "(O)324", "(O)298", "(O)325", "(O)93", "(O)328", "(O)401", "(O)329", "(O)331", "(O)333", "(O)293", "(O)840", "(O)841", "(O)405", "(O)407", "(O)409",
+/// (Not the torch: the jack-o-lantern is made of one and a pumpkin, and thrown away the moment it was made the
+/// lantern never was.)
+pub const JUNK_IDS: [&str; 23] = [
+    "(O)322", "(O)323", "(O)324", "(O)298", "(O)325", "(O)328", "(O)401", "(O)329", "(O)331", "(O)333", "(O)293", "(O)840", "(O)841", "(O)405", "(O)407", "(O)409",
     "(O)411", "(O)415", "(O)463", "(O)464", "(BC)146", "(BC)37", "(BC)38",
 ];
 
@@ -57,6 +65,8 @@ const PANTRY_IDS: [&str; 5] = ["245", "246", "247", "419", "423"];
 const STARDROP_IDS: [&str; 2] = ["417", "347"];
 
 /// Acorn, maple seed, pine cone, mahogany seed.
+/// The island's fossils: skull, spine, tail, leg, ribs, snake skull, snake vertebrae, mummified bat and frog.
+pub const FOSSILS: [&str; 9] = ["820", "821", "822", "823", "824", "825", "826", "827", "828"];
 pub const TREE_SEEDS: [&str; 5] = ["309", "310", "311", "292", "MossySeed"];
 
 /// Food kept for the Mines (a day down there with the first sword costs a hundred health and more; ten spring onions
@@ -96,6 +106,8 @@ pub struct Keep {
     pub off_season: Vec<String>,
     /// bare ids a quest asks for: never a present for anyone but the quest's own villager
     pub quest: Vec<String>,
+    /// the statue's stardrop is had
+    pub statue: bool,
 }
 
 /// Thrown away: crafted junk and the trash fished up.
@@ -108,6 +120,9 @@ pub fn junk(item: &Item) -> bool {
     }
     JUNK_IDS.contains(&item.id.as_str()) || (item.kind == ItemKind::Object && item.category == category::JUNK) || item.id == "(BC)TextSign" || item.name == "Text Sign" || item.name == "Wood Sign"
 }
+
+/// The seeds a tub o' flowers is made of: tulip bulb, jazz, poppy and summer spangle.
+pub const TUB_SEEDS: [&str; 4] = ["427", "429", "453", "455"];
 
 /// The dish bought to be eaten (the Saloon's pizza: a hundred and fifty points of strength and sixty-seven of health).
 pub const RICH_DISH: &str = "206";
@@ -140,9 +155,28 @@ impl Keep {
                 }
             }
         }
+        // the island's fossils, for its field office (eleven of them restore its skeletons, and the ostrich
+        // incubator's recipe is the reward): never sold while that recipe is unknown
+        if progress.crafting.is_missing("Ostrich Incubator") && !progress.known_crafting.iter().any(|r| r == "Ostrich Incubator") {
+            for id in FOSSILS {
+                want(&mut counts, id, 3);
+            }
+        }
+        // five grapes for the dehydrator, while no raisins were ever shipped
+        if progress.shipped.is_missing("Raisins") {
+            // (a dozen: a stack of five must be of one quality, and the kegs took every grape beyond five)
+            want(&mut counts, "398", 12);
+        }
         // the museum
         for id in &progress.museum.missing {
             want(&mut counts, id, 1);
+        }
+        // one gold-starred thing to eat for the Luau's soup, put by from mid-spring until the day (summer 11), while
+        // the governor's best word is still to be had
+        let soup_due = !progress.achievements.iter().any(|a| a.name == "An Unforgettable Soup" && a.earned) && (world.clock.season == Season::Spring && world.clock.day >= 15 || world.clock.season == Season::Summer && world.clock.day <= 11);
+        if let Some(best) = world.items().filter(|i| soup_due && crate::tasks::fest::luau::fit(i)).max_by_key(|i| i.price) {
+            want(&mut counts, best.bare_id(), 1);
+            starred.entry(best.bare_id().to_string()).or_insert(2);
         }
         // what Mr. Qi's treasure hunt still takes (a rainbow shell, ten beets, a solar essence ...)
         for (id, n) in crate::plan::goals::story::kept(progress) {
@@ -201,6 +235,16 @@ impl Keep {
         for item in world.items() {
             if let Some(n) = sorts.get(&item.category) {
                 want(&mut counts, &item.id, *n + 1);
+            }
+        }
+        // (and of the plain kinds whether carried or not: the rule is drawn up at dawn, before the cows are milked,
+        // so no milk was ever carried when it was asked, all of it went into the cheese presses, and the banana
+        // pudding waited four hundred days for "any milk" on a farm with four cows)
+        for (sort, ids) in [(category::MILK, ["184", "186"]), (category::EGG, ["176", "180"])] {
+            if let Some(n) = sorts.get(&sort) {
+                for id in ids {
+                    want(&mut counts, id, *n + 1);
+                }
             }
         }
         let unmaxed: Vec<&str> = progress.friends_to_max().map(|f| f.name.as_str()).collect();
@@ -291,11 +335,15 @@ impl Keep {
         let too_late = |c: &crate::data::crops::CropInfo| !c.grows_in(season) || c.harvests(c.days_available(season, world.clock.day), 0.0) == 0;
         let off_season: Vec<String> = world
             .items()
-            .filter(|i| i.is_seed() && data.crops.by_seed(i.bare_id()).is_some_and(|c| too_late(c) && !c.grows_in(season.next())))
+            // (not the four flower seeds the tub o' flowers is made of: two are spring's and two summer's, and they
+            // wait in a chest for each other)
+            // (nor the taro tubers bought for the greenhouse's bed: ninety-two of them, bought in winter for the solar
+            // panel's order, went into the bin the same evening as seed out of season)
+            .filter(|i| i.is_seed() && !TUB_SEEDS.contains(&i.bare_id()) && !(matches!(i.bare_id(), "831" | "833") && crate::plan::goals::panel::wanted(progress)) && data.crops.by_seed(i.bare_id()).is_some_and(|c| too_late(c) && !c.grows_in(season.next())))
             .map(|i| i.bare_id().to_string())
             .collect();
         let quest = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
-        Keep { counts, food, unshipped, stock, starred, off_season, quest }
+        Keep { counts, food, unshipped, stock, starred, off_season, quest, statue: progress.stardrop("CF_Statue") }
     }
 
     /// What the chest holds need not be carried as well.
@@ -319,6 +367,12 @@ impl Keep {
     }
 
     /// Is this an object the shipping collection still wants?
+    /// The sweet gem berry and its seed, kept back for the old master's statue until its stardrop is had. (After
+    /// that the first berry goes into the bin like the first of anything: one lay in a chest for a year.)
+    fn for_the_statue(&self, id: &str) -> bool {
+        STARDROP_IDS.contains(&id) && !self.statue
+    }
+
     fn first_of_its_kind(&self, id: &str) -> bool {
         id.starts_with("(O)") && self.unshipped.iter().any(|u| u == bare(id))
     }
@@ -329,7 +383,7 @@ impl Keep {
         let mut out: Vec<(String, i64)> = Vec::new();
         for item in storage.items.iter().filter(|i| i.sellable() && !junk(i) && self.first_of_its_kind(&i.id)) {
             let id = item.bare_id();
-            if world.count(&item.id) == 0 && !STARDROP_IDS.contains(&id) && !out.iter().any(|(o, _)| o == id) {
+            if world.count(&item.id) == 0 && !self.for_the_statue(id) && !out.iter().any(|(o, _)| o == id) {
                 out.push((id.to_string(), 1));
             }
         }
@@ -342,10 +396,12 @@ impl Keep {
         let mut out: Vec<(String, i64)> = Vec::new();
         for item in storage.items.iter().filter(|i| i.kind == ItemKind::Object && i.sellable() && !junk(i)) {
             let id = item.bare_id();
-            let stale = item.is_seed() && data.crops.by_seed(id).is_some_and(|c| !c.grows_in(season) && !c.grows_in(season.next()));
+            let stale = item.is_seed() && !TUB_SEEDS.contains(&id) && data.crops.by_seed(id).is_some_and(|c| !c.grows_in(season) && !c.grows_in(season.next()));
             // (a gift someone still to be befriended loves stays)
             let loved = || progress.friends_to_max().any(|f| data.social.taste(&f.name, &item.id, &data.objects) == Taste::Love);
-            let unwanted = !Keep::always(item) && !self.counts.contains_key(id) && !loved();
+            // (nor the dish bought to be eaten: put by in a chest it was "a dish nothing wants", shipped at half
+            // its price, and thirty more were bought the next morning)
+            let unwanted = !Keep::always(item) && !self.counts.contains_key(id) && !loved() && id != RICH_DISH;
             // what many like is kept by to give, so many of a kind
             let likers = || progress.friends_to_max().filter(|f| data.social.taste(&f.name, &item.id, &data.objects) >= Taste::Like).count();
             let held: i64 = storage.items.iter().filter(|i| i.id == item.id).map(|i| i.stack).sum();
@@ -377,7 +433,7 @@ impl Keep {
             }
             if Keep::always(item) {
                 let id = item.bare_id();
-                if self.first_of_its_kind(&item.id) && !STARDROP_IDS.contains(&id) && !firsts.contains(&id) {
+                if self.first_of_its_kind(&item.id) && !self.for_the_statue(id) && !firsts.contains(&id) {
                     firsts.push(id);
                     out.push((item.slot, 1));
                 }

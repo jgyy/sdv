@@ -137,6 +137,13 @@ impl Bot {
         // (with what stands about: a jam with a monster at the farmer's elbow is a fight, one with nothing near is the map's)
         let near: Vec<String> = world.here.monsters.iter().filter(|m| distance(pos, (m.x, m.y)) <= 3).map(|m| format!("{} {:?} {}hp{}", m.name, (m.x, m.y), m.health, if m.downed { " down" } else { "" })).collect();
         let things: Vec<String> = world.here.objects.iter().filter(|o| distance(pos, (o.x, o.y)) <= 1).map(|o| format!("{} {:?}", o.name, (o.x, o.y))).collect();
+        // (a truffle a pig dug up since the map was read, an egg laid in a doorway: what lies in the way and can be
+        // picked up is picked up, and the map read again. Ended and begun again, the walk ran into it five times a day)
+        if let Some(o) = world.here.objects.iter().find(|o| o.kind == "forage" && distance(pos, (o.x, o.y)) <= 1).filter(|_| world.free_slots() > 0) {
+            log_info!(LOG, "walk jammed at {} {:?}: picking up the {} lying in the way at {:?}", world.player.location, pos, o.name, (o.x, o.y));
+            self.maps.touch(&world.player.location);
+            return Some(Step::act("interact", json!({"x": o.x, "y": o.y})));
+        }
         log_info!(LOG, "walk jammed at {} {:?}: ending it (monsters near {near:?}, things beside {things:?}, facing {})", world.player.location, pos, world.player.facing);
         Some(Step::Act(Action::bare("unstick")))
     }

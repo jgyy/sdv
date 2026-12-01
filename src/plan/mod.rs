@@ -272,7 +272,10 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         // fuel for it out of what the felled trees leave: an acorn, a maple seed and a pine cone make a field snack,
         // forty-five points of strength, some twenty-eight blows of the axe (two of each seed are kept by)
         let all = w.with_stored(i.storage);
-        let sets = ["309", "310", "311"].iter().map(|id| all.count(id) - 2).min().unwrap_or(0);
+        // (seven, while the mystic tree's syrup was never shipped: its seed is five of each, and the snacks ate
+        // every acorn down to two for years)
+        let by = if i.progress.shipped.is_missing("MysticSyrup") { 7 } else { 2 };
+        let sets = ["309", "310", "311"].iter().map(|id| all.count(id) - by).min().unwrap_or(0);
         let snacks = sets.min(SNACKS_A_DAY - all.count(FIELD_SNACK));
         if snacks > 0 && i.progress.known_crafting.iter().any(|r| r == "Field Snack") {
             let needs: Vec<(String, i64)> = ["309", "310", "311"].iter().map(|id| (id.to_string(), snacks)).collect();
@@ -323,6 +326,11 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     // the bridge on the beach, the travelling cart, the pendant; and the Vault's bundle when it can be paid
     out.extend(goals::errands(w, i.data, i.progress, i.storage, mem));
     out.extend(vault);
+    // (and neither while Mr. Qi's floor of the Mines is to be reached: his week is short, and a trip is the whole day)
+    if i.progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == "ReachMineFloorObjective" && !ob.complete)) {
+        // (nor a hunt: the quarry mine's took the Luau's morning in the eleventh year)
+        out.retain(|t| t.name() != "a day in the desert" && t.name() != "a day on the island" && !t.name().starts_with("hunt "));
+    }
     // (a day on the island is the whole day: the desert waits for another one)
     if out.iter().any(|t| t.name() == "a day on the island") {
         out.retain(|t| t.name() != "a day in the desert");
@@ -338,7 +346,9 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     // the Fair: the best the farm has to show goes along for the grange display, and the day is spent there (its
     // prize counter has a stardrop)
     // (not once its stardrop is eaten and its scarecrow stands: the day is the farm's and the Mines' then)
-    let fair_done = i.progress.stardrop("CF_Fair") && !mem.recall("rarecrow_110").is_null();
+    // (nor while its blue ribbon, an achievement of its own, is still to be won with the grange display)
+    let ribbon = i.progress.achievements.iter().any(|a| a.name == "Blue Ribbon" && a.earned);
+    let fair_done = i.progress.stardrop("CF_Fair") && !mem.recall("rarecrow_110").is_null() && ribbon;
     if !fair_done && crate::data::calendar::big_festival(&w.clock).is_some_and(|f| f.name == "Stardew Valley Fair") {
         let all = w.with_stored(i.storage);
         let asked = i.progress.quests.kept();
@@ -346,6 +356,17 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         let fetch = Box::new(Fetch::optional(picks.iter().map(|item| (item.bare_id().to_string(), 1)).collect()));
         let fair = Box::new(Sequence { label: crate::tasks::fest::FAIR.to_string(), tasks: vec![fetch, Box::new(crate::tasks::fest::Fair::default())] });
         out.push(Box::new(crate::tasks::quest::Between { from: 900, to: 1400, task: fair }));
+    }
+    // the Luau: a gold-starred thing to eat worth a hundred and sixty gold into its soup, for the governor's best
+    // word (an achievement), while that is still to be had
+    let soup = i.progress.achievements.iter().any(|a| a.name == "An Unforgettable Soup" && a.earned);
+    if let Some(f) = crate::data::calendar::big_festival(&w.clock).filter(|f| f.name == "Luau" && !soup) {
+        let all = w.with_stored(i.storage);
+        if let Some(item) = all.items().filter(|it| crate::tasks::fest::luau::fit(it)).max_by_key(|it| it.price) {
+            let fetch = Box::new(Fetch::optional(vec![(item.bare_id().to_string(), 1)]));
+            let luau = Box::new(Sequence { label: crate::tasks::fest::luau::LUAU.to_string(), tasks: vec![fetch, Box::new(crate::tasks::fest::luau::Luau::new(f))] });
+            out.push(Box::new(crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: luau }));
+        }
     }
     // a festival with a booth that sells what the collections ask for (a recipe, a scarecrow of the set): walked into
     // in its hours, with gold for at least the recipe
@@ -364,6 +385,14 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     if !town_day(&w.clock) {
         out.retain(|t| !TOWN_ROUNDS.iter().any(|round| t.name().starts_with(round)));
     }
+    // no trip to the island or the desert on a festival's day with an errand at it: the Luau fell on a day in the
+    // desert two years running, the trip left at eleven and came home at eleven, and the soup was never made. (Here,
+    // after the festival's errands are planned: asked before they were, the rule found none and did nothing)
+    let at_festival = |t: &Box<dyn Task>| t.name() == crate::tasks::fest::luau::LUAU || t.name() == crate::tasks::fest::FAIR || t.name().starts_with(crate::tasks::fest::booth::BOOTH);
+    if out.iter().any(at_festival) {
+        out.retain(|t| t.name() != "a day in the desert" && t.name() != "a day on the island");
+    }
+
     out
 }
 
@@ -372,8 +401,11 @@ const TOWN_ROUNDS: [&str; 4] = ["have Clint break geodes", "donate to the museum
 
 /// The days the town's rounds are walked: Tuesdays, Fridays and Sundays, and any day of rain (no watering: the
 /// morning is free).
+/// (Now the day in three with no trip to the island or the desert: by the weekday, the rounds fell on trip days
+/// as often as not, were begun at eight in the evening on the way home, and a rusty cog and a golden mask lay in a
+/// chest for a week while the museum, a tenth of Perfection, waited for them.)
 pub fn town_day(clock: &crate::world::Clock) -> bool {
-    matches!(clock.weekday(), 2 | 5 | 7) || clock.weather.wet()
+    clock.day % 3 == 0
 }
 
 /// The task an activity runs as, until `until`.
@@ -469,6 +501,11 @@ fn smelting(w: &World, storage: Option<&Storage>, smelting_quest: bool, furnaces
             loads += 1;
             short -= 1;
         }
+    }
+    // five radioactive ore, once: the bar is one of the shipping collection's last things, and no furnace took the ore
+    if all.count("909") >= 5 && all.count("910") == 0 && loads < furnaces.min(coal) {
+        needs.push(("909".to_string(), 5));
+        loads += 1;
     }
     // refined quartz first while less than a dozen lie by, a furnace or three of it: with ore in the chests by the
     // thousand every furnace was fed ore every day, and for want of one refined quartz the crystal floor and the
@@ -694,9 +731,14 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
     if MACHINE_KEYS.iter().chain(milestones::MACHINES.iter().map(|m| &m.0)).all(|k| mem.recall(k).is_null()) {
         return None;
     }
+    let keep_room = keep.clone();
     let keep = keep.clone();
     // (a stack beyond what is kept by goes into a machine: one kept egg does not hold back the other nine)
-    let machines = Box::new(Machines::new("Farm", Box::new(move |item| Keep::always(item) || keep.counts.get(item.bare_id()).is_some_and(|n| *n >= item.stack))));
+    // (and never what the museum still lacks: the first dinosaur egg ever found went into the mayonnaise machine, and
+    // the museum's case stayed empty)
+    let lacking: Vec<String> = i.progress.museum.missing.iter().map(|id| crate::world::item::bare(id).to_string()).collect();
+    let museum = lacking.clone();
+    let machines = Box::new(Machines::new("Farm", Box::new(move |item| Keep::always(item) || museum.iter().any(|m| m == item.bare_id()) || keep.counts.get(item.bare_id()).is_some_and(|n| *n >= item.stack))));
     let mut tasks: Vec<Box<dyn Task>> = Vec::new();
     let needs = smelting(i.world, i.storage, i.progress.quests.has(crate::data::quests::SMELTING), economy::furnaces(mem));
     // (what is carried already needs no trip to the chest: the fetch finds nothing to take and is done)
@@ -704,17 +746,30 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
         tasks.push(Box::new(Fetch::optional(needs)));
     }
     // the machines load only what is carried: one of each spare input waiting in the chests comes along
-    for (id, n) in machine_inputs(i.world, i.storage, mem) {
+    for (id, n) in machine_inputs(i.world, i.storage, mem).into_iter().filter(|(id, _)| !lacking.contains(id)) {
         tasks.push(Box::new(Fetch::optional(vec![(id, n)])));
+    }
+    // (and five magma caps for the dehydrator, once so many are by and no dried mushrooms were ever shipped)
+    let caps = i.world.with_stored(i.storage).count("851");
+    if !mem.recall("dehydrator").is_null() && i.progress.shipped.is_missing("DriedMushrooms") && caps >= 5 && i.world.count("851") < 5 {
+        tasks.push(Box::new(Fetch::optional(vec![("851".to_string(), 5)])));
+    }
+    // (and five grapes, for raisins)
+    if !mem.recall("dehydrator").is_null() && i.progress.shipped.is_missing("Raisins") && i.world.with_stored(i.storage).count("398") >= 5 && i.world.count("398") < 5 {
+        tasks.push(Box::new(Fetch::optional(vec![("398".to_string(), 5)])));
     }
     if tasks.is_empty() {
         return Some(machines);
     }
+    // (with room for what is fetched: after the morning's harvest the pack is full)
+    tasks.insert(0, Box::new(Tidy::with_room(keep_room, MACHINE_ROOM)));
     tasks.push(machines);
     Some(Box::new(Sequence { label: "tend the machines".to_string(), tasks }))
 }
 
 /// What each processing machine takes, in the order tried: (the name it is remembered under, inputs).
+/// Slots freed before the machines' inputs are fetched.
+const MACHINE_ROOM: i64 = 6;
 const FED: [(&str, &[&str]); 4] = [("cheese_press", &["184", "186", "436", "438"]), ("mayonnaise", &["176", "180", "174", "182", "442", "305", "107"]), ("loom", &["440"]), ("oil_maker", &["430"])];
 
 /// One stored input for each standing machine that has none in the backpack.

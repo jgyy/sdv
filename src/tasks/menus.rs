@@ -26,7 +26,9 @@ pub fn choose_profession(offered: &[i64]) -> Option<i64> {
 /// (ExitMine) or steps to a shaft when it means to.
 /// (The desert's bus is only ever asked to go home.)
 /// (Nor is the island's dock asked anything but to sail home.)
-pub const ANSWERS: [(&str, &str); 7] = [("Sleep", "Yes"), ("Shaft", "Yes"), ("ExitMine", "Leave"), ("Eat", "No"), ("Minecart", "Cancel"), ("DesertBus", "Yes"), ("LeaveIsland", "Yes")];
+/// (The shaft's answers are keyed "Jump" and "Do": asked for a "Yes", the bot fell back on the last answer, "Do
+/// nothing", pressed the shaft again, and was asked again without end.)
+pub const ANSWERS: [(&str, &str); 7] = [("Sleep", "Yes"), ("Shaft", "Jump"), ("ExitMine", "Leave"), ("Eat", "No"), ("Minecart", "Cancel"), ("DesertBus", "Yes"), ("LeaveIsland", "Yes")];
 
 /// The answer to a question: a known one, else the most harmless (No, Leave, Cancel), else the last.
 pub fn answer(menu: &Menu) -> Option<String> {

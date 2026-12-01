@@ -8,6 +8,7 @@
 //! thousand gold each, overnight.
 
 pub mod stall;
+pub mod digsite;
 pub mod volcano;
 
 use std::collections::HashSet;

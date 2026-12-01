@@ -260,7 +260,7 @@ pub const OBELISKS: [(&str, i64, &[(&str, i64)]); 4] = [
 /// ... and his gold clock: ten points of it.
 pub const GOLD_CLOCK: (&str, i64) = ("Gold Clock", 10_000_000);
 /// Gold left in the purse beside a building's price.
-const WIZARD_SPARE: i64 = 100_000;
+const WIZARD_SPARE: i64 = 20_000;
 /// Where the Wizard's book of buildings lies.
 const TOWER: &str = "WizardHouse";
 

@@ -1,0 +1,172 @@
+//! The greenhouse's bed as a field of taro, for Caroline's order (a hundred of an island crop gathered and shipped
+//! within the month, the solar panel's recipe for it): only what is harvested after the order is taken counts, so
+//! the taro is grown beforehand and left standing ripe under the glass, where nothing wilts, and reaped in one
+//! morning when the order asks for it.
+//!
+//! Sowing: six iridium sprinklers set on the bed (they water all of it), every other tile of it hoed and a tuber
+//! put in. Reaping: every ripe plant picked by hand.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::nav::{Avoid, Distances};
+use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
+use crate::world::{Pos, Tool};
+
+const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.glass");
+
+pub const PLACE: &str = "Greenhouse";
+/// Where the sprinklers stand (each waters the five by five round it), what they are, and what is sown.
+pub const SPRINKLERS: [Pos; 6] = [(6, 12), (11, 12), (15, 12), (6, 17), (11, 17), (15, 17)];
+pub const SPRINKLER: &str = "(O)645";
+pub const TUBER: &str = "(O)831";
+pub const TARO: &str = "830";
+
+/// A bed kept sown with one crop: where, its corners, its sprinklers, the seed and what it bears.
+#[derive(Clone, Copy)]
+pub struct Bed {
+    pub place: &'static str,
+    /// (the place errands count it at: the farm for the greenhouse)
+    pub by: &'static str,
+    pub rect: (i64, i64, i64, i64),
+    pub sprinklers: &'static [Pos],
+    pub seed: &'static str,
+    pub crop: &'static str,
+    pub what: &'static str,
+}
+
+/// The greenhouse's bed, twelve tiles by ten, of taro.
+pub const TARO_BED: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 10, 15, 19), sprinklers: &SPRINKLERS, seed: TUBER, crop: TARO, what: "the greenhouse with taro" };
+/// Ten tiles by five of the island farm's ground, of pineapples (they bear again every week, all year: two dozen
+/// plants picked four times fill the same order).
+pub const PINE_SEED: &str = "(O)833";
+pub const PINEAPPLE: &str = "832";
+pub const PINE_SPRINKLERS: [Pos; 2] = [(78, 46), (83, 46)];
+pub const PINE_BED: Bed = Bed { place: "IslandWest", by: "IslandWest", rect: (76, 44, 85, 48), sprinklers: &PINE_SPRINKLERS, seed: PINE_SEED, crop: PINEAPPLE, what: "the island's field with pineapples" };
+/// Tries at one tile before it is left.
+const TRIES: i64 = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Sow,
+    Reap,
+}
+
+pub struct Glass {
+    bed: Bed,
+    mode: Mode,
+    goto: Option<GoTo>,
+    tries: HashMap<Pos, i64>,
+    skip: HashSet<Pos>,
+    pub done: i64,
+}
+
+impl Glass {
+    pub fn sow(bed: Bed) -> Glass {
+        Glass { bed, mode: Mode::Sow, goto: None, tries: HashMap::new(), skip: HashSet::new(), done: 0 }
+    }
+
+    pub fn reap(bed: Bed) -> Glass {
+        Glass { mode: Mode::Reap, ..Glass::sow(bed) }
+    }
+}
+
+fn tiles(bed: Bed) -> impl Iterator<Item = Pos> {
+    (bed.rect.1..=bed.rect.3).flat_map(move |y| (bed.rect.0..=bed.rect.2).map(move |x| (x, y))).filter(move |p| !bed.sprinklers.contains(p))
+}
+
+impl Task for Glass {
+    fn name(&self) -> String {
+        if self.mode == Mode::Sow { format!("sow {}", self.bed.what) } else { format!("reap {}", self.bed.what) }
+    }
+
+    fn place(&self) -> Option<String> {
+        Some(self.bed.by.to_string())
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        Some(self.done)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        let Bed { place, sprinklers, seed, crop, .. } = self.bed;
+        let bed = self.bed;
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(why) if ctx.world.player.location != place => return Step::Fail(why),
+                Step::Fail(_) => {
+                    if let crate::tasks::Target::Next(_, p) = &goto.target {
+                        self.skip.insert(*p);
+                    }
+                    self.goto = None;
+                }
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        if w.player.location != place {
+            self.goto = Some(GoTo::location(place));
+            return Step::Wait(0.0);
+        }
+        let me = w.player.pos();
+        let dirt = |p: Pos| w.here.dirt.iter().find(|d| (d.x, d.y) == p);
+        // what there is to do, tile by tile: (the tile, the tool or thing used on it; none: by hand)
+        let mut jobs: Vec<(Pos, Option<i64>)> = Vec::new();
+        if self.mode == Mode::Sow {
+            let hoe = w.tool(Tool::Hoe).map(|t| t.slot);
+            let (sprinkler, tuber) = (w.slot_of(SPRINKLER), w.slot_of(seed));
+            for at in sprinklers.iter().copied() {
+                if w.here.object_at(at.0, at.1).is_none() && dirt(at).is_none_or(|d| d.crop.is_none()) {
+                    if let Some(slot) = sprinkler {
+                        jobs.push((at, Some(slot)));
+                    }
+                }
+            }
+            for at in tiles(bed) {
+                match dirt(at) {
+                    None => jobs.extend(hoe.filter(|_| tuber.is_some() && w.here.object_at(at.0, at.1).is_none()).map(|h| (at, Some(h)))),
+                    Some(d) if d.crop.is_none() => jobs.extend(tuber.map(|t| (at, Some(t)))),
+                    Some(_) => {}
+                }
+            }
+        } else {
+            jobs.extend(w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.ready && !c.dead && c.harvest == crop)).map(|d| ((d.x, d.y), None)));
+            if w.free_slots() == 0 && w.count(crop) == 0 {
+                return Step::Fail("no room in the backpack for the crop".to_string());
+            }
+        }
+        jobs.retain(|(p, _)| !self.skip.contains(p) && *p != me);
+        let grid = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let dist = Distances::new(&grid, me, &Avoid::none());
+        let Some((at, with, d)) = jobs.iter().filter_map(|(p, with)| dist.next_to(*p).map(|d| (*p, *with, d))).min_by_key(|(_, _, d)| *d) else {
+            let w = ctx.world;
+            let sown = w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.harvest == crop)).count();
+            let ripe = w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.harvest == crop && c.ready)).count();
+            crate::log_info!(LOG, "{}: {} tiles worked; standing now {sown} plants ({ripe} ripe), {} of the seed and {} of the crop carried, {} tiles left alone", self.name(), self.done, w.count(seed), w.count(crop), self.skip.len());
+            return Step::Done;
+        };
+        if d > 0 && (me.0 - at.0).abs() + (me.1 - at.1).abs() != 1 {
+            self.goto = Some(GoTo::next_to(place, at));
+            return Step::Wait(0.0);
+        }
+        let n = self.tries.entry(at).or_insert(0);
+        *n += 1;
+        if *n > TRIES {
+            self.skip.insert(at);
+            return Step::Wait(0.0);
+        }
+        self.done += i64::from(*n == 1);
+        ctx.maps.touch(place);
+        match with {
+            None => interact(at, None),
+            Some(slot) if ctx.world.tool(Tool::Hoe).is_some_and(|h| h.slot == slot) => use_tool(slot, at),
+            Some(slot) => crate::tasks::place(slot, at),
+        }
+    }
+}

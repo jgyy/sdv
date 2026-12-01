@@ -106,7 +106,12 @@ impl Task for Forage {
             // a spot in the ground is dug up (and the island's ginger, which grows wild and comes up only for the
             // hoe); everything else is picked
             let ginger = w.here.dirt.iter().any(|d| (d.x, d.y) == at && d.crop.as_ref().is_some_and(|c| c.harvest == GINGER));
-            return match w.tool(Tool::Hoe).filter(|_| ginger || w.here.spots.iter().any(|s| (s.x, s.y) == at && s.kind != "panning")) {
+            let spot = w.here.spots.iter().find(|s| (s.x, s.y) == at && s.kind != "panning").map(|s| s.kind.clone());
+            // (said in the log: how many spots a place gives is what the museum's last two bones turn on)
+            if let Some(kind) = &spot {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.forage"), "the hoe into a spot ({kind}) at {location} {at:?}");
+            }
+            return match w.tool(Tool::Hoe).filter(|_| ginger || spot.is_some()) {
                 Some(hoe) => use_tool(hoe.slot, at),
                 None => interact(at, None),
             };
@@ -176,9 +181,14 @@ pub fn wayside(w: &World) -> Vec<(Pos, String)> {
 /// with berries.
 fn finds(w: &World) -> Vec<Pos> {
     let lying = w.here.objects.iter().filter(|o| o.kind == "forage").map(|o| (o.x, o.y));
-    let wild = w.here.dirt.iter().filter(|d| !w.here.farm && d.crop.as_ref().is_some_and(|c| c.ready && !c.dead)).map(|d| (d.x, d.y));
+    // (not under the greenhouse's glass: the taro left standing ripe there for Caroline's order was picked "on the
+    // way" to the fruit trees, forty plants of it, and shipped a season before the order)
+    let wild = w.here.dirt.iter().filter(|d| !w.here.farm && w.player.location != "Greenhouse" && d.crop.as_ref().is_some_and(|c| c.ready && !c.dead)).map(|d| (d.x, d.y));
     let dig = w.here.spots.iter().filter(|s| s.kind != "panning" && w.tool(Tool::Hoe).is_some()).map(|s| (s.x, s.y));
-    lying.chain(wild).chain(dig).chain(w.here.bushes.iter().copied()).collect()
+    // (and an oak off the farm with an acorn hanging in it, shaken: the mystic tree's seed is made of five, and none
+    // was ever come by but from the farm's own felled oaks)
+    let oaks = w.here.trees.iter().filter(|t| !w.here.farm && t.kind == "tree" && t.seed && !t.tapped && (t.species == "1" || t.species == "2")).map(|t| (t.x, t.y));
+    lying.chain(wild).chain(dig).chain(w.here.bushes.iter().copied()).chain(oaks).collect()
 }
 
 /// Clear debris and fell trees on a location (the farm) until the deadline or the stamina reserve.
@@ -202,6 +212,10 @@ pub struct Lumber {
     pub clean: bool,
     /// for hardwood: only the big stumps and logs, here alone
     pub hardwood_only: bool,
+    /// only grown trees of this one kind are felled (the oaks, for their acorns)
+    pub species: Option<&'static str>,
+    /// weeds beyond the look round that were walked towards
+    far: HashSet<Pos>,
     /// the nearest of the farm's grass and trees, while it is weighed against the debris
     clean_pick: Option<(i64, Pos, Tool)>,
     /// where to stand for the swing at the grass chosen (the blade then takes the tiles beside it too)
@@ -233,7 +247,7 @@ impl Lumber {
     pub fn new(location: &str, until: i64, reserve: f64) -> Lumber {
         // the woods still to cut after this place: the wild ones other than it, last to first
         let wild = WILD_WOODS.iter().rev().filter(|s| **s != location).map(|s| s.to_string()).collect();
-        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0, wood_only: false, fiber_only: false, clean: false, hardwood_only: false, clean_pick: None, stand: None, blunt: false }
+        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0, wood_only: false, fiber_only: false, clean: false, hardwood_only: false, species: None, far: HashSet::new(), clean_pick: None, stand: None, blunt: false }
     }
 
     /// Only the big stumps and logs of one place (the Secret Woods' grow back every day), for their hardwood.
@@ -259,6 +273,21 @@ impl Lumber {
         if location != "Town" {
             cut.wild.push("Town".to_string());
         }
+        cut
+    }
+
+    /// Only the grown oaks of the wild woods, for the acorns they drop as they fall.
+    pub fn oaks(location: &str, until: i64, reserve: f64) -> Lumber {
+        let mut cut = Lumber::new(location, until, reserve);
+        cut.species = Some("1");
+        cut
+    }
+
+    /// Only the weeds of one place, and no other after it (the island's jungle: fiber, and the mummified frog).
+    pub fn weeds(location: &str, until: i64, reserve: f64) -> Lumber {
+        let mut cut = Lumber::new(location, until, reserve);
+        cut.fiber_only = true;
+        cut.wild.clear();
         cut
     }
 
@@ -443,7 +472,8 @@ impl Task for Lumber {
                 }
                 let tool = match grid.at(x, y) {
                     // (clearing the farm, the trees are chosen above)
-                    Tile::Tree if !self.clean && w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5 && !t.tapped) => Tool::Axe,
+                    Tile::Tree if !self.clean && w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5 && !t.tapped && self.species.is_none_or(|s| t.species == s)) => Tool::Axe,
+                    _ if self.species.is_some() => continue,
                     Tile::Twig => Tool::Axe,
                     Tile::Stone => Tool::Pickaxe,
                     // weeds are cut on the farm, and in the wild woods only for the scarecrow's fiber
@@ -507,6 +537,21 @@ impl Task for Lumber {
                 ctx.mem.note(crate::plan::FARM_REST, serde_json::json!({"left": left, "axe": level(Tool::Axe), "pick": level(Tool::Pickaxe), "day": ctx.mem.day}));
                 ctx.mem.save();
                 crate::log_info!(crate::logging::Logger::new("sdvbot"), "the farm is clear but for {left} that cannot be cleared now ({} given up)", self.skip.len());
+            }
+            // (the weeds of one place alone: the look round reaches some twenty tiles, and of the six hundred weeds
+            // of the island's west only those by the way in were ever cut. The nearest left anywhere on the map is
+            // walked to, once; a weed still not to be reached after that is passed over)
+            if self.fiber_only && self.wild.is_empty() && !tired {
+                let me = w.player.pos();
+                let weed = (0..grid.h).flat_map(|y| (0..grid.w).map(move |x| (x, y))).filter(|p| grid.at(p.0, p.1) == Tile::Weed && !self.skip.contains(p)).min_by_key(|p| distance(me, *p));
+                if let Some(at) = weed {
+                    if self.far.insert(at) {
+                        self.goto = Some(GoTo::next_to(&self.location, at));
+                    } else {
+                        self.skip.insert(at);
+                    }
+                    return Step::Wait(0.0);
+                }
             }
             return self.next_wood();
         };

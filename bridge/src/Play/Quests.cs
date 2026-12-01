@@ -66,6 +66,9 @@ namespace SdvBotBridge
                 ["daily"] = daily == null || P.acceptedDailyQuest.Value ? null : Describe(daily),
                 ["special_orders"] = orders,
                 ["available_orders"] = new JArray(P.team.availableSpecialOrders.Select(o => o.questKey.Value)),
+                // (what each order on the board would ask to be gathered, "key:tag": Caroline's names one of three
+                // island crops, drawn when the board is set out, and only one of them stands ripe for it)
+                ["available_asks"] = new JArray(P.team.availableSpecialOrders.SelectMany(o => o.objectives.OfType<StardewValley.SpecialOrders.Objectives.CollectObjective>().SelectMany(c => c.acceptableContextTagSets.Select(t => $"{o.questKey.Value}:{t}")))),
                 ["completed_orders"] = new JArray(P.team.completedSpecialOrders.ToList()),
             };
         }
@@ -268,6 +271,10 @@ namespace SdvBotBridge
                     var item = P.Items[i];
                     if (item == null || !order.HighlightAcceptableItems(item))
                         continue;
+                    // (never the island's fossils: a leg and a mummified frog the field office waited for went into
+                    // Gunther's box as "bone items")
+                    if (item.ItemId.Length == 3 && string.CompareOrdinal(item.ItemId, "820") >= 0 && string.CompareOrdinal(item.ItemId, "828") <= 0)
+                        continue;
                     int n = Math.Min(item.Stack, order.GetAcceptCount(item));
                     if (n <= 0)
                         continue;
@@ -292,12 +299,14 @@ namespace SdvBotBridge
         /// <summary>The town board's accept button for one of its two orders, from in front of the board.</summary>
         public static JObject AcceptOrder(string key)
         {
-            if (!NearAction("SpecialOrders"))
-                return Util.Error("not at the special orders board");
+            // (the town's board, or the one in Mr. Qi's Walnut Room: each gives one order at a time of its own kind)
+            string type = NearAction("QiChallengeBoard") ? "Qi" : NearAction("SpecialOrders") ? "" : null;
+            if (type == null)
+                return Util.Error("not at a special orders board");
             var team = P.team;
-            if (team.specialOrders.Any(o => o.orderType.Value == ""))
+            if (team.specialOrders.Any(o => o.orderType.Value == type))
                 return Util.Error("an order from the board is under way already");
-            var order = team.availableSpecialOrders.FirstOrDefault(o => o.questKey.Value == key && o.orderType.Value == "");
+            var order = team.availableSpecialOrders.FirstOrDefault(o => o.questKey.Value == key && o.orderType.Value == type);
             if (order == null)
                 return Util.Error($"the board has no order {key}");
             team.acceptedSpecialOrderTypes.Add(order.orderType.Value);

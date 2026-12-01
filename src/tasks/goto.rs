@@ -120,7 +120,9 @@ pub const RIDE_STEPS: i64 = 60;
 /// The horse is walked to when it stands no further than this many steps.
 pub const HORSE_NEAR: usize = 15;
 /// Where a horse goes: the outdoors (a building's door is taken on foot, the horse waits outside).
-pub const RIDEABLE: [&str; 11] = ["Farm", "Town", "Forest", "Mountain", "Beach", "BusStop", "Backwoods", "Railroad", "Woods", "Desert", "Summit"];
+/// (Not the farm itself, where the horse stands: among its sprinklers a rider two tiles wide jammed at the second
+/// step of every ride, three stalls a day, and walked on anyway.)
+pub const RIDEABLE: [&str; 10] = ["Town", "Forest", "Mountain", "Beach", "BusStop", "Backwoods", "Railroad", "Woods", "Desert", "Summit"];
 
 impl GoTo {
     pub fn new(target: Target) -> GoTo {

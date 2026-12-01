@@ -150,7 +150,21 @@ pub struct TendAnimals {
     doors_sent: bool,
     /// when the farmer came into the building (game minutes)
     entered: Option<i64>,
+    /// looks at an auto-grabber's open lid (taken from on the odd ones, shut on the even)
+    lid: i64,
+    /// a round without the petting: the eggs, the milk and the wool only (a morning with a boat to catch)
+    pub quick: bool,
 }
+
+/// The auto-grabber: set down in a coop or a barn it takes the eggs, the milk and the wool by itself every morning,
+/// and the round has only to empty it (and pet, when there is time). What a building that has one is noted under.
+pub const GRABBER: &str = "(BC)165";
+const GRABBER_NAME: &str = "Auto-Grabber";
+pub fn grabber_key(building: &str) -> String {
+    format!("grabber:{building}")
+}
+/// Tiles from the door before one is set down (never in a doorway).
+const GRABBER_OFF_DOOR: i64 = 4;
 
 /// Tries at one animal or one egg before it is left for the day.
 const ANIMAL_TRIES: i64 = 3;
@@ -159,16 +173,18 @@ const BUILDING_MINUTES: i64 = 120;
 
 impl TendAnimals {
     pub fn new(buildings: Vec<String>, open_doors: bool) -> TendAnimals {
-        TendAnimals { buildings, goto: None, fed: false, tries: Default::default(), target: None, open_doors, doors_sent: false, entered: None }
+        TendAnimals { buildings, goto: None, fed: false, tries: Default::default(), target: None, open_doors, doors_sent: false, entered: None, lid: 0, quick: false }
     }
 
     fn jobs(&self, w: &World) -> Vec<(Pos, String)> {
         let ready = |kind: &str| harvest_tool(kind).is_some_and(|t| w.slot_of(t).is_some());
-        let animals = w.here.animals.iter().filter(|a| !a.petted || a.produce && ready(&a.kind)).map(|a| ((a.x, a.y), format!("animal {}", a.name)));
+        let animals = w.here.animals.iter().filter(|a| !a.petted && !self.quick || a.produce && ready(&a.kind)).map(|a| ((a.x, a.y), format!("animal {}", a.name)));
         // (out on the farm only the truffles the pigs dig up: the farm's wild forage is not this round's)
         let outside = w.player.location == "Farm";
         let eggs = w.here.objects.iter().filter(|o| o.kind == "forage" && (!outside || o.id == TRUFFLE)).map(|o| ((o.x, o.y), format!("lying {} {}", o.x, o.y)));
-        animals.chain(eggs).filter(|(_, k)| self.tries.get(k).copied().unwrap_or(0) < ANIMAL_TRIES).collect()
+        // (and an auto-grabber with something in it)
+        let grabbers = w.here.objects.iter().filter(|o| o.name == GRABBER_NAME && o.ready).map(|o| ((o.x, o.y), format!("grabber {} {}", o.x, o.y)));
+        animals.chain(eggs).chain(grabbers).filter(|(_, k)| self.tries.get(k).copied().unwrap_or(0) < ANIMAL_TRIES).collect()
     }
 
     fn next_building(&mut self) {
@@ -187,6 +203,14 @@ impl Task for TendAnimals {
 
     fn name(&self) -> String {
         "tend the animals".to_string()
+    }
+
+    /// (An auto-grabber opened: all it holds is taken, and its lid shut.)
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let menu = ctx.world.menu.as_ref().filter(|m| m.kind == "ItemGrabMenu")?;
+        let _ = menu;
+        self.lid += 1;
+        Some(if self.lid % 2 == 1 { Step::act("grab_all", json!({})) } else { Step::act("menu_close", json!({})) })
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
@@ -229,6 +253,28 @@ impl Task for TendAnimals {
             Ok(g) => g,
             Err(e) => return Step::Fail(e.0),
         };
+        // an auto-grabber: noted where one stands, and one carried is set down where none does (well inside, on a
+        // free tile beside the farmer)
+        if building != "Farm" {
+            let stands = w.here.objects.iter().any(|o| o.name == GRABBER_NAME);
+            if stands && ctx.mem.recall(&grabber_key(&building)).is_null() {
+                ctx.mem.note(&grabber_key(&building), json!(true));
+                ctx.mem.save();
+            }
+            let me = w.player.pos();
+            let off_door = grid.warps.iter().all(|x| distance(me, (x.x, x.y)) >= GRABBER_OFF_DOOR);
+            if !stands && off_door && self.tries.get("set grabber").copied().unwrap_or(0) < ANIMAL_TRIES {
+                if let Some(slot) = w.slot_of(GRABBER) {
+                    let taken = |p: Pos| w.here.objects.iter().any(|o| (o.x, o.y) == p) || w.here.animals.iter().any(|a| (a.x, a.y) == p);
+                    if let Some(at) = [(me.0 + 1, me.1), (me.0 - 1, me.1), (me.0, me.1 - 1)].into_iter().find(|p| grid.passable(p.0, p.1) && !taken(*p)) {
+                        *self.tries.entry("set grabber".to_string()).or_insert(0) += 1;
+                        crate::log_info!(crate::logging::Logger::new("sdvbot.animals"), "{building}: an auto-grabber set down at {at:?}");
+                        ctx.maps.touch(&building);
+                        return crate::tasks::place(slot, at);
+                    }
+                }
+            }
+        }
         let jobs = self.jobs(w);
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         let Some((&(at, ref key), _)) = dist.nearest_next_to(&jobs, |(p, _)| *p) else {
@@ -239,13 +285,13 @@ impl Task for TendAnimals {
         if distance(w.player.pos(), at) <= 1 {
             *self.tries.entry(key).or_insert(0) += 1;
             // a cow, goat or sheep already petted is milked or sheared
-            let ripe = w.here.animals.iter().find(|a| (a.x, a.y) == at).filter(|a| a.petted && a.produce);
+            let ripe = w.here.animals.iter().find(|a| (a.x, a.y) == at).filter(|a| (a.petted || self.quick) && a.produce);
             if let Some(tool) = ripe.and_then(|a| harvest_tool(&a.kind)).and_then(|t| w.slot_of(t)) {
                 ctx.maps.touch(&building);
                 return crate::tasks::use_tool(tool, at);
             }
             // an animal not yet petted: petted (a click on its tile misses a chicken standing between tiles)
-            if w.here.animals.iter().any(|a| (a.x, a.y) == at && !a.petted) {
+            if !self.quick && w.here.animals.iter().any(|a| (a.x, a.y) == at && !a.petted) {
                 ctx.maps.touch(&building);
                 return Step::act("pet", json!({"x": at.0, "y": at.1}));
             }

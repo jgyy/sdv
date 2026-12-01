@@ -185,7 +185,10 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     }
     // an order's drop box, once all it still asks for is at hand (or what there is of it, on the order's last day)
     for o in &log.orders {
-        for ob in o.objectives.iter().filter(|ob| !ob.complete) {
+        // (not while the order still counts what is gathered: a box filled out of the chests completes nothing, and
+        // what went into it is gone when the week is up)
+        let gathering = o.objectives.iter().any(|ob| ob.kind == "CollectObjective" && !ob.complete);
+        for ob in o.objectives.iter().filter(|ob| !ob.complete && !gathering) {
             let Some((place, at)) = &ob.drop_box else { continue };
             let left = (ob.count - ob.done).max(1);
             let held: Vec<(String, i64)> = ob.accepts.iter().map(|id| (id.clone(), all.count(id))).filter(|(_, n)| *n > 0).collect();
@@ -201,7 +204,19 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     // asks for (the geode crusher, the mini-obelisk, the farm computer, the stone chest ...), and one taken and not
     // finished costs nothing. (Two were on offer for a week and went unread: only Emily's was ever looked for.)
     if log.orders.is_empty() && take_order.is_none() && !crate::data::calendar::festival_at(&world.clock, "Town") {
-        if let Some(key) = ORDER_CHOICE.iter().find(|k| log.available_orders.iter().any(|a| a == *k)) {
+        // (those that pay in a recipe not yet earned before any other: the board offers two a week, and "Wizard",
+        // first on the list, was taken again and again while Willy's bobber and Gunther's bone mill waited)
+        // (Caroline's, for the solar panel, once the greenhouse stands full of ripe taro: before any other)
+        // (and only when it asks for the crop that stands ripe: the board says which of the three it would be.
+        // Taken unseen it asked for pineapples three times and ginger once, a month gone each time)
+        let caroline = crate::plan::goals::panel::wanted(progress) && log.available_orders.iter().any(|a| a == "Caroline") && crate::plan::goals::panel::can_fill(progress, &log.available_asks, world.clock.day);
+        let unpaid = RECIPE_ORDERS.iter().filter(|k| !log.completed_orders.iter().any(|c| c == *k));
+        if caroline {
+            out.push(Box::new(crate::tasks::quest::AcceptOrder::new("Caroline")));
+        } else if crate::plan::goals::panel::wanted(progress) {
+            // (no other order meanwhile: hers is the last that pays in a recipe, and an order under way would
+            // keep the board shut the week hers comes up right)
+        } else if let Some(key) = unpaid.chain(ORDER_CHOICE.iter()).find(|k| log.available_orders.iter().any(|a| a == *k)) {
             out.push(Box::new(crate::tasks::quest::AcceptOrder::new(key)));
         }
     }
@@ -404,6 +419,23 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
                     out.iter_mut().filter(|a| matches!(a.kind, Kind::Mine { .. })).for_each(|a| (a.hours, a.value) = (a.hours.max(DEPTH_HOURS), a.value + 1.0));
                 }
             }
+            // (a hundred of what a monster leaves: a long hunt on its floors every day of the order)
+            "CollectObjective" => {
+                let named: Vec<String> = ob.tags.iter().flat_map(|set| set.split(',')).filter_map(|t| tag_item(data, t)).collect();
+                // (Gunther's order names no thing, only a kind, "bone_item": read as the skeletons' fragments. Unread,
+                // two of his weeks went by without one hunt, and a hundred fragments out of the chests went into
+                // his box for nothing: only what is gathered after the order is taken counts)
+                let bones = ob.tags.iter().any(|t| t.contains("bone_item"));
+                if let Some((_, monster)) = ORDER_DROPS.iter().find(|(id, _)| named.iter().any(|n| n == id) || bones && *id == "881") {
+                    hunt(out, world, monster);
+                    out.iter_mut().filter(|a| matches!(a.kind, Kind::Mine { .. })).for_each(|a| (a.hours, a.value) = (a.hours.max(DEPTH_HOURS), a.value + 1.0));
+                } else if named.iter().any(|n| n == "390") {
+                    // (Robin's thousand stones in a week, for the stone chest's recipe: every stone broken counts,
+                    // and a long day in the Mines breaks a couple of hundred)
+                    lift(out, &|k| matches!(k, Kind::Mine { .. }));
+                    out.iter_mut().filter(|a| matches!(a.kind, Kind::Mine { .. })).for_each(|a| (a.hours, a.value) = (a.hours.max(DEPTH_HOURS), a.value + 2.0));
+                }
+            }
             // (the Wizard's ectoplasm: a ghost leaves it, one time in ten, while his order is open)
             "DeliverObjective" if tagged("item_ectoplasm") && world.count(ECTOPLASM) == 0 => hunt(out, world, "Ghost"),
             "FishObjective" => {
@@ -419,6 +451,13 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
             }
             _ => {}
         }
+    }
+    // Mr. Qi's "Danger in the Deep": the bottom of the Mines in their dangerous week, by the elevator's last stop and
+    // five floors on foot (the trip ends the moment the hundred-and-twentieth is stood on)
+    if progress.quests.orders.iter().any(|o| o.key == "QiChallenge9" && o.objectives.iter().any(|ob| !ob.complete)) && world.player.deepest_mine >= 120 {
+        out.retain(|a| !matches!(a.kind, Kind::Mine { .. }));
+        out.push(Activity { kind: Kind::Mine { target: 120, want_ore: true, lift: Some(115) }, value: QUEST_VALUE + 2.0, hours: 6.0, from: 600, to: 2000 });
+        return;
     }
     slayer(out, world, progress);
     drops(out, world, data, progress);
@@ -438,7 +477,18 @@ pub fn rush_kinds(progress: &Progress) -> Vec<&'static str> {
     // (in its last days, or behind the pace an afternoon's leftovers keep: fifty monsters in a week are seven a day
     // from the first day on)
     let wants = |kind: &str, pace: i64| progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == kind && !ob.complete && (o.days_left <= ORDER_RUSH || ob.count - ob.done > o.days_left.max(1) * pace)));
-    [("SlayObjective", "mine", 5), ("FishObjective", "fish", 4)].into_iter().filter(|(kind, _, pace)| wants(kind, *pace)).map(|(_, block, _)| block).collect()
+    let mut kinds: Vec<&'static str> = [("SlayObjective", "mine", 5), ("FishObjective", "fish", 4)].into_iter().filter(|(kind, _, pace)| wants(kind, *pace)).map(|(_, block, _)| block).collect();
+    // (Mr. Qi's floor of the Mines is every morning's first block from the day his order is taken: taken on a
+    // Thursday it had one afternoon's try, to floor 117 of 120, and the three days left went on errands)
+    // (and what a monster of the Mines leaves, asked for by the hundred: Willy's bug meat stood at 25 of 100 two
+    // days into its week with the hunt left to whatever hours were over)
+    // (and the Wizard's one prismatic slime, which shows itself on a floor in twenty: found only by walking many)
+    let prismatic = |ob: &crate::data::quests::Objective| ob.kind == "SlayObjective" && ob.target.contains("Prismatic");
+    let stones = |ob: &crate::data::quests::Objective| prismatic(ob) || ob.kind == "CollectObjective" && (ob.count >= 500 && ob.tags.iter().any(|t| t.contains("stone")) || ob.tags.iter().any(|t| t.contains("bug_meat") || t.contains("bone")));
+    if progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| (ob.kind == "ReachMineFloorObjective" || stones(ob)) && !ob.complete)) && !kinds.contains(&"mine") {
+        kinds.push("mine");
+    }
+    kinds
 }
 
 /// A trip to the floors of the Mines a monster keeps on (by the elevator when it goes there), worth a quest's hour.
@@ -505,7 +555,14 @@ fn hunt_worth(out: &mut Vec<Activity>, world: &World, monster: &str, value: f64)
 /// The board's orders in the order they are taken when more than one is on offer: first those the bot can work at
 /// (monsters to slay, fish to catch, wood or a crop to bring in, a thing to hand over), then those that end at a drop
 /// box (not yet filled by the bot), the island's last.
-const ORDER_CHOICE: [&str; 18] = ["Wizard", "Clint", "Robin2", "Demetrius2", "Demetrius", "Lewis", "Emily", "Linus", "Willy", "Gunther", "Robin", "Pierre", "Gus", "Pam", "Evelyn", "Wizard2", "Caroline", "Willy2"];
+/// The orders that pay in a crafting recipe, the likeliest to be finished first.
+/// (Caroline's, for the solar panel, is left out: a hundred of an island crop shipped within the month, which no
+/// field grows, and taken it held the one slot for four weeks at nought of a hundred, twice)
+const RECIPE_ORDERS: [&str; 6] = ["Robin2", "Willy", "Gunther", "Wizard2", "Linus", "Wizard"];
+/// What an order asks to be gathered that a monster of the Mines leaves behind: (the thing, the monster). Willy's
+/// hundred pieces of bug meat, Gunther's hundred bone fragments.
+const ORDER_DROPS: [(&str, &str); 2] = [("684", "Bug"), ("881", "Skeleton")];
+const ORDER_CHOICE: [&str; 17] = ["Wizard", "Clint", "Robin2", "Demetrius2", "Demetrius", "Lewis", "Emily", "Linus", "Willy", "Gunther", "Robin", "Pierre", "Gus", "Pam", "Evelyn", "Wizard2", "Willy2"];
 /// What a ghost of the Mines leaves behind while the Wizard's order is open.
 const ECTOPLASM: &str = "875";
 /// The waters an order's kind of fish is caught in.

@@ -16,6 +16,9 @@ const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.fish");
 /// The catch bar's fill at the minigame's last look from which the fish counts as landed.
 const LANDED: f64 = 0.9;
 
+/// The catch's progress from which the bar leaves the fish for a treasure chest, and below which it goes back.
+const TREASURE_GO: f64 = 0.8;
+const TREASURE_LEAVE: f64 = 0.45;
 /// Stamina share below which no new cast is made.
 pub const TIRED: f64 = 0.08;
 /// Casts at one spot with nothing hooked before another is tried.
@@ -43,6 +46,8 @@ pub struct Spot {
     pub depth: i64,
     /// where the bobber comes down
     pub land: Pos,
+    /// a tile beyond the reckoned reach: a guess, tried only for a fish that bites nowhere else
+    pub guess: bool,
 }
 
 /// Every tile to fish from. The bobber flies over the shore (cliff edges are walls to walk into, not to cast over), so
@@ -65,10 +70,17 @@ pub fn spots(grid: &Grid, level: i64) -> Vec<Spot> {
                         landing = Some((k, at));
                     }
                 }
+                // (a cast straight down with nothing in reach by that reckoning: a full one may come down a tile
+                // farther, on the water beyond. Whether "a tile short" holds for casts down as it does for casts up
+                // has never been seen: the pool under the forest's falls, the goby's only water, is exactly that tile
+                // from the one place to stand. Tried at full power; ground there shows as casts without a bite)
+                let beyond = step_dir(at, dir);
+                let guess = landing.is_none();
+                let landing = landing.or_else(|| (dir == 2 && grid.water(beyond.0, beyond.1)).then_some((max, beyond)));
                 let Some((k, at)) = landing else { continue };
                 let depth = grid.neighbours(at).filter(|n| grid.water(n.0, n.1)).count() as i64;
                 if depth >= 1 {
-                    out.push(Spot { stand: (x, y), dir, power: (k as f64 / max as f64).min(1.0), depth, land: at });
+                    out.push(Spot { stand: (x, y), dir, power: (k as f64 / max as f64).min(1.0), depth, land: at, guess });
                 }
             }
         }
@@ -113,11 +125,39 @@ pub fn best_spot_off(grid: &Grid, from: Pos, level: i64, taken: &[Pos], zone: Op
     let within = |p: Pos| zone.is_none_or(|(a, b)| p.0 >= a.0 && p.0 <= b.0 && p.1 >= a.1 && p.1 <= b.1) && haunt.and_then(|h| h.player).is_none_or(|s| crate::data::fish::on(&s, p));
     all.iter()
         .filter(|s| within(s.stand) && haunt.is_none_or(|h| h.lands(s.land)))
+        .filter(|s| !s.guess || haunt.is_some_and(|h| h.bobber.is_some()))
         .filter(|s| !taken.iter().any(|t| distance(*t, s.stand) <= 1))
         .filter(|s| open.map_or_else(|| off <= 0 || off_shore(grid, s.land) >= off, |o| o.contains(&s.land)))
-        .filter_map(|s| dist.to(s.stand).map(|d| ((4 - s.depth) * 12 + d, -((s.power * 100.0) as i64), s)))
+        .filter_map(|s| dist.to(s.stand).map(|d| ((4 - s.depth) * 12 + d + if s.guess { 100_000 } else { 0 }, -((s.power * 100.0) as i64), s)))
         .min_by_key(|(cost, far, _)| (*cost, *far))
         .map(|(_, _, s)| *s)
+}
+
+/// The nearest place to cast the shortest cast there is from: the bobber on the first water in front of the farmer,
+/// hard by the shore, where the game gives the fewest fish and the most of what people threw in (an order of Linus's
+/// asks for twenty such things).
+pub fn shallow_spot(grid: &Grid, from: Pos, level: i64, taken: &[Pos]) -> Option<Spot> {
+    let dist = Distances::new(grid, from, &Avoid::none());
+    let mut best: Option<(i64, Spot)> = None;
+    for (&stand, &d) in dist.reachable() {
+        if taken.iter().any(|t| distance(*t, stand) <= 1) {
+            continue;
+        }
+        for dir in 0..4 {
+            let max = reach(level) - if dir % 2 == 0 { 1 } else { 0 };
+            // (the first water ahead, within three tiles: a bank's edge is a wall to walk into and no water, and
+            // asked for water on the very next tile the town's whole river had "no water to fish")
+            let mut at = stand;
+            let first = (1..=3.min(max)).find_map(|k| {
+                at = step_dir(at, dir);
+                grid.water(at.0, at.1).then_some((k, at))
+            });
+            if let Some((k, land)) = first.filter(|_| best.as_ref().is_none_or(|(b, _)| d < *b)) {
+                best = Some((d, Spot { stand, dir, power: (k.max(2) as f64 / max as f64).min(1.0), depth: 1, land, guess: false }));
+            }
+        }
+    }
+    best.map(|(_, s)| s)
 }
 
 pub struct Fishing {
@@ -126,6 +166,8 @@ pub struct Fishing {
     spot: Option<Spot>,
     goto: Option<GoTo>,
     controller: Controller,
+    /// the bar is on a treasure chest, not the fish
+    chasing: bool,
     /// spots given up on (nothing bites, or they could not be reached)
     tried: Vec<Pos>,
     casts_here: i64,
@@ -149,11 +191,13 @@ pub struct Fishing {
     /// the bobber comes down so many tiles from any shore, at least; and the water that far out, as the game has it
     off: i64,
     open: Option<std::collections::HashSet<Pos>>,
+    /// the shortest casts only, for what lies by the shore
+    shallow: bool,
 }
 
 impl Fishing {
     pub fn new(location: &str, until: i64) -> Fishing {
-        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0, on_line: None, progress: 0.0, landed: 0, lost: 0, wanted: Vec::new(), zone: None, haunt: None, span: None, stood: None, off: 0, open: None }
+        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), chasing: false, tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0, on_line: None, progress: 0.0, landed: 0, lost: 0, wanted: Vec::new(), zone: None, haunt: None, span: None, stood: None, off: 0, open: None, shallow: false }
     }
 }
 
@@ -188,6 +232,12 @@ impl Fishing {
     }
 
     /// For so many game minutes from the first cast, at most (its hour to stop still holds).
+    /// With the shortest casts only (see [`shallow_spot`]).
+    pub fn shallow(mut self) -> Fishing {
+        self.shallow = true;
+        self
+    }
+
     pub fn lasting(mut self, minutes: i64) -> Fishing {
         self.span = Some(minutes);
         self
@@ -263,7 +313,13 @@ impl Task for Fishing {
                             self.on_line = Some((w.fishing.fish.clone(), bar.difficulty));
                             self.progress = bar.progress;
                         }
-                        let hold = self.controller.decide(bar);
+                        // a treasure chest on the track with the fish as good as landed: the bar goes and sits on
+                        // the chest (a second and a quarter fills it, and costs a fifth of the catch's progress), and
+                        // back to the fish before that runs low. The chests hold what the museum still lacks (the
+                        // dinosaur egg, the strange dolls) and were only ever caught by chance
+                        self.chasing = bar.treasure > 0.0 && bar.progress >= if self.chasing { TREASURE_LEAVE } else { TREASURE_GO };
+                        let view = if self.chasing { crate::world::Bar { fish: bar.treasure, fish_speed: 0.0, fish_target: bar.treasure, motion: 2, sink: 0.0, ..*bar } } else { *bar };
+                        let hold = self.controller.decide(&view);
                         Step::act("fish_hold", json!({ "hold": hold }))
                     }
                     None => Step::Wait(0.0),
@@ -335,7 +391,7 @@ impl Task for Fishing {
                 use crate::base::JsonExt;
                 self.open = ctx.game.get(&format!("/shore?location={}&min={}", crate::base::url_quote(&self.location), self.off)).ok().filter(|v| !crate::client::failed(v)).map(|v| v["tiles"].list().iter().map(|t| (t[0].int(), t[1].int())).collect());
             }
-            self.spot = best_spot_off(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref(), self.off, self.open.as_ref());
+            self.spot = if self.shallow { shallow_spot(&grid, w.player.pos(), w.player.skills.fishing, &self.tried) } else { best_spot_off(&grid, w.player.pos(), w.player.skills.fishing, &self.tried, self.zone, self.haunt.as_ref(), self.off, self.open.as_ref()) };
             // (a stretch of bank with every spot tried is fished again from the first: there is no other water for it)
             if self.spot.is_none() && (self.zone.is_some() || self.haunt.is_some() || self.off > 0 || !self.wanted.is_empty()) && !self.tried.is_empty() {
                 self.tried.clear();

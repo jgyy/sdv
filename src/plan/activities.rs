@@ -39,6 +39,9 @@ pub const DIVE_HOURS: f64 = 10.0;
 /// How far down a trip for earth crystals walks.
 pub const CRYSTAL_FLOOR: i64 = 20;
 /// Mines floors with a pool, and the fish only found there.
+/// What a block at the hundredth floor's pool is worth while the fish smoker waits for its cave jelly: just under
+/// a round of the ground for the museum.
+const JELLY_VALUE: f64 = 2.9;
 pub const POOLS: [(i64, &[&str]); 3] = [(20, &["156", "158"]), (60, &["161"]), (100, &["162"])];
 /// Villagers a round of visits is given to choose from.
 pub const ROUND: usize = 16;
@@ -307,6 +310,13 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
             }
         }
     }
+    // a cave jelly for the fish smoker (its recipe known and never made: the smoker's fish is one of the bin's last
+    // things): out of the pool on the Mines' hundredth floor, where one bite in a dozen is the jelly. Once every pool's
+    // fish was caught nothing ever fished there again
+    let smoker = progress.crafting.missing.iter().any(|r| r == "Fish Smoker") && progress.known_crafting.iter().any(|r| r == "Fish Smoker");
+    if smoker && world.count("CaveJelly") == 0 && world.tool(Tool::FishingRod).is_some() && world.player.deepest_mine >= 100 && world.clock.time <= 1800 {
+        out.push(Activity { kind: Kind::Fish("UndergroundMine100".to_string()), value: JELLY_VALUE, hours: 3.0, from: 600, to: 2400 });
+    }
     // mining: deeper floors (the stardrop on 100, the Skull Key on 120), ore, monsters, two skills
     let fit = world.player.health * 10 >= world.player.max_health * 6;
     // (not from the evening on: the walk there would take what is left of the day)
@@ -451,22 +461,33 @@ pub const DEEP_FLOOR: i64 = 220;
 const IRIDIUM_WANTED: i64 = 30;
 const CAVERN_LISTS: [&str; 3] = ["Mummies", "Serpents", "Dinos"];
 
-/// Is there a reason to dive the Skull Cavern beyond Qi's challenge?
+/// Is there a reason to dive the Skull Cavern beyond Qi's challenge? (While the museum lacks anything: the cavern's
+/// stones give the omni geodes the desert's trader takes for artifact troves, and its prehistoric floors the
+/// dinosaur egg.)
 pub fn cavern_wanted(all: &World, progress: &Progress) -> bool {
     let lists = progress.monsters.iter().any(|m| CAVERN_LISTS.contains(&m.key.as_str()) && m.killed < m.count);
-    all.player.has("skull_key") && all.weapon().is_some_and(|w| w.damage >= DIVE_DAMAGE) && (lists || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED)
+    all.player.has("skull_key") && all.weapon().is_some_and(|w| w.damage >= DIVE_DAMAGE) && (lists || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED || !progress.museum.missing.is_empty())
 }
 
 pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &Keep) -> Option<Activity> {
     use crate::tasks::bus::{BUS_FROM, OASIS_SEEDS, TICKET};
-    // (every other day while the cavern itself is wanted)
+    // (one day in three, the day after the island's: with the island on odd days and the desert on even ones no day
+    // was left for the town, and Pierre's flour, Clint's geodes, the museum, the cart and the ground's artifact spots
+    // all waited for an evening that came after their doors had shut)
     let cavern = cavern_wanted(world, progress);
-    if !progress.has("ccVault") || world.clock.day % if cavern { 2 } else { 3 } != 0 || world.player.money < TICKET + 2000 || calendar::festival_at(&world.clock, "BusStop") || calendar::festival_at(&world.clock, "Desert") || crate::plan::goals::legend_day(world, progress) {
+    // (not in winter while the museum waits: the day goes on the ground's artifact spots, at their thickest then)
+    if world.clock.season == crate::world::Season::Winter && !progress.museum.missing.is_empty() && progress.monsters_left().next().is_none() {
+        return None;
+    }
+    if !progress.has("ccVault") || world.clock.day % 3 != 2 || world.player.money < TICKET + 2000 || calendar::festival_at(&world.clock, "BusStop") || calendar::festival_at(&world.clock, "Desert") || crate::plan::goals::legend_day(world, progress) {
         return None;
     }
     let sandy = progress.friend("Sandy").is_some_and(|f| !f.maxed());
     // (a quest's crop: Kent's starfruit)
-    let quest_wants = |crop: &str| progress.quests.kept().iter().any(|(id, _)| id == crop);
+    // (and the ten beets Mr. Qi's hunt puts in the mayor's fridge: his quest names no item, and no beet seed was
+    // ever bought for it)
+    let fridge = |crop: &str| crop == "284" && progress.has("TH_Railroad") && !progress.has("TH_MayorFridge") && world.count("284") < 10;
+    let quest_wants = |crop: &str| progress.quests.kept().iter().any(|(id, _)| id == crop) || fridge(crop);
     let skull = progress.quests.has(crate::data::quests::SKULL_KEY) && world.player.has("skull_key");
     // Qi's challenge: the Skull Cavern's 25th floor (healthy and with a weapon that bites)
     let dive = (progress.quests.has(crate::data::quests::QI_CHALLENGE) && world.player.has("skull_key") && world.weapon().is_some_and(|w| w.damage >= crate::plan::activities::DIVE_DAMAGE)).then_some(QI_FLOOR);
@@ -477,12 +498,14 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
     let ripens = |crop: &str| data.crops.by_harvest(crop).is_some_and(|c| c.days_available(world.clock.season, world.clock.day + 1) > c.grow_days_with(0.0));
     let seeds: Vec<String> = OASIS_SEEDS
         .iter()
-        .filter(|(_, crop, season)| *season == world.clock.season && (progress.shipped.is_missing(crop) || quest_wants(crop) || poly(crop)) && world.count(crop) == 0 && ripens(crop))
+        .filter(|(_, crop, season)| *season == world.clock.season && (progress.shipped.is_missing(crop) || quest_wants(crop) || poly(crop)) && (world.count(crop) == 0 || fridge(crop)) && ripens(crop))
         .map(|(seed, _, _)| seed.to_string())
         .collect();
     let forage = ["88", "90"].iter().any(|id| progress.shipped.is_missing(id));
     let fish = ["164", "165"].iter().any(|id| progress.fish.is_missing(id)) && world.tool(Tool::FishingRod).is_some();
-    if !sandy && seeds.is_empty() && !forage && !fish && !skull && dive.is_none() {
+    // (and the rose of Birdie's keepsake, which Sandy takes for the next thing in its chain)
+    let rose = world.count(crate::plan::goals::isle::ROSE) > 0;
+    if !sandy && seeds.is_empty() && !forage && !fish && !skull && dive.is_none() && !rose {
         return None;
     }
     let gift = if sandy {

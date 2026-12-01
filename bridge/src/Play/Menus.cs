@@ -86,6 +86,7 @@ namespace SdvBotBridge
                     ["price"] = info.Price,
                     ["stock"] = info.Stock,
                     ["trade"] = info.TradeItem,
+                    ["trade_count"] = info.TradeItemCount ?? 0,
                     ["recipe"] = s.IsRecipe,
                     ["known"] = s.IsRecipe && KnowsRecipe(s.Name),
                 });
@@ -311,14 +312,20 @@ namespace SdvBotBridge
                     sm.heldItem = null;
                     return new JObject { ["status"] = "ok", ["bought"] = bought + stack, ["money"] = p.Money, ["used"] = true };
                 }
+                // (a thing paid for in kind leaves the purse as it was: what came into the hand says it was bought.
+                // Three artifact troves bartered for geodes were handed over and answered "could not buy")
+                bool got = false;
                 if (sm.heldItem is Item held)
                 {
                     if (p.addItemToInventoryBool(held))
+                    {
                         sm.heldItem = null;
+                        got = true;
+                    }
                     else
                         break;
                 }
-                if (p.Money == money && sm.heldItem == null && !(item is Item i && i.IsRecipe))
+                if (p.Money == money && !got && !(item is Item i && i.IsRecipe))
                     break;
                 bought += stack;
                 if (item.IsRecipe || item is StardewValley.Tool)

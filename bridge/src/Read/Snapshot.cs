@@ -30,7 +30,7 @@ namespace SdvBotBridge
             "willyBackRoomInvitation", "beenToWoods", "guildMember", "museumComplete", "Beat_PK", "seenBoatJourney", "gotGoldenScythe",
             "hasPickedUpMagicInk", "galaxySword", "leoMoved", "willyBoatHull", "willyBoatAnchor", "willyBoatTicketMachine", "raccoonTreeFallen", "raccoonMovedIn",
             "TH_Tunnel", "TH_Railroad", "TH_MayorFridge", "TH_SandDragon", "TH_LumberPile", "OpenedSewer", "krobusUnseal",
-            "witchStatueGone", "henchmanGone",
+            "witchStatueGone", "henchmanGone", "birdieQuestBegun", "birdieQuestFinished",
         };
 
         public static JObject State()
@@ -290,6 +290,8 @@ namespace SdvBotBridge
             return "other";
         }
 
+        private static bool Ginger(Crop crop) => crop.forageCrop.Value && crop.whichForageCrop.Value == "2";
+
         private static JObject CropJson(HoeDirt dirt)
         {
             var crop = dirt.crop;
@@ -301,10 +303,12 @@ namespace SdvBotBridge
             return new JObject
             {
                 ["seed"] = crop.netSeedIndex.Value,
-                ["harvest"] = crop.indexOfHarvest.Value,
+                // (the island's ginger grows wild as a "forage crop" that only a hoe brings up: the game calls it not
+                // ready for harvest, and names no harvest. Told as the ginger it is, and ready)
+                ["harvest"] = Ginger(crop) ? "829" : crop.indexOfHarvest.Value,
                 ["phase"] = crop.currentPhase.Value,
                 ["phases"] = Math.Max(0, phases.Count - 1),
-                ["ready"] = dirt.readyForHarvest(),
+                ["ready"] = dirt.readyForHarvest() || Ginger(crop),
                 ["dead"] = crop.dead.Value,
                 ["regrow"] = data?.RegrowDays ?? -1,
                 ["scythe"] = crop.GetHarvestMethod() == HarvestMethod.Scythe,
@@ -403,7 +407,8 @@ namespace SdvBotBridge
                             ["id"] = obj.QualifiedItemId,
                             ["name"] = obj.Name,
                             ["kind"] = kind,
-                            ["ready"] = obj.readyForHarvest.Value,
+                            // (an auto-grabber is never "ready for harvest": what it took lies in the chest it holds)
+                            ["ready"] = obj.readyForHarvest.Value || (obj.QualifiedItemId == "(BC)165" && obj.heldObject.Value is StardewValley.Objects.Chest grabbed && grabbed.Items.Any(i => i != null)),
                             ["minutes"] = obj.MinutesUntilReady,
                             ["held"] = obj.heldObject.Value?.QualifiedItemId,
                             ["bait"] = obj is CrabPot p2 && p2.bait.Value != null,
@@ -485,7 +490,7 @@ namespace SdvBotBridge
                         break;
                     // (a felled tree's stump stands until the axe takes it too: told apart, as no tapper goes on it)
                     case Tree t:
-                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = t.stump.Value ? "stump" : "tree", ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0, ["species"] = t.treeType.Value });
+                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = t.stump.Value ? "stump" : "tree", ["seed"] = t.hasSeed.Value, ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0, ["species"] = t.treeType.Value });
                         break;
                     case Grass:
                         grass.Add(Util.Pos(x, y));
@@ -522,8 +527,10 @@ namespace SdvBotBridge
             o["trees"] = trees;
             o["grass"] = grass;
             // bushes with berries to shake off
+            // (and the farmer's own tea bushes in leaf: a planted bush is a terrain feature, not a large one)
             o["bushes"] = new JArray(loc.largeTerrainFeatures.OfType<Bush>()
                 .Where(b => b.size.Value == Bush.mediumBush && b.tileSheetOffset.Value == 1 && b.inBloom())
+                .Concat(loc.terrainFeatures.Values.OfType<Bush>().Where(b => b.size.Value == Bush.greenTeaBush && b.tileSheetOffset.Value == 1))
                 .Select(b => new JObject { ["x"] = (int)b.Tile.X, ["y"] = (int)b.Tile.Y }));
             o["clumps"] = new JArray(loc.resourceClumps.Select(c => new JObject
             {

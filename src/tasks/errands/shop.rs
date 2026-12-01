@@ -73,10 +73,12 @@ fn walk_to_counter(location: &str, counter: Pos, front: Option<Pos>) -> GoTo {
 
 /// Tries at a counter that opens no shop, and the game's frames between them (about half an hour of the game in all).
 const COUNTER_TRIES: i64 = 12;
+/// Who stands behind a shop's counter.
+const BEHIND: [(&str, &str); 6] = [("SeedShop", "Pierre"), ("FishShop", "Willy"), ("Blacksmith", "Clint"), ("AnimalShop", "Marnie"), ("ScienceHouse", "Robin"), ("Saloon", "Gus")];
 const COUNTER_TICKS: i64 = 90;
 
 /// Shops kept from no counter: (shop, the villager spoken to).
-const KEEPERS: [(&str, &str); 1] = [("ShadowShop", "Krobus")];
+const KEEPERS: [(&str, &str); 2] = [("ShadowShop", "Krobus"), ("Dwarf", "Dwarf")];
 
 pub struct Shopping {
     pub shop: &'static Shop,
@@ -215,7 +217,19 @@ impl Task for Shopping {
                 }
                 self.tried_at = w.tick;
                 self.tries += 1;
-                if self.tries > COUNTER_TRIES {
+                // (where the keeper really is says whether to wait: one still on the way through the shop is waited
+                // for, three times as long; one gone elsewhere is not. Gus, ten minutes late to his counter at
+                // noon, was given up as "away" four times in two weeks, each a walk to the Saloon for nothing)
+                let keeper = BEHIND.iter().find(|(place, _)| *place == self.shop.location).and_then(|(_, who)| ctx.npc_at(who).ok().flatten().map(|(place, _)| (*who, place)));
+                let patience = match &keeper {
+                    Some((who, place)) if place != self.shop.location && self.tries > 2 => {
+                        ctx.mem.failed(&format!("shop:{}", self.shop.id), 1);
+                        return Step::Fail(format!("{} is closed: {who} is in {place}", self.shop.id));
+                    }
+                    Some(_) => COUNTER_TRIES * 3,
+                    None => COUNTER_TRIES,
+                };
+                if self.tries > patience {
                     ctx.mem.failed(&format!("shop:{}", self.shop.id), 1);
                     return Step::Fail(format!("{} did not open (shopkeeper away?)", self.shop.id));
                 }

@@ -212,6 +212,7 @@ impl Sim {
             in_bar: self.in_bar,
             motion: self.motion,
             sink: self.floater_sinker,
+            treasure: 0.0,
         }
     }
 

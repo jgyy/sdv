@@ -45,7 +45,10 @@ const DWARF_FLOOR: i64 = 5;
 const DWARF_RECIPES: [&str; 2] = ["Ginger Ale", "Warp Totem: Island"];
 const DWARF_GOLD: i64 = 12_000;
 /// Things lying on the floor this near are picked up on the way.
-const PICK_REACH: i64 = 6;
+/// (Far: a dragon's tooth or a magma cap across the floor is what the climb is for. Two teeth on a floor were
+/// "seen" in the log for weeks and one came home.)
+const PICK_REACH: i64 = 30;
+const TOOTH: &str = "Dragon Tooth";
 /// Looks waited for a gate to open once its last switch is stepped on.
 const GATE_LOOKS: i64 = 16;
 /// Under what the opened way out of the volcano's top is remembered.
@@ -79,6 +82,9 @@ pub struct Volcano {
     asked_parrots: bool,
     asked_shortcut: bool,
     look_at_shortcut: bool,
+    /// every stone in reach is broken on the way up (and how many blows went on them)
+    stones: bool,
+    pub stoned: i64,
     /// looks still waited for a gate to open after its switch
     gate_wait: i64,
     /// the dwarf's shop on the fifth floor, called at once for the recipes not yet known
@@ -88,9 +94,20 @@ pub struct Volcano {
 
 impl Volcano {
     pub fn new(until: i64) -> Volcano {
-        Volcano { until, goto: None, leaving: false, floor: None, hard: HashSet::new(), trying: None, picked: HashSet::new(), highest: 0, floors: 0, struck: 0, blows: None, stood: None, parrots: None, asked_parrots: false, asked_shortcut: false, look_at_shortcut: false, gate_wait: 0, shop: None, shopped: false }
+        Volcano { until, goto: None, leaving: false, floor: None, hard: HashSet::new(), trying: None, picked: HashSet::new(), highest: 0, floors: 0, struck: 0, blows: None, stood: None, parrots: None, asked_parrots: false, asked_shortcut: false, look_at_shortcut: false, gate_wait: 0, shop: None, shopped: false, stones: false, stoned: 0 }
     }
 }
+
+impl Volcano {
+    /// Break every stone that can be walked up to on each floor.
+    pub fn stones(mut self, all: bool) -> Volcano {
+        self.stones = all;
+        self
+    }
+}
+
+/// Steps a stone may lie off to be gone to for its own sake.
+const STONE_WALK: i64 = 30;
 
 /// What stands in the way first on the cheapest way from `from` to `to`, and the tile to deal with it from.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,6 +131,8 @@ pub fn way_through(grid: &Grid, from: Pos, to: Pos, hard: &HashSet<Pos>, can_coo
         match grid.at(p.0, p.1) {
             t if t.passable() => Some(1),
             Tile::Stone => Some(STONE_COST),
+            // (a boulder, which the volcano has none of: the quarry mine's hunt breaks its way through one)
+            Tile::Clump => Some(STONE_COST * 6),
             Tile::Weed | Tile::Twig => Some(WEED_COST),
             Tile::Lava if can_cool => Some(LAVA_COST),
             _ => None,
@@ -296,6 +315,8 @@ impl Task for Volcano {
                 crate::log_info!(LOG, "{here} holds {}", things.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "));
             }
             self.floor = Some((here.clone(), now));
+            // (its map read now, not one read before the floor was laid out)
+            ctx.maps.touch(&here);
             self.goto = None;
             self.hard.clear();
             self.trying = None;
@@ -386,7 +407,33 @@ impl Task for Volcano {
             if nav::path_next_to(&grid, me, at, &Avoid::none()).is_some() {
                 return self.walk(ctx, GoTo::next_to(&here, at));
             }
-            self.picked.insert(at);
+            // (no open way to it: a dragon's tooth is gone for through lava and stone below, anything else is left)
+            if !thing.name.contains(TOOTH) || self.leaving {
+                self.picked.insert(at);
+            }
+        }
+        // (every stone that can be walked up to, while the mummified bat is looked for: it lies under one in two
+        // hundred of the volcano's)
+        if self.stones && !self.leaving {
+            if let Some(pick) = w.tool(Tool::Pickaxe).map(|t| t.slot) {
+                let dist = nav::Distances::new(&grid, me, &Avoid::none());
+                let near = (0..grid.h).flat_map(|y| (0..grid.w).map(move |x| (x, y))).filter(|p| grid.at(p.0, p.1) == Tile::Stone && !self.hard.contains(p)).filter_map(|p| dist.next_to(p).map(|d| (d, p))).min();
+                if let Some((d, at)) = near.filter(|(d, _)| *d <= STONE_WALK) {
+                    if d > 0 && distance(me, at) > 1 {
+                        return self.walk(ctx, GoTo::next_to(&here, at));
+                    }
+                    let tries = self.trying.filter(|(p, _)| *p == at).map_or(0, |(_, n)| n);
+                    if tries >= TRIES {
+                        self.hard.insert(at);
+                        self.trying = None;
+                        return Step::Wait(0.0);
+                    }
+                    self.trying = Some((at, tries + 1));
+                    self.stoned += 1;
+                    ctx.maps.touch(&here);
+                    return use_tool(pick, at);
+                }
+            }
         }
         // the way on: up while climbing, down (and at the mouth, out) when leaving
         let wanted = |to: &str| -> bool {
@@ -412,7 +459,47 @@ impl Task for Volcano {
             return Step::Fail(format!("floor {level} of the volcano shows no way {} (ways: {:?})", if self.leaving { "down" } else { "up" }, grid.warps.iter().map(|x| x.to.as_str()).collect::<Vec<_>>()));
         }
         let goal = ways.iter().copied().find(|g| way_through(&grid, me, *g, &self.hard, can.is_some()).is_some()).unwrap_or(ways[0]);
-        match way_through(&grid, me, goal, &self.hard, can.is_some()) {
+        let mut way = way_through(&grid, me, goal, &self.hard, can.is_some());
+        let mut goal = goal;
+        // a dragon's tooth across lava or behind stones (three lay on one floor and none came home: the obelisk, the
+        // forge and the banana sapling ask for twenty between them): the way to it is cooled and broken like the way
+        // on, as far as the tile beside it
+        let tooth = if self.leaving { None } else { w.here.objects.iter().filter(|o| o.kind == "forage" && o.name.contains(TOOTH) && !self.picked.contains(&(o.x, o.y))).map(|o| (o.x, o.y)).min_by_key(|p| distance(me, *p)) };
+        if let Some(at) = tooth {
+            match way_through(&grid, me, at, &self.hard, can.is_some()) {
+                Some(Way::Clear) if distance(me, at) <= 1 => {
+                    self.picked.insert(at);
+                    return interact(at, None);
+                }
+                Some(Way::Clear) => return self.walk(ctx, GoTo::next_to(&here, at)),
+                Some(blocked) => {
+                    goal = at;
+                    way = Some(blocked);
+                }
+                None => {
+                    self.picked.insert(at);
+                }
+            }
+        }
+        if way.is_none() {
+            // no way even through stone and lava: a gate's switch still to be stepped on, the nearest that can be got
+            // to (through stone and lava too: a switch beyond a strip of lava read as out of reach, and the climb
+            // turned back on its second floor day after day)
+            let unpressed = grid.volcano.as_ref().map(|v| v.switches.iter().filter(|(p, pressed)| !pressed && !self.hard.contains(p)).map(|(p, _)| *p).collect::<Vec<Pos>>()).unwrap_or_default();
+            let switch = unpressed.into_iter().filter_map(|p| way_through(&grid, me, p, &self.hard, can.is_some()).map(|w| (distance(me, p), p, w))).min_by_key(|(d, ..)| *d);
+            if let Some((_, switch, to_it)) = switch {
+                if me == switch {
+                    self.hard.insert(switch);
+                    ctx.maps.touch(&here);
+                    // (its gate takes a moment to open: looked at again in a while, not given up at once)
+                    self.gate_wait = GATE_LOOKS;
+                    return Step::Wait(0.5);
+                }
+                goal = switch;
+                way = Some(to_it);
+            }
+        }
+        match way {
             Some(Way::Clear) => self.walk(ctx, GoTo::tile(&here, goal)),
             Some(Way::Blocked(at, stand, tile)) => {
                 if me != stand {
@@ -428,7 +515,7 @@ impl Task for Volcano {
                 self.trying = Some((at, tries + 1));
                 let slot = match tile {
                     Tile::Lava => can,
-                    Tile::Stone => w.tool(Tool::Pickaxe).map(|t| t.slot),
+                    Tile::Stone | Tile::Clump => w.tool(Tool::Pickaxe).map(|t| t.slot),
                     _ => w.weapon().map(|t| t.slot),
                 };
                 match slot {
@@ -440,25 +527,15 @@ impl Task for Volcano {
                 }
             }
             None => {
-                // no way even through stone and lava: a gate's switch still to be stepped on?
-                let switch = grid.volcano.as_ref().and_then(|v| v.switches.iter().filter(|(p, pressed)| !pressed && !self.hard.contains(p)).map(|(p, _)| *p).filter(|p| nav::path_to(&grid, me, *p, &Avoid::none()).is_some()).min_by_key(|p| distance(me, *p)));
-                if let Some(switch) = switch {
-                    if me == switch {
-                        self.hard.insert(switch);
-                        ctx.maps.touch(&here);
-                        // (its gate takes a moment to open: looked at again in a while, not given up at once)
-                        self.gate_wait = GATE_LOOKS;
-                        return Step::Wait(0.5);
-                    }
-                    return self.walk(ctx, GoTo::tile(&here, switch));
-                }
                 if self.gate_wait > 0 {
                     self.gate_wait -= 1;
                     ctx.maps.touch(&here);
                     return Step::Wait(0.5);
                 }
                 if !self.leaving {
-                    crate::log_info!(LOG, "no way up from floor {level} (water left: {}): turning back", w.tool(Tool::WateringCan).map_or(0, |c| c.water));
+                    let reach = nav::Distances::new(&grid, me, &Avoid::none()).reachable().count();
+                    let rows: Vec<String> = (me.1 - 6..=me.1 + 2).map(|y| (me.0 - 12..=me.0 + 12).map(|x| grid.at(x, y).to_char()).collect()).collect();
+                    crate::log_info!(LOG, "no way up from floor {level} (water left: {}): turning back; at {me:?} in {here} (map {} {}x{}), {reach} tiles in reach, ways {ways:?}, about the farmer:\n{}", w.tool(Tool::WateringCan).map_or(0, |c| c.water), grid.name, grid.w, grid.h, rows.join("\n"));
                     self.leaving = true;
                     self.hard.clear();
                     return Step::Wait(0.0);

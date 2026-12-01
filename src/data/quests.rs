@@ -116,7 +116,9 @@ impl Quest {
 /// by the playground the shadowy figure hides in.
 pub const POKE: [(&str, &str, (i64, i64)); 1] = [("31", "Town", (28, 14))];
 
-pub const CARRY_IN: [(&str, &str, &str, i64, i64, &str); 2] = [("21", "78", "AnimalShop", 900, 1650, "Forest"), ("22", "136", "SamHouse", 1800, 1940, "Town")];
+/// (And the "Strange Note": maple syrup carried into the Secret Woods between six in the morning and seven in the
+/// evening, for the bear.)
+pub const CARRY_IN: [(&str, &str, &str, i64, i64, &str); 3] = [("21", "78", "AnimalShop", 900, 1650, "Forest"), ("22", "136", "SamHouse", 1800, 1940, "Town"), ("29", "724", "Woods", 600, 1850, "Forest")];
 
 /// The Skull Key's quest: done by walking into the Skull Cavern.
 pub const SKULL_KEY: &str = "19";
@@ -165,6 +167,8 @@ pub struct QuestLog {
     pub daily: Option<Quest>,
     pub orders: Vec<Order>,
     pub available_orders: Vec<String>,
+    /// what each order on the board would ask to be gathered: "key:tag"
+    pub available_asks: Vec<String>,
     pub completed_orders: Vec<String>,
 }
 
@@ -197,6 +201,7 @@ impl QuestLog {
                 })
                 .collect(),
             available_orders: v["available_orders"].strings(),
+            available_asks: v["available_asks"].strings(),
             completed_orders: v["completed_orders"].strings(),
         }
     }

@@ -682,7 +682,7 @@ impl Task for Mining {
         }
         // quartz, crystals and mushrooms lying on the floor are picked up in passing
         if w.free_slots() > 0 {
-            if let Some(find) = w.here.objects.iter().find(|o| o.kind == "forage" && !self.skip.contains(&(o.x, o.y)) && distance(w.player.pos(), (o.x, o.y)) <= FIND_REACH) {
+            if let Some(find) = w.here.objects.iter().find(|o| o.kind == "forage" && !self.skip.contains(&(o.x, o.y)) && distance(w.player.pos(), (o.x, o.y)) <= if o.id.ends_with(")107") { 99 } else { FIND_REACH }) {
                 let at = (find.x, find.y);
                 if distance(w.player.pos(), at) <= 1 {
                     self.skip.insert(at);
@@ -743,6 +743,23 @@ impl Task for Mining {
                     }
                     return self.walk(ctx, GoTo::next_to(&here, at));
                 }
+            }
+        }
+        // the Guild's lists before any way down: a mummy or a pepper rex that can be walked up to, wherever on the
+        // floor (dived past by ladder and staircase, five mummies were slain in two seasons of dives)
+        if self.skull && !leaving && !self.fleeing && health >= HURT && self.hunts < HUNT_WALKS && w.weapon().is_some() {
+            let open = |key: &str| ctx.progress.monsters.iter().any(|m| m.key == key && m.left() > 0);
+            let listed = |m: &crate::world::Being| (m.name.contains("Mummy") && open("Mummies") && BOMBS.iter().any(|b| w.count(b) > 0)) || (m.name.contains("Pepper Rex") && open("Dinos"));
+            if w.here.monsters.iter().any(|m| m.downed && listed(m) && distance(w.player.pos(), (m.x, m.y)) <= BOMB_NEAR + 4) {
+                return Step::Wait(0.2);
+            }
+            let near = ctx.here().ok().and_then(|g| {
+                let dist = Distances::new(&g, w.player.pos(), &Avoid::none());
+                w.here.monsters.iter().filter(|m| m.health > 0 && listed(m) && !self.inert.contains(&(m.x, m.y))).filter_map(|m| dist.next_to((m.x, m.y)).map(|d| (d, (m.x, m.y)))).min()
+            });
+            if let Some((_, at)) = near {
+                self.hunts += i64::from(self.goto.is_none());
+                return self.walk(ctx, GoTo::next_to(&here, at));
             }
         }
         // a ladder (or, when healthy, a shaft) down

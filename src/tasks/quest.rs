@@ -617,21 +617,27 @@ pub struct AcceptOrder {
     pub key: String,
     goto: Option<GoTo>,
     tries: i64,
+    /// the board it is taken from: the town's, or the one in Mr. Qi's Walnut Room
+    board: (String, Pos),
 }
 
 impl AcceptOrder {
     pub fn new(key: &str) -> AcceptOrder {
-        AcceptOrder { key: key.to_string(), goto: None, tries: 0 }
+        AcceptOrder::at(key, ORDER_BOARD.0, ORDER_BOARD.1)
+    }
+
+    pub fn at(key: &str, place: &str, board: Pos) -> AcceptOrder {
+        AcceptOrder { key: key.to_string(), goto: None, tries: 0, board: (place.to_string(), board) }
     }
 }
 
 impl Task for AcceptOrder {
     fn place(&self) -> Option<String> {
-        Some(ORDER_BOARD.0.to_string())
+        Some(self.board.0.clone())
     }
 
     fn spot(&self) -> Option<Pos> {
-        Some(ORDER_BOARD.1)
+        Some(self.board.1)
     }
 
     fn name(&self) -> String {
@@ -647,14 +653,14 @@ impl Task for AcceptOrder {
             return Step::Done;
         }
         let w = ctx.world;
-        if w.player.location == ORDER_BOARD.0 && distance(w.player.pos(), ORDER_BOARD.1) <= 2 {
+        if w.player.location == self.board.0 && distance(w.player.pos(), self.board.1) <= 2 {
             self.tries += 1;
             if self.tries > 2 {
                 return Step::Fail(format!("the board would not give {}'s order", self.key));
             }
             return Step::act("accept_order", json!({ "key": self.key }));
         }
-        let goto = self.goto.get_or_insert_with(|| GoTo::next_to(ORDER_BOARD.0, ORDER_BOARD.1));
+        let goto = self.goto.get_or_insert_with(|| GoTo::next_to(&self.board.0, self.board.1));
         match goto.step(ctx) {
             Step::Done => {
                 self.goto = None;

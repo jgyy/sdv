@@ -147,6 +147,38 @@ impl Task for Uproot {
     }
 }
 
+/// The island's saplings (a banana tree, a mango tree) and the fruit of each. On the farm they bear in summer only,
+/// a year after a planting in summer; under the greenhouse's glass a tree bears every day of the year four weeks
+/// after it is set, so there they go: the island's obelisk alone asks for ten bananas.
+pub const TROPICAL: [(&str, &str); 2] = [("69", "91"), ("835", "834")];
+/// Where under the glass: the paved border beside the beds, each tile with nothing on the eight around it.
+const GLASS: [Pos; 6] = [(2, 11), (2, 14), (2, 17), (17, 11), (17, 14), (17, 17)];
+/// What a tree set there is remembered under, followed by its sapling's id.
+const UNDER_GLASS: &str = "glass_";
+
+/// The trees under the glass, shaken for their fruit (nothing else ever walks in there: a banana tree bore for
+/// three seasons with its three bananas hanging, and the obelisk waiting for ten).
+pub fn pick_under_glass(mem: &Memory) -> Vec<Box<dyn Task>> {
+    let trees: Vec<Pos> = mem.keep.iter().filter(|(k, _)| k.starts_with(UNDER_GLASS)).filter_map(|(_, v)| crate::tasks::plot::from_json(&serde_json::json!([v])).first().copied()).collect();
+    trees.into_iter().map(|at| Box::new(crate::tasks::town::HoeAt::new("pick the fruit under the glass", "Greenhouse", at).by_hand()) as Box<dyn Task>).collect()
+}
+
+/// A sapling of the island's lying by and not yet set: fetched and planted in the greenhouse.
+pub fn tropical(all: &crate::world::World, mem: &Memory, built: bool) -> Option<Box<dyn Task>> {
+    if !built {
+        return None;
+    }
+    let taken: Vec<Pos> = mem.keep.iter().filter(|(k, _)| k.starts_with(UNDER_GLASS)).filter_map(|(_, v)| crate::tasks::plot::from_json(&serde_json::json!([v])).first().copied()).collect();
+    let at = GLASS.iter().copied().find(|p| !taken.contains(p))?;
+    // (a second of a kind lying by goes in beside the first: two banana trees fill the obelisk's ten twice as fast)
+    let key = |sapling: &str| [format!("{UNDER_GLASS}{sapling}"), format!("{UNDER_GLASS}{sapling}b")].into_iter().find(|k| mem.recall(k).is_null());
+    let (sapling, key) = TROPICAL.iter().filter(|(sapling, _)| all.count(sapling) > 0).find_map(|(sapling, _)| key(sapling).map(|k| (sapling, k)))?;
+    let mut plant = crate::tasks::craft::Place::new(&format!("(O){sapling}"), "Greenhouse", at);
+    plant.sapling = true;
+    plant.remember = Some(key);
+    Some(crate::plan::milestones::fetching(vec![(sapling.to_string(), 1)], Box::new(plant)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

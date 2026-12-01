@@ -332,6 +332,8 @@ pub struct Bar {
     pub motion: i64,
     /// a sinker's or floater's drift (px/frame, added to the fish's speed)
     pub sink: f64,
+    /// a treasure chest shown on the track and not yet caught: where (0 or less: none)
+    pub treasure: f64,
 }
 
 /// Something placed on a tile: a machine, a chest, a stone, a weed, a forage item.
@@ -387,6 +389,8 @@ pub struct TreeAt {
     pub tapped: bool,
     /// the game's tree type: 1 oak, 2 maple, 3 pine
     pub species: String,
+    /// a seed hangs in it, to be shaken down
+    pub seed: bool,
 }
 
 /// A large resource: stump, log, boulder, meteorite (2x2).
@@ -722,6 +726,7 @@ impl World {
                     in_bar: bar["in_bar"].flag(),
                     motion: bar["motion"].int(),
                     sink: bar["sink"].float(),
+                    treasure: bar["treasure"].float(),
                 }),
                 fish: crate::world::item::bare(&bar["fish_id"].text()).to_string(),
             },
@@ -775,7 +780,7 @@ impl World {
                 trees: h["trees"]
                     .list()
                     .iter()
-                    .map(|t| TreeAt { x: t["x"].int(), y: t["y"].int(), kind: t["kind"].text(), stage: t["stage"].int(), fruit: t["fruit"].int(), tapped: t["tapped"].flag(), species: t["species"].text() })
+                    .map(|t| TreeAt { x: t["x"].int(), y: t["y"].int(), kind: t["kind"].text(), stage: t["stage"].int(), fruit: t["fruit"].int(), tapped: t["tapped"].flag(), species: t["species"].text(), seed: t["seed"].flag() })
                     .collect(),
                 grass: pos_list(&h["grass"]),
                 clumps: h["clumps"]

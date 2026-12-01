@@ -456,6 +456,14 @@ impl Bot {
                 if touches {
                     self.maps.touch(&world.player.location);
                 }
+                // (a blow or a press that fell "out of reach" in the Mines or on a day's trip: the farmer was pushed
+                // by a monster, or still sliding, when it was sent. Not a refusal to give the trip up for: six of
+                // them in a second dropped two days in the desert and Mr. Qi's floor of the Mines, three from its
+                // end. The next look is taken a moment later, from where the farmer has come to rest)
+                if answer["error"].text().contains("out of reach") && self.current.as_ref().is_some_and(|t| t.stands_by()) {
+                    self.failures_in_a_row = 0;
+                    return Ok(Some(0.3));
+                }
                 if self.failures_in_a_row >= 6 {
                     if let Some(task) = self.current.take() {
                         log_warning!(LOG, "dropping \"{}\": six actions in a row refused (last: {} -> {})", task.name(), action, answer["error"].text());

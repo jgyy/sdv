@@ -16,6 +16,8 @@ const HAY_DAYS_LEFT: i64 = 3;
 
 /// Backpack slots the animal round wants free: a kind of produce each (eggs, wool, feet, milk, truffles ...).
 const ANIMAL_ROOM: i64 = 12;
+/// The purse from which an auto-grabber is bought.
+const GRABBER_PURSE: i64 = 300_000;
 
 /// Robin's animal buildings in the order wanted: (type, gold, wood, stone, an upgrade of one standing). The barn
 /// is made deluxe before the coop: pigs live there, and a truffle a pig a day is what the farm's gold comes from.
@@ -80,7 +82,7 @@ const STONE_PRICE: i64 = 100;
 const MATERIALS_SPARE: i64 = 15_000;
 
 /// The coops and barns, their animals and the daily round.
-pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, keep: Keep, purse: i64, out: &mut Vec<Box<dyn Task>>) {
+pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, mem: &crate::tasks::Memory, keep: Keep, purse: i64, out: &mut Vec<Box<dyn Task>>) {
     // (what buildings, animals and their tools may cost: the purse less what is being saved; the hay is bought out of
     // the whole purse)
     let money = purse;
@@ -123,12 +125,28 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         let doors = !world.clock.weather.wet() && world.clock.season != crate::world::Season::Winter;
         // (and last the farm itself: animals left out overnight wander from open doors before the round comes by)
         let homes = ready.iter().map(|b| b.location.clone()).chain(doors.then(|| "Farm".to_string()));
-        let round = Box::new(TendAnimals::new(homes.collect(), doors));
+        let mut round = Box::new(TendAnimals::new(homes.collect(), doors));
+        // (on the island's day without the petting: forty-six animals petted took until nine, the chores until noon,
+        // and the volcano had four hours of the day left. Their friendship is full, and a day in three unpetted
+        // leaves it so)
+        round.quick = world.clock.day % 3 == 1 && world.clock.day > crate::plan::farming::SOWING_DAYS && progress.has("willyBoatFixed");
         // hay for the trough, as far as there is any
         let hay = world.with_stored(storage).count(HAY).min(animals);
         // (hay or no hay, they are petted and their eggs picked up; room for the eggs comes first: an egg left lying
         // in a one-tile doorway shuts the farmer in)
         let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(keep.clone(), ANIMAL_ROOM))];
+        // an auto-grabber for each building that has none: one lying by is taken along and set down on the round, and
+        // with none by one is bought of Marnie when the purse is fat (twenty-five thousand each; the round of
+        // forty-six animals by hand is two and a half hours of every day)
+        let bare = ready.iter().filter(|b| mem.recall(&crate::tasks::livestock::grabber_key(&b.location)).is_null()).count();
+        let grabbers = world.with_stored(storage).count(crate::tasks::livestock::GRABBER);
+        if bare > 0 && grabbers > 0 {
+            tasks.push(Box::new(Fetch::optional(vec![(crate::tasks::livestock::GRABBER.to_string(), 1)])));
+        } else if bare > 0 && world.player.money >= GRABBER_PURSE {
+            if let Some(shop) = Shopping::new("AnimalShop", vec![Want::id(crate::tasks::livestock::GRABBER, 1, 60_000)]) {
+                out.push(Box::new(shop));
+            }
+        }
         if hay > 0 {
             tasks.push(Box::new(Fetch::optional(vec![("178".to_string(), hay)])));
         }

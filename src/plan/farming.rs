@@ -38,6 +38,7 @@ const HAND_WORTH: f64 = 12.0;
 const HAND_SKILL: i64 = 5;
 /// Crops on a trellis planted at most (for a bundle; they take corners of the plot).
 pub const TRELLIS_MOST: i64 = 2;
+const RAISIN_VINES: i64 = 6;
 /// Plants sown over what the odds of a gold star ask for, for a bundle of gold-starred crops.
 const STAR_MARGIN: f64 = 1.6;
 
@@ -139,7 +140,8 @@ impl Task for SeedRun {
             let today = seen[0].as_i64() == Some(ctx.mem.day);
             let (free, fed) = if today { (seen[1].as_u64().unwrap_or(0) as usize, seen[2].as_u64().unwrap_or(0) as usize) } else { (0, 0) };
             let growing: Vec<String> = ctx.mem.recall(GROWING).as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            let wants = seeds_to_buy(ctx.world, ctx.data, ctx.progress, ctx.knobs, "SeedShop", free, fed, &growing);
+            // (no more than an evening can put in the ground: two thousand bare tiles are not two thousand seeds)
+            let wants = seeds_to_buy(ctx.world, ctx.data, ctx.progress, ctx.knobs, "SeedShop", free.min(sown_a_day(ctx.world)), fed.min(sown_a_day(ctx.world)), &growing);
             let Some(shop) = Shopping::new("SeedShop", wants).filter(|s| !s.wants.is_empty()) else { return Step::Done };
             // each kind of packet wants a slot, and the harvest just in may have taken them all
             let tidy = Box::new(Tidy::new(self.keep.clone(), false));
@@ -149,6 +151,19 @@ impl Task for SeedRun {
     }
 }
 
+/// Seeds bought for a day at the most.
+pub const SOWN_A_DAY: usize = 240;
+/// ... and by a farm that has all the gold it will ever spend (the clock is bought, the last obelisk's million lies
+/// by): what the collections, the dishes and the quests ask for goes into the ground whatever this says, and of the
+/// crop grown for money only a patch. Two hundred and forty seeds a day were the whole morning and the whole evening
+/// of every day of a spring, on a farm with three and a half million gold and a museum to dig for.
+const SOWN_RICH: usize = 40;
+const RICH_ENOUGH: i64 = 2_000_000;
+
+/// Seeds for so many bare tiles are bought, and so much ground broken ahead of them, in a day.
+pub fn sown_a_day(world: &World) -> usize {
+    if world.player.purse.max(world.player.money) >= RICH_ENOUGH { SOWN_RICH } else { SOWN_A_DAY }
+}
 /// Planting goes on until then.
 pub const LAST_PLANTING: i64 = 2330;
 
@@ -246,6 +261,8 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
         .iter()
         .filter(|n| progress.known_cooking.contains(n))
         .filter_map(|n| data.recipes.get(n, true))
+        // (and what a thing known and never crafted is made of: the fairy dust's fairy rose)
+        .chain(progress.crafting.missing.iter().filter(|n| progress.known_crafting.contains(n)).filter_map(|n| data.recipes.get(n, false)))
         .flat_map(|r| r.ingredients.iter().map(|(id, _)| id.clone()))
         .filter(|id| world.count(id) == 0)
         .collect();
@@ -257,14 +274,16 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
     // (and a crop of which fewer than fifteen have been shipped: "Polyculture" counts them all, and five samples a
     // year of each never got there. Plants enough to make up the count, a few over)
     let poly = |harvest: &str| progress.crops_shipped.get(harvest).map_or(0, |n| if *n < crate::plan::goals::honours::POLYCULTURE { crate::plan::goals::honours::POLYCULTURE + 3 - n } else { 0 });
-    let needed = |harvest: &str| progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest) || quest_wants.iter().any(|q| q == harvest) || poly(harvest) > 0;
+    // (and grapes while no raisins were ever shipped: five of them dried are the bin's, and the vine is fall's)
+    let raisins = |harvest: &str| harvest == "398" && progress.shipped.is_missing("Raisins");
+    let needed = |harvest: &str| raisins(harvest) || progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest) || quest_wants.iter().any(|q| q == harvest) || poly(harvest) > 0;
     let mut out = Vec::new();
     let mut left = budget;
     // a few of each crop something still needs
     let holds = |seed: &str| world.items().any(|i| i.bare_id() == seed);
     // (bought even with the plot full: regrowing crops hold their tiles all season, and the plot is widened for these)
     // (a crop on a trellis only for a bundle, and only a couple: it goes in a corner of the plot)
-    let bundle_trellis = |c: &crate::data::crops::CropInfo| c.trellis && (bundle_wants.contains_key(&c.harvest) || quest_wants.contains(&c.harvest) || poly(&c.harvest) > 0);
+    let bundle_trellis = |c: &crate::data::crops::CropInfo| c.trellis && (raisins(&c.harvest) || bundle_wants.contains_key(&c.harvest) || quest_wants.contains(&c.harvest) || poly(&c.harvest) > 0);
     // a bundle of gold-starred crops: a plant in five bears a gold star at best (farming ten, no fertilizer), so five
     // of them take some forty plants of a crop picked once, and far fewer of one that bears again (corn, into the
     // fall). Five samples a season never gave the five stars
@@ -300,7 +319,8 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
         // (and one only of any that is not cheap, whatever a bundle counts: six corn and six melons for the bundles of
         // gold-starred crops took two thirds of a first summer's purse, and left ten tiles of the crop that pays)
         let wanted = if poor && price > CHEAP_SEED { 1 } else { wanted };
-        let wanted = if crop.trellis { wanted.min(TRELLIS_MOST) } else { wanted };
+        // (six vines while the raisins wait: two gave four grapes a fall, and the villagers were given those)
+        let wanted = if raisins(&crop.harvest) { RAISIN_VINES } else if crop.trellis { wanted.min(TRELLIS_MOST) } else { wanted };
         let n = wanted.min(left / price);
         if n > 0 {
             out.push(Want::id(&format!("(O){}", crop.seed), n, n * price));

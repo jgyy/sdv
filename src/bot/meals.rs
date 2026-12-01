@@ -5,6 +5,11 @@ use super::*;
 /// Seconds after ordering a meal before another may be ordered.
 const MEAL_SECONDS: f64 = 2.0;
 
+/// A secret note.
+const SECRET_NOTE: &str = "(O)79";
+/// A scrap of the island's journal.
+const JOURNAL_SCRAP: &str = "(O)842";
+
 impl Bot {
     /// At the bus stop on a day in the desert: the game walks the farmer to the bus's door itself once the ticket
     /// is bought, and anything done meanwhile ends that walk. (A meal ordered then: "the bus did not leave", and
@@ -96,6 +101,14 @@ impl Bot {
             self.mem.failed("eat the stardrop", 12);
             log_info!(LOG, "eating the Stardrop carried (max energy {})", world.player.max_stamina);
             return Some(Step::act("eat", json!({"slot": star.slot})));
+        }
+        // (and the secret notes found in the ground and on monsters: each read is a new one, and two of them are what
+        // makes the ground give up the museum's strange dolls. One lay in the pack unread for a year)
+        // (and the island's journal scraps the same: the tenth of them says where an ostrich egg lies buried)
+        if let Some(note) = world.items().find(|i| (i.id == SECRET_NOTE || i.id == JOURNAL_SCRAP) && !self.mem.given_up("read:note")) {
+            self.mem.failed("read:note", 8);
+            log_info!(LOG, "reading a secret note ({} carried)", note.stack);
+            return Some(Step::act("use", json!({"slot": note.slot})));
         }
         let book = world.items().find(|i| BOOKS.contains(&i.category) && !self.mem.given_up(&format!("read:{}", i.id)))?;
         self.mem.failed(&format!("read:{}", book.id), 3);

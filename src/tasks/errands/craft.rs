@@ -147,7 +147,11 @@ impl Task for Place {
         let w = ctx.world;
         // (a sapling stands as a tree once planted)
         let there = w.here.object_at(self.at.0, self.at.1).is_some_and(|o| crate::world::item::same(&o.id, &self.id))
-            || self.sapling && w.here.trees.iter().any(|t| (t.x, t.y) == self.at && t.kind == "fruit");
+            || self.sapling && w.here.trees.iter().any(|t| (t.x, t.y) == self.at && t.kind == "fruit")
+            // (a wild tree's seed stands as a tree; and what was set down and is carried no more went into the
+            // ground or onto what stands there, as a tree's fertilizer does)
+            || self.id.ends_with(crate::tasks::tapper::MYSTIC_SEED) && w.here.trees.iter().any(|t| (t.x, t.y) == self.at && t.species == "13")
+            || self.tries > 0 && w.slot_of(&self.id).is_none();
         if w.player.location == self.location && there {
             if let Some(key) = &self.remember {
                 ctx.mem.note(key, json!([self.at.0, self.at.1]));
@@ -233,7 +237,7 @@ pub fn takes(machine: &str, item: &Item) -> bool {
     match machine {
         "Keg" => matches!(item.category, category::FRUIT | category::VEGETABLE) || matches!(id, "340" | "433" | "262" | "304" | "815"),
         "Preserves Jar" => matches!(item.category, category::FRUIT | category::VEGETABLE) || id == "812",
-        "Furnace" => matches!(id, "378" | "380" | "384" | "386" | "80" | "82"),
+        "Furnace" => matches!(id, "378" | "380" | "384" | "386" | "80" | "82" | "909"),
         "Cheese Press" => matches!(id, "184" | "186" | "436" | "438"),
         "Mayonnaise Machine" => matches!(id, "176" | "180" | "174" | "182" | "442" | "305" | "107"),
         "Loom" => id == "440",
@@ -242,7 +246,7 @@ pub fn takes(machine: &str, item: &Item) -> bool {
         "Charcoal Kiln" => id == "388" && item.stack >= 10,
         "Crystalarium" => item.category == category::GEM && id != "74",
         "Fish Smoker" | "Bait Maker" => item.category == category::FISH,
-        "Dehydrator" => (item.category == category::FRUIT || matches!(id, "404" | "257" | "281" | "420" | "422")) && item.stack >= 5,
+        "Dehydrator" => (item.category == category::FRUIT || matches!(id, "404" | "257" | "281" | "420" | "422" | "851")) && item.stack >= 5,
         _ => false,
     }
 }
@@ -264,13 +268,21 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
             // the most valuable input it takes. (Ore is kept only to be smelted: a furnace gets it, five and a coal.)
             let fits = |i: &Item| match m.name.as_str() {
                 // (a fire quartz makes three refined quartz)
-                "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386") && i.stack >= 5 || matches!(i.bare_id(), "80" | "82")) && world.count("382") > 0,
+                "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386" | "909") && i.stack >= 5 || matches!(i.bare_id(), "80" | "82")) && world.count("382") > 0,
+                // (the volcano's magma caps are kept by for this: five of them dried are the bin's "dried mushrooms")
+                // (and the five grapes kept by for raisins)
+                "Dehydrator" => takes(&m.name, i) && (!keep(i) || matches!(i.bare_id(), "851" | "398")),
                 _ => !keep(i) && takes(&m.name, i),
             };
             // (a furnace smelts ore before it refines quartz: quartz is the dearer of the two, and a pack that picked
             // some up every day in the Mines kept the ore, and the journal's copper bar, waiting for good; copper first
             // while no copper bar is carried)
             let rank = |i: &Item| match (m.name.as_str(), i.bare_id()) {
+                // (the five radioactive ore carried for the bin's one bar go in before any other ore: ranked with
+                // the quartz they waited behind the gold ore in every furnace for a season)
+                ("Furnace", "909") => 3,
+                // (and the grapes for raisins before any other fruit: the one dehydrator dried blueberries all fall)
+                ("Dehydrator", "398") => 3,
                 ("Furnace", "378") if world.count("334") == 0 => 2,
                 ("Furnace", "378" | "380" | "384" | "386") => 1,
                 _ => 0,

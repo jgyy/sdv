@@ -63,6 +63,9 @@ namespace SdvBotBridge
                 case "eat": return Eat(Util.Int(body, "slot", -1));
                 case "equip": return Equip(Util.Int(body, "slot", -1));
                 case "use": return UseItem(Util.Int(body, "slot", -1));
+                case "touch": return Hands.Touch(Util.Int(body, "slot", -1));
+                case "office_donate": return Hands.OfficeDonate();
+                case "forge": return Hands.Forge(Util.Int(body, "slot", -1), Util.Int(body, "with", -1));
                 case "craft": return CraftProtected(body);
                 case "cast": return Fishing.Cast(Util.Int(body, "slot", -1), Util.Int(body, "dir", -1), (float)(body["power"]?.ToObject<double>() ?? 1.0));
                 case "hook": return Fishing.Hook();
@@ -93,6 +96,7 @@ namespace SdvBotBridge
                 case "cc_restore": return Quests.RestoreAreas();
                 case "festival_use": return Festival.Use(body);
                 case "festival_grange": return Festival.Grange(body);
+                case "festival_soup": return Festival.Soup(body);
                 case "festival_leave": return Festival.Leave();
                 case "number": return Festival.Number(body);
                 // (for trying things out only: the game's own debug console. A session that used it is thrown away
@@ -123,7 +127,7 @@ namespace SdvBotBridge
             return true;
         }
 
-        private static JObject Busy()
+        internal static JObject Busy()
         {
             if (P.isEating)
                 return Util.Error("the player is eating");
@@ -311,7 +315,8 @@ namespace SdvBotBridge
             if (!Select(slot) || !(P.CurrentItem is Tool))
                 return Util.Error("no tool in that slot");
             var target = new Point(x, y);
-            int reach = P.CurrentItem is MeleeWeapon ? 2 : 1;
+            // (a pan is used from the bank at the glint out in the water)
+            int reach = P.CurrentItem is MeleeWeapon ? 2 : P.CurrentItem is StardewValley.Tools.Pan ? 4 : 1;
             if (Util.Distance(P.TilePoint, target) > reach)
                 return Util.Error($"({x}, {y}) is out of reach");
             if (target != P.TilePoint)

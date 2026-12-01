@@ -84,6 +84,16 @@ impl Bot {
         let mut stops: Vec<Stop> = Vec::new();
         let mut best_steps = crate::nav::travel::NO_WAY;
         let animals_wait = self.queue.iter().any(|t| t.name() == "tend the animals");
+        // (nor before the morning's chores, while the farmer is at home for them: with the island on odd days and the
+        // desert on even ones, the trip left straight from the barn every morning, the chores were "too late" by the
+        // time it was back, the empty tiles were never counted, no seed was bought, and two thousand tiles lay bare
+        // all fall)
+        let at_farm = matches!(here.as_str(), "Farm" | "FarmHouse") || here.starts_with("Coop") || here.starts_with("Barn");
+        let animals_only = animals_wait;
+        let animals_wait = animals_wait || (at_farm && now < CHORES_HOLD && self.queue.iter().any(|t| t.name() == "chores on the Farm"))
+            // (and the seeds for the tiles the chores counted: Pierre's is on the way to the bus and the boat, and
+            // by the time a trip is back he has left his counter)
+            || (now < CHORES_HOLD && self.queue.iter().any(|t| t.name() == "buy seeds"));
         for (i, task) in self.queue.iter().enumerate() {
             if too_early(task.as_ref(), now) {
                 continue;
@@ -174,7 +184,9 @@ impl Bot {
             let spare = task.deadline().map_or(0, |d| crate::world::minutes_of(d) - crate::world::minutes_of(now) - walk);
 
             // (the day's great errand, once the animals have been seen to)
-            let foremost = task.foremost() && !animals_wait;
+            // (the island's day waits for the animals alone: its chores are the evening's, or the volcano, the day's
+            // whole point, is climbed for four hours of an afternoon. Not in a season's first days: the sowing is first)
+            let foremost = task.foremost() && !(if task.name() == "a day on the island" && world.clock.day > crate::plan::farming::SOWING_DAYS { animals_only } else { animals_wait });
             let shuts = (urgent && task.start_by() == task.deadline()) || foremost;
             // (a shop that will have shut by the time the walk there is done is not walked to: from Robin's at ten to
             // four, Willy's counter an hour and ten minutes off was set out for, and reached as it shut at five)
@@ -272,7 +284,8 @@ fn keeper_spans(maps: &mut Maps, game: &mut dyn Game, task: &dyn Task) -> Option
         let place = task.place()?;
         let (_, keeper, counter) = KEEPERS.iter().find(|(p, ..)| *p == place)?;
         // (the backpack is taken off Pierre's shelf without him)
-        if task.name().contains("backpack") {
+        // (nor does an order's drop box in a shop need its keeper)
+        if task.name().contains("backpack") || task.name().starts_with("fill the drop box") {
             return None;
         }
         let all = maps.npcs(game, 300.0).ok()?;
@@ -489,7 +502,7 @@ impl Bot {
             return;
         }
         let name = task.name();
-        if task.fishes() || !world.free() || world.free_slots() <= 1 || world.here.farm || world.here.mine_level > 0 || world.clock.festival.is_some() || name.starts_with("forage") || name.starts_with("go to bed") {
+        if task.fishes() || !world.free() || world.free_slots() <= 1 || world.here.farm || world.player.location == "Greenhouse" || world.here.mine_level > 0 || world.clock.festival.is_some() || name.starts_with("forage") || name.starts_with("go to bed") {
             return;
         }
         let here = world.player.location.clone();
@@ -526,7 +539,10 @@ pub(super) fn block_cap(later: &[Box<dyn Task>]) -> Option<i64> {
 }
 
 /// The farm's own round, by the names its errands begin with: done before anything else.
-pub(super) const FARM_FIRST: [&str; 6] = ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for", "tend the animals"];
+/// Until then the day's great errand waits for the morning's chores.
+const CHORES_HOLD: i64 = 1000;
+/// (And the greenhouse's fruit: left to its turn among the day's errands it was never reached on an island day.)
+pub(super) const FARM_FIRST: [&str; 7] = ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for", "tend the animals", "pick the fruit"];
 
 /// How long before its hour a morning shop's errand sets off (hhmm): the town's errands are walked to and waited for
 /// at their doors before the day's long block begins. (Begun first, a trip down the Mines was cut at two for the
@@ -537,7 +553,10 @@ const MORNING_EARLY: i64 = 200;
 pub(super) const AT_HAND: i64 = 40;
 
 /// Slots left free when packing for the day's errands.
-const PACK_ROOM: i64 = 3;
+/// (Twelve, not three: what is packed in the morning stays in the pack until evening, and with three slots left
+/// the animals' round, made next, found no room for the eggs, the milk and the wool of forty-six animals in their
+/// several qualities. They were left lying, day after day, and a winter earned nothing.)
+const PACK_ROOM: i64 = 12;
 /// Where a walk from the farm is priced from: by the house.
 const FARM_GATE: Pos = (64, 16);
 

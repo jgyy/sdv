@@ -145,6 +145,33 @@ namespace SdvBotBridge
             return new JObject { ["status"] = "ok", ["value"] = value };
         }
 
+        /// <summary>One of the thing in this backpack slot into the Luau's soup, from beside its pot: what choosing it
+        /// in the pot's own screen does (the governor tastes what each farmer put in, once).</summary>
+        public static JObject Soup(JObject body)
+        {
+            var ev = Running;
+            if (ev == null)
+                return Util.Error("no festival is under way");
+            int slot = Util.Int(body, "slot", -1);
+            if (slot < 0 || slot >= P.Items.Count || !(P.Items[slot] is StardewValley.Object item) || item.bigCraftable.Value || item.Edibility == -300)
+                return Util.Error("nothing for a soup in that slot");
+            var at = P.TilePoint;
+            bool near = false;
+            for (int dx = -2; dx <= 2 && !near; dx++)
+                for (int dy = -2; dy <= 2 && !near; dy++)
+                    near = (Game1.currentLocation.doesTileHaveProperty(at.X + dx, at.Y + dy, "Action", "Buildings") ?? "").StartsWith("LuauSoup");
+            if (!near)
+                return Util.Error("not beside the soup's pot");
+            if (ev.specialEventVariable2)
+                return Util.Error("something was put in already");
+            P.team.luauIngredients.Add(item.getOne());
+            ev.specialEventVariable2 = true;
+            if (--item.Stack <= 0)
+                P.Items[slot] = null;
+            Game1.playSound("dropItemInWater");
+            return Util.Ok($"put a {item.Name} in the soup");
+        }
+
         /// <summary>Home from the festival: what answering yes at its edge does.</summary>
         public static JObject Leave()
         {

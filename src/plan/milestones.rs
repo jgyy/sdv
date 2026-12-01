@@ -395,7 +395,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     // a few geodes in stock: Clint breaks them, and the museum takes what is inside
     let geodes: Vec<(String, i64)> = GEODES.iter().map(|id| (id.to_string(), all.count(id))).filter(|(_, n)| *n > 0).collect();
     let count: i64 = geodes.iter().map(|(_, n)| n).sum();
-    if count >= GEODE_TRIP && !progress.museum.missing.is_empty() && money >= count * GEODE_PRICE + CUSHION {
+    if (count >= GEODE_TRIP && !progress.museum.missing.is_empty() || all.count("791") > 0 && (progress.has("fossilWanted820") || crate::plan::goals::panel::pines_short(&all, progress) > 0)) && money >= count * GEODE_PRICE + CUSHION {
         out.extend(Geodes::new().map(|g| {
             // (geodes and what comes out of them want slots)
             let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), GEODE_ROOM));
@@ -565,7 +565,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             let most = if world.player.money >= crate::plan::activities::DIVE_RICH { crate::plan::activities::DIVE_STAIRCASES_RICH } else { crate::plan::activities::DIVE_STAIRCASES };
             let stairs = ((all.count("390") - DIVE_STONE_KEPT).max(0) / 99).min(most) - all.count(crate::tasks::mine::STAIRCASE);
             let (carry, craft, recipe, ore) = if dive.is_some() { crate::plan::goals::bombs_for_dive(&all, progress) } else { (0, 0, "", "") };
-            out.push(Box::new(crate::tasks::bus::DesertTrip::new(Some(tidy), gift, wants, crate::tasks::bus::TRIP_UNTIL, fish).skull(skull).dive(dive, stairs.max(0)).bombs(carry, craft, recipe, ore).dragon(crate::plan::goals::story::dragon_due(&all, progress)).sword(crate::plan::goals::story::sword_due(&all, progress)).dig_first(["124", "125"].iter().any(|id| progress.museum.is_missing(id)))));
+            out.push(Box::new(crate::tasks::bus::DesertTrip::new(Some(tidy), if all.count(crate::plan::goals::isle::ROSE) > 0 { Some(crate::plan::goals::isle::ROSE.to_string()) } else { gift }, wants, crate::tasks::bus::TRIP_UNTIL, fish).skull(skull).dive(dive, stairs.max(0)).bombs(carry, craft, recipe, ore).dragon(crate::plan::goals::story::dragon_due(&all, progress)).sword(crate::plan::goals::story::sword_due(&all, progress)).trader(&all, progress).casino(progress.has("TH_LumberPile") && all.count(crate::tasks::bus::CASINO_RARECROW) == 0 && mem.recall("rarecrow_126").is_null() && world.player.money >= crate::tasks::bus::CASINO_GOLD * 3).dig_first(["124", "125"].iter().any(|id| progress.museum.is_missing(id)))));
         }
     }
     // gifts: villagers short of their best want two a week each; when the stock of everyday gifts is short, the
@@ -597,7 +597,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.extend(Service::new("Carpenter", "have Robin upgrade the house", &["Upgrade", "Yes"]).map(|s| fetching(needs, Box::new(s.costing(10_000)))));
         }
     }
-    crate::plan::herd::livestock(world, progress, storage, Keep::build(world, data, progress, storage.is_some()), money, &mut out);
+    crate::plan::herd::livestock(world, progress, storage, mem, Keep::build(world, data, progress, storage.is_some()), money, &mut out);
     if let Some(farm) = farm {
         orchard(world, progress, mem, farm, Keep::build(world, data, progress, storage.is_some()), fund, &mut out);
     }
