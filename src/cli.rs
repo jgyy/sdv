@@ -37,7 +37,7 @@ usage:
 options:
   --days N                  stop after N more in-game days
   --save NAME               the save folder to load (default: the first one the title screen lists)
-  --farmer NAME             the farmer's name for a new farm (default: Rusty)
+  --farmer NAME             the farmer's name for a new farm (default: a random man's name, a woman's with --female)
   --female                  a new farm's farmer is a woman (default: a man)
   --farm NAME               the farm's name for a new farm (default: Ferris)
   --no-launch               never start or stop the game (start it yourself, with SMAPI)
@@ -89,7 +89,7 @@ impl Default for Args {
             rest: Vec::new(),
             days: None,
             save: None,
-            farmer: "Rusty".to_string(),
+            farmer: String::new(),
             farm: "Ferris".to_string(),
             female: false,
             launch: true,

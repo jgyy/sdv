@@ -147,7 +147,9 @@ impl Task for Social {
         // (but a first talk is what meets him, and nothing counts before that)
         let met = ctx.progress.friend(&visit.npc).is_some_and(|f| f.met);
         let talked = me["talked_today"].flag() || (visit.npc == "Dwarf" && met && !ctx.world.player.has("dwarvish"));
-        let gift_slot = visit.gift.as_ref().and_then(|g| ctx.world.slot_of(g));
+        // (the pendant is a proposal: never handed to one of the farmer's own sex, whoever chose it as a gift)
+        let proposal = |g: &&String| crate::world::item::bare(g) == crate::plan::life::romance::PENDANT;
+        let gift_slot = visit.gift.as_ref().filter(|g| !proposal(g) || crate::plan::goals::may_marry(ctx.progress, &visit.npc)).and_then(|g| ctx.world.slot_of(g));
         let gift_due = gift_slot.is_some() && !me["gifted_today"].flag() && (me["gifts_week"].int() < 2 || me["birthday"].flag());
         if let Some(id) = visit.quest.clone() {
             // (asked at the start and after each try, not on the way)

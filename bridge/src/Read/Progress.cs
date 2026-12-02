@@ -246,6 +246,8 @@ namespace SdvBotBridge
                 ["achievements"] = Achievements(p),
                 ["house"] = p.HouseUpgradeLevel,
                 ["children"] = p.getChildrenCount(),
+                // the farmer's sex: only one of the other sex is courted to marry
+                ["male"] = p.IsMale,
                 ["crops_shipped"] = new JObject(Polyculture.Select(id => new JProperty(id, p.basicShipped.TryGetValue(id, out int n) ? n : 0))),
                 // the pet, the children, the spouse, the raccoons, Joja, the special items and powers, the secret notes,
                 // what is worn

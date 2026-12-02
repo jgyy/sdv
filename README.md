@@ -43,7 +43,7 @@ Things that trip people up:
 - **The machine stays awake** while the bot runs, however it was started (`systemd-inhibit`, and on KDE also
   `kde-inhibit` so the screen stays on: on Wayland, a game on a dark screen stops drawing and freezes). Closing a
   laptop's lid still suspends it.
-- **No save yet?** The bot starts a new farm (a male farmer "Rusty", farm "Ferris"; `--farmer`, `--farm`, `--female` to change). With
+- **No save yet?** The bot starts a new farm (a male farmer with a random man's name, farm "Ferris"; `--farmer`, `--farm`, `--female` to change; a woman gets a random woman's name). With
   saves, it loads the most recently played one (`--save FOLDER` for another).
 - **Do not start it twice.** If the service is running, do not also start it in a terminal.
 - **`-v`** logs every action to `bot.log`; leave it on while the bot is new.
@@ -138,7 +138,7 @@ process is not enough to stop it: the unit restarts it.
 |---|---|---|
 | `--days N` | forever | stop after N more in-game days |
 | `--save FOLDER` | the most recently played | which save to load |
-| `--farmer NAME`, `--farm NAME` | `Rusty`, `Ferris` | names for a new farm |
+| `--farmer NAME`, `--farm NAME` | a random name of the farmer's sex, `Ferris` | names for a new farm |
 | `--no-launch` | off | never start or stop the game (start it yourself through SMAPI) |
 | `--no-heal` | off | never rebuild the bridge by itself |
 | `--launch-cmd CMD` | SMAPI, else Steam | how to start the game |

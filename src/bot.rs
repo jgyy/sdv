@@ -132,7 +132,7 @@ pub struct BotArgs {
     pub fps: i64,
     /// the save to load (default: the first the title screen lists)
     pub save: Option<String>,
-    /// names for a new farm when there is no save
+    /// names for a new farm when there is no save (no farmer's name: a random one of the farmer's sex)
     pub farmer: String,
     pub farm: String,
     /// a new farm's farmer is a woman (the default is a man)
@@ -152,7 +152,7 @@ impl Default for BotArgs {
             farm_speed: 60.0,
             fps: 0,
             save: None,
-            farmer: "Rusty".to_string(),
+            farmer: String::new(),
             farm: "Ferris".to_string(),
             female: false,
         }

@@ -954,7 +954,8 @@ namespace SdvBotBridge
             Game1.player.changeGender(male);
             Game1.player.changeHairStyle(male ? 0 : 16);
             string name = Util.Str(body, "name");
-            Game1.player.Name = string.IsNullOrWhiteSpace(name) ? "Rusty" : name;
+            // no name given: a random one of the farmer's sex (a man's for a man, a woman's for a woman)
+            Game1.player.Name = string.IsNullOrWhiteSpace(name) ? Names.Pick(male) : name;
             Game1.player.displayName = Game1.player.Name;
             Game1.player.farmName.Value = Util.Str(body, "farm");
             Game1.player.favoriteThing.Value = Util.Str(body, "favorite");

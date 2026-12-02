@@ -264,7 +264,7 @@ const DIG_UNTIL: i64 = 1200;
 /// (Y2 fall 26 = day 194 played): the statue stands fed, and these days' plans make the second press without a note.
 const STATUE_FED_ON: std::ops::RangeInclusive<i64> = 195..=260;
 
-pub use crate::plan::life::romance::{all_dated, sweetheart, SWEETHEARTS};
+pub use crate::plan::life::romance::{all_dated, may_marry, sweetheart, SWEETHEARTS};
 
 /// The most paid on the cart for one of a thing a collection lacks.
 const CART_DEAR: i64 = 30_000;

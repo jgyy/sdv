@@ -81,7 +81,7 @@ The fake game missed these; each is fixed, and worth remembering when adding any
 3. **Fetching ingredients on purpose** for recipes not yet cooked or crafted, instead of only using what happens to be
    carried or stored.
 4. **Marriage** (the bouquet at 8 hearts, the Mermaid's Pendant at 10, a house upgrade): the spouse's stardrop and
-   the dateable villagers' last hearts.
+   the dateable villagers' last hearts. The spouse is always of the farmer's other sex (`romance::may_marry`).
 5. **The Wizard's buildings**: the Magic Ink quest (the Dark Talisman from the sewers' bug lair), then the four
    obelisks and the Golden Clock.
 6. **The desert and Skull Cavern** (the bus, the Skull Key at floor 120): monster goals, desert fish and forage, the

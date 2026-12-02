@@ -201,6 +201,8 @@ pub struct Progress {
     /// the farmhouse's size (0 as built, 1 with a kitchen, 2 with a nursery, 3 with a cellar), and the children in it
     pub house: i64,
     pub children: i64,
+    /// the farmer is a man (None: the bridge did not say), which decides who may be married
+    pub male: Option<bool>,
     /// how many of each crop "Polyculture" counts have been shipped (fifteen of each earns it)
     pub crops_shipped: HashMap<String, i64>,
     /// beyond Perfection, as the bridge reports it (pets, children, spouse, raccoons, Joja, powers, secret notes, what
@@ -338,6 +340,7 @@ impl Progress {
             achievements: v["achievements"].list().iter().map(|a| Achievement { id: a["id"].int_or(-1), name: a["name"].text(), what: a["what"].text(), earned: a["earned"].flag() }).collect(),
             house: v["house"].int(),
             children: v["children"].int(),
+            male: v["male"].as_bool(),
             crops_shipped: v["crops_shipped"].entries().map(|(k, n)| (k.clone(), n.int())).collect(),
             extra: v["extra"].clone(),
         }
