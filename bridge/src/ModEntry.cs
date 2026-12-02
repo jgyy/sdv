@@ -87,6 +87,7 @@ namespace SdvBotBridge
             var harmony = new Harmony(ModManifest.UniqueID);
             Profile.Harmony = harmony;
             Fishing.Patch(harmony);
+            Arcade.Patch(harmony);
             Speed.Patch(harmony);
             Speed.Set(Config.Speed);
             helper.Events.GameLoop.UpdateTicking += OnUpdateTicking;
@@ -282,6 +283,8 @@ namespace SdvBotBridge
                     return Snapshot.State();
                 case "/chests":
                     return Snapshot.Chests();
+                case "/find":
+                    return Context.IsWorldReady ? Extra.Find(req.Query("name")) : Util.Error("no save is loaded");
                 case "/animals":
                     return Context.IsWorldReady ? Livestock.State() : Util.Error("no save is loaded");
                 case "/events":
@@ -292,16 +295,20 @@ namespace SdvBotBridge
                     return Maps.Graph();
                 case "/island":
                     return Island.Report();
+                case "/probe":
+                    return Probe.At(req.Query("location"), req.Query("x"), req.Query("y"));
                 case "/shore":
                     return Maps.Shore(req.Query("location"), int.TryParse(req.Query("min"), out int min) ? min : 1);
                 case "/npcs":
                     return Progress.Npcs();
+                case "/tiles":
+                    return Maps.Tiles(req.Query("location"), req.Query("layer"), req.Query("index"));
                 case "/progress":
                     return Progress.Report();
                 case "/quests":
                     return Context.IsWorldReady ? Quests.Report() : Util.Error("no save is loaded");
                 case "/data":
-                    return DataExport.Set(req.Query("name"));
+                    return DataExport.Set(req.Query("name"), req.Query("path"));
                 case "/profile":
                     return Profile.Set(req.Query("on") == "1");
                 default:

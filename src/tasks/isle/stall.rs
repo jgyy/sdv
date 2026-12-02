@@ -56,12 +56,17 @@ impl Stall {
         if self.recipes {
             next = stock.iter().find(|e| e["recipe"].flag() && !e["known"].flag() && fresh(e["id"].s(), true, &self.bought)).map(|e| (e["id"].text(), 1, true));
         }
+        // (a want named "name:<name>" is matched by the thing's name: the key to the town has no id of its own)
+        let is = |e: &serde_json::Value, id: &str| match id.strip_prefix("name:") {
+            Some(name) => e["name"].s() == name || e["display"].s() == name,
+            None => e["id"].s() == id,
+        };
         if next.is_none() {
-            next = self.wants.iter().find(|(id, _)| fresh(id, false, &self.bought) && stock.iter().any(|e| e["id"].s() == id && !e["recipe"].flag())).map(|(id, n)| (id.clone(), *n, false));
+            next = self.wants.iter().find(|(id, _)| fresh(id, false, &self.bought) && stock.iter().any(|e| is(e, id) && !e["recipe"].flag())).map(|(id, n)| (id.clone(), *n, false));
             // (of a thing paid for in kind, no more than what is carried pays for: eleven troves asked for with the
             // geodes for three were refused altogether)
             if let Some((id, n, _)) = next.as_mut() {
-                if let Some(e) = stock.iter().find(|e| e["id"].s() == id && !e["recipe"].flag() && !e["trade"].s().is_empty()) {
+                if let Some(e) = stock.iter().find(|e| is(e, id) && !e["recipe"].flag() && !e["trade"].s().is_empty()) {
                     let pay = e["trade"].s();
                     // (Mr. Qi's gems are a count the farmer has, not a thing carried: reckoned as none, three galaxy
                     // souls asked for with 123 gems in hand were not bought)
@@ -75,7 +80,10 @@ impl Stall {
             Some((id, n, recipe)) => {
                 self.bought.push(format!("{id}:{recipe}"));
                 crate::log_info!(LOG, "{}: buying {n} {id}{}", self.label, if recipe { " (the recipe)" } else { "" });
-                Some(Step::act("buy", json!({"id": id, "count": n, "recipe": recipe})))
+                match id.strip_prefix("name:") {
+                    Some(name) => Some(Step::act("buy", json!({"name": name, "count": n}))),
+                    None => Some(Step::act("buy", json!({"id": id, "count": n, "recipe": recipe}))),
+                }
             }
             None => {
                 self.finished = true;
@@ -95,6 +103,14 @@ impl Task for Stall {
     }
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        // (a counter that asks first what is wanted: the bookseller, once any book has been read, asks "buy, trade
+        // or leave", and four presses that only ever met the question were "nobody at the counter", every visit)
+        if let Some(menu) = ctx.world.menu.as_ref().filter(|m| m.kind != "ShopMenu" && m.responses.iter().any(|r| r.key == "Buy")) {
+            if menu.raw["opening"].flag() {
+                return Some(Step::Wait(0.2));
+            }
+            return Some(Step::act("answer", json!({ "key": "Buy" })));
+        }
         self.shop(ctx)
     }
 

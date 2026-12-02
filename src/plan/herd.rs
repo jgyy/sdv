@@ -1,6 +1,7 @@
 //! The farm's animals: Robin's coops and barns (built, then made bigger), the herd bought from Marnie for each, the pail
 //! and shears, hay for the winter, and the daily round of the buildings (petting, produce, the doors).
 
+use crate::base::JsonExt;
 use crate::data::perfection::Progress;
 use crate::plan::keep::Keep;
 use crate::plan::milestones::{fetching, from_chest, CUSHION};
@@ -18,6 +19,12 @@ const HAY_DAYS_LEFT: i64 = 3;
 const ANIMAL_ROOM: i64 = 12;
 /// The purse from which an auto-grabber is bought.
 const GRABBER_PURSE: i64 = 300_000;
+/// An auto-petter's price at Joja's, and the purse from which one is bought.
+const PETTER_PRICE: i64 = 50_000;
+const PETTER_PURSE: i64 = 300_000;
+/// Silos kept (two hundred and forty hay each), and what Robin asks for one beside its materials.
+const SILOS: i64 = 3;
+const SILO_GOLD: i64 = 100;
 
 /// Robin's animal buildings in the order wanted: (type, gold, wood, stone, an upgrade of one standing). The barn
 /// is made deluxe before the coop: pigs live there, and a truffle a pig a day is what the farm's gold comes from.
@@ -147,6 +154,17 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
                 out.push(Box::new(shop));
             }
         }
+        // an auto-petter for each that has none (Joja's, fifty thousand each, once the warehouse is open): petting the
+        // forty-six animals by hand took the round until nine, and on the island's days they went unpetted
+        let unpetted = ready.iter().filter(|b| mem.recall(&petter_key(&b.location)).is_null()).count() as i64;
+        let petters = world.with_stored(storage).count(PETTER);
+        if unpetted > 0 && petters > 0 {
+            tasks.push(Box::new(Fetch::optional(vec![(PETTER.to_string(), petters.min(unpetted))])));
+        } else if unpetted > 0 && world.player.money >= PETTER_PURSE + unpetted * PETTER_PRICE && progress.extra["joja"]["warehouse_event"].flag() {
+            if let Some(shop) = Shopping::new("Joja", vec![Want::id(PETTER, unpetted, unpetted * PETTER_PRICE)]) {
+                out.push(Box::new(shop));
+            }
+        }
         if hay > 0 {
             tasks.push(Box::new(Fetch::optional(vec![("178".to_string(), hay)])));
         }
@@ -155,12 +173,25 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         // the store of hay run out: more from Marnie, in any season. (Bought in winter only, on a farm cleared of
         // its last blade of grass: from spring to fall the troughs stood empty, the animals went hungry, and a
         // hungry animal gives nothing. A week's worth: Marnie's counter is shut two days of seven)
-        let stored = world.with_stored(storage).count(HAY);
+        // (what the silos hold counts: the deluxe buildings fill their own troughs from them)
+        let stored = world.with_stored(storage).count(HAY) + progress.silo_hay;
         if stored < animals * HAY_DAYS_LEFT && world.player.money >= CUSHION {
             // (first thing: the round of a full barn ends past Marnie's hours)
             let n = animals * HAY_DAYS - stored;
             if let Some(shop) = Shopping::new("AnimalShop", vec![Want::id(HAY, n, 50 * n)]) {
                 out.insert(0, Box::new(shop));
+            }
+        }
+    }
+    // silos: the grass the evening's scythe cuts goes into them as hay, and from them the deluxe buildings fill their own
+    // troughs every night (with none, the cut grass gave nothing and Marnie's hay was bought by the hundred)
+    let silos = progress.built.iter().filter(|b| *b == "Silo").count() as i64;
+    if animals > 0 && silos < SILOS && money >= SILO_GOLD + CUSHION && world.player.house_upgrade_days < 0 {
+        let needs = vec![("390".to_string(), 100), ("330".to_string(), 10), ("334".to_string(), 5)];
+        if from_chest(world, storage, &needs).is_some() {
+            if let Some(order) = AtCounter::new("Carpenter", "have Robin build a silo", "build", serde_json::json!({"building": "Silo"}), 1).map(|o| o.costing(SILO_GOLD)) {
+                let trip = fetching(needs, Box::new(order));
+                out.push(crate::tasks::town::Pressing::new(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep.clone(), false)), trip] }), ROBIN_BY));
             }
         }
     }

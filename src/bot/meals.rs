@@ -48,15 +48,20 @@ impl Bot {
         // (down the Mines the food carried for them is eaten for strength too: five bass at a hundred gold each were
         // "no snack", kept from the shipping bin as the Mines' food, and carried out again by a farmer too tired to go on)
         let below = world.here.mine_level > 0;
-        let food = world
-            .items()
-            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && (dying || i.price <= if hurt || below { crate::world::meal_price(p.purse.max(p.money)) } else if fuel_only { plan::FUEL_PRICE } else { SNACK_PRICE.max(crate::world::meal_price(p.purse.max(p.money)) / 10) }))
-            // (nor what a quest of the journal waits for: the cave carrot Marnie asked for was eaten on the walk to her)
-            .filter(|i| dying || !keep.for_quest(i))
-            // the first of its kind is shipped, not eaten
-            .filter(|i| dying || (i.stack >= 2 || !self.progress.shipped.is_missing(&i.id)) && !spoken_for(i))
-            // hurt: what heals most; only tired: what is least missed
-            .max_by_key(|i| if hurt { (i.edibility, -i.price) } else { (i.edibility * 100 / i.price.max(1), 0) })?;
+        // (what nothing waits for: not a quest's (the cave carrot Marnie asked for was eaten on the walk to her), not
+        // the first of its kind (shipped, not eaten), not what is spoken for, not the raccoons' (a smoked bream, a
+        // week's request, eaten at eighteen health in the volcano))
+        let free = |i: &Item| !keep.for_quest(i) && (i.stack >= 2 || !self.progress.shipped.is_missing(&i.id)) && !spoken_for(i) && !keep.raccoons_want(i);
+        let edible = |i: &&Item| i.edibility > 0 && i.kind == ItemKind::Object;
+        let cheap = |i: &&Item| i.price <= if hurt || below { crate::world::meal_price(p.purse.max(p.money)) } else if fuel_only { plan::FUEL_PRICE } else { SNACK_PRICE.max(crate::world::meal_price(p.purse.max(p.money)) / 10) };
+        // hurt: what heals most; only tired: what is least missed
+        let rank = |i: &&Item| if hurt { (i.edibility, -i.price) } else { (i.edibility * 100 / i.price.max(1), 0) };
+        // (dying, whatever the price: but what nothing waits for first, and the rest only when there is nothing else)
+        let food = match world.items().filter(edible).filter(|i| (dying || cheap(i)) && free(i)).max_by_key(rank) {
+            Some(f) => f,
+            None if dying => world.items().filter(edible).max_by_key(rank)?,
+            None => return None,
+        };
         // (the first order only takes the food in hand; the second, with it held, is the meal: logged once)
         if p.slot == food.slot {
             self.ate_at = self.now();
@@ -76,6 +81,27 @@ pub(super) fn wear(world: &World) -> Option<Step> {
     if let Some(boots) = world.items().filter(|i| i.kind == ItemKind::Boots && i.wear > world.player.worn).max_by_key(|i| i.wear) {
         log_info!(LOG, "putting on the {} (worth {}, worn {})", boots.name, boots.wear, world.player.worn);
         return Some(Step::act("equip", json!({"slot": boots.slot})));
+    }
+    // a ring better than one worn (or for an empty hand), a hat when bareheaded, a trinket when its slot is free
+    let mut rings: Vec<&crate::world::Item> = world.items().filter(|i| i.kind == ItemKind::Ring).collect();
+    rings.sort_by_key(|i| crate::plan::life::gear::rank(&i.id));
+    for ring in rings {
+        if let Some(hand) = crate::plan::life::gear::ring_hand(world, ring) {
+            log_info!(LOG, "putting the {} on the {hand} hand (worn: {:?})", ring.name, world.player.rings);
+            return Some(Step::act("equip", json!({"slot": ring.slot, "on": hand})));
+        }
+    }
+    if world.player.hat.is_empty() {
+        if let Some(hat) = world.items().find(|i| i.kind == ItemKind::Hat) {
+            log_info!(LOG, "putting on the {}", hat.name);
+            return Some(Step::act("equip", json!({"slot": hat.slot})));
+        }
+    }
+    if world.player.trinket_slot && world.player.trinket.is_empty() {
+        if let Some(t) = world.items().find(|i| crate::plan::life::gear::trinket(i)) {
+            log_info!(LOG, "carrying the {} as a trinket", t.name);
+            return Some(Step::act("equip", json!({"slot": t.slot})));
+        }
     }
     // (the pair taken off, no better than the one worn, is thrown away: it sells nowhere the bot goes, and holds a slot)
     let old = world.items().find(|i| i.kind == ItemKind::Boots && world.player.worn < i64::MAX && i.wear <= world.player.worn)?;

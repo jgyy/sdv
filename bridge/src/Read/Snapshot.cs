@@ -55,6 +55,8 @@ namespace SdvBotBridge
             o["event"] = Event();
             o["festival"] = Festival.State();
             o["fishing"] = Fishing.State();
+            o["minigame"] = Arcade.Status();
+            o["arcade_save"] = Arcade.Saved();
             o["here"] = Here(Game1.currentLocation);
             return o;
         }
@@ -228,6 +230,11 @@ namespace SdvBotBridge
                 // the boots worn: their name, and their defence and immunity together (-1: barefoot)
                 ["boots"] = p.boots.Value?.Name,
                 ["worn"] = p.boots.Value == null ? -1 : p.boots.Value.defenseBonus.Value + p.boots.Value.immunityBonus.Value,
+                // the rings on each hand, the hat, the trinket (ids; "" for none), and whether a trinket can be worn
+                ["rings"] = new JArray(p.leftRing.Value?.QualifiedItemId ?? "", p.rightRing.Value?.QualifiedItemId ?? ""),
+                ["hat"] = p.hat.Value?.QualifiedItemId ?? "",
+                ["trinket"] = p.trinketItems.Count > 0 && p.trinketItems[0] != null ? p.trinketItems[0].QualifiedItemId : "",
+                ["trinket_slot"] = p.stats.Get("trinketSlots") > 0,
                 ["deepest_mine"] = Math.Min(120, p.deepestMineLevel),
                 ["deepest_skull"] = Math.Max(0, MineShaft.lowestLevelReached - 120),
                 ["upgrading"] = upgrading == null ? null : new JObject { ["tool"] = upgrading.Name, ["days"] = p.daysLeftForToolUpgrade.Value },

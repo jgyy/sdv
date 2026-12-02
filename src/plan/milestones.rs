@@ -57,74 +57,17 @@ pub const RECIPES_A_DAY: usize = 6;
 pub(crate) const ORCHARD: [(&str, &str, i64); 6] = [("628", "638", 3400), ("629", "634", 2000), ("630", "635", 4000), ("631", "636", 6000), ("632", "637", 6000), ("633", "613", 4000)];
 /// Gold left over beside a sapling's price when it is bought. (Forty thousand were once waited for before the first:
 /// none was planted in a year, and the Artisan, Fodder and Enchanter's bundles wait on the fruit.)
-const ORCHARD_SPARE: i64 = 2500;
+pub(crate) const ORCHARD_SPARE: i64 = 2500;
 /// Noted when the orchard is to be planted afresh (its trees were felled as if they were wild, which they were not:
 /// the farmer's own trees are never cleared, and the six are put back).
 pub const ORCHARD_AGAIN: &str = "orchard_again";
-
-/// A tile for a fruit tree: open ground off the plot and the paths, nothing growing or standing within two tiles.
-pub fn orchard_spot(farm: &Grid, near: Pos, avoid: &HashSet<Pos>) -> Option<Pos> {
-    let clear = plot::keep_clear(farm);
-    // (the tree and the eight around it on ground that can be dug; grass on it is cut before planting)
-    let open = |p: Pos| {
-        (-2..=2).all(|dx| (-2..=2).all(|dy| farm.passable(p.0 + dx, p.1 + dy) && !avoid.contains(&(p.0 + dx, p.1 + dy))))
-            && (-1..=1).all(|dx| (-1..=1).all(|dy| matches!(farm.at(p.0 + dx, p.1 + dy), Tile::Soil | Tile::Floor | Tile::Grass) && farm.diggable(p.0 + dx, p.1 + dy)))
-    };
-    let mut spots: Vec<Pos> = (0..farm.h)
-        .flat_map(|y| (0..farm.w).map(move |x| (x, y)))
-        // (the game plants a tree only in ground that can be dug)
-        .filter(|p| !clear.contains(p) && open(*p))
-        .collect();
-    spots.sort_by_key(|p| distance(*p, near));
-    spots.first().copied()
-}
 
 /// Gold beyond a dear tool step and what is being saved before the step is taken: the day's ore comes out of the
 /// same purse. (With 37,450 gold the ore, a gold tool and the Vault's 25,000 were all planned for one morning; the
 /// Vault came last and found 18,200. A purse shared by every plan of the day is what this stands in for.)
 const UPGRADE_MARGIN: i64 = 10_000;
 
-/// One fruit tree a day while there is money: each bears something the shipping collection lacks.
-fn orchard(world: &World, progress: &Progress, mem: &Memory, farm: &Grid, keep: Keep, fund: i64, out: &mut Vec<Box<dyn Task>>) {
-    // (a tree bears four weeks after planting: those of the season after this one first, then the one after that)
-    let order: [usize; 6] = match world.clock.season {
-        crate::world::Season::Spring => [2, 3, 5, 4, 1, 0],
-        crate::world::Season::Summer => [5, 4, 1, 0, 2, 3],
-        _ => [1, 0, 2, 3, 5, 4],
-    };
-    // (a tree is planted for a fruit the collection lacks, or again where the orchard was cut down: `ORCHARD_AGAIN`)
-    let again = !mem.recall(ORCHARD_AGAIN).is_null();
-    let next = order.iter().map(|i| &ORCHARD[*i]).find(|(sapling, fruit, _)| (again || progress.shipped.is_missing(fruit)) && mem.recall(&format!("orchard_{sapling}")).is_null());
-    let Some(&(sapling, _, price)) = next else { return };
-    let id = format!("(O){sapling}");
-    let held = world.count(&id) > 0;
-    // (not out of what is saved once that is nearly together: a sapling a morning kept the purse just under the
-    // Vault's twenty-five thousand for a week)
-    let saved = if world.player.money * 10 >= fund * 7 { fund } else { 0 };
-    if !held && world.player.money < price + ORCHARD_SPARE + saved {
-        return;
-    }
-    let mut taken: HashSet<Pos> = plot::from_json(mem.recall("plot")).into_iter().collect();
-    taken.extend(plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)));
-    let home = farm.spot("bin").unwrap_or((farm.w / 2, farm.h / 2));
-    // (in the orchard's row when one is laid out, and not before the strays have come out of the ground)
-    if !crate::plan::goals::orchard::row(mem).is_empty() && !crate::plan::goals::orchard::strays(mem).is_empty() {
-        return;
-    }
-    let Some(at) = crate::plan::goals::orchard::next_spot(mem).or_else(|| orchard_spot(farm, home, &taken)) else { return };
-    let mut plant = Place::new(&id, "Farm", at);
-    plant.sapling = true;
-    plant.remember = Some(format!("orchard_{sapling}"));
-    let mut tasks: Vec<Box<dyn Task>> = Vec::new();
-    if !held {
-        let Some(shop) = Shopping::new("SeedShop", vec![Want::id(&id, 1, price)]) else { return };
-        // (the sapling wants a slot)
-        tasks.push(Box::new(Tidy::new(keep, false)));
-        tasks.push(Box::new(shop));
-    }
-    tasks.push(Box::new(plant));
-    out.push(Box::new(Sequence { label: "plant a fruit tree".to_string(), tasks }));
-}
+pub use crate::plan::goals::orchard::{orchard_spot, plant_one as orchard};
 
 /// Staircases kept in the pack for the Mines, the stone one takes, and the stone left alone for everything else.
 const STAIRS_CARRIED: i64 = 4;
@@ -141,8 +84,10 @@ pub fn free_spot(farm: &Grid, near: Pos, avoid: &HashSet<Pos>) -> Option<Pos> {
     let mut seen = HashSet::from([near]);
     let mut queue = std::collections::VecDeque::from([near]);
     while let Some(p) = queue.pop_front() {
+        // (grass too: `Place` cuts it first. A farm still under its grass had no floor near the bin, and no chest was
+        // set up in a year)
         if distance(p, near) >= 2
-            && matches!(farm.at(p.0, p.1), Tile::Floor | Tile::Soil)
+            && matches!(farm.at(p.0, p.1), Tile::Floor | Tile::Soil | Tile::Grass)
             && !avoid.contains(&p)
             && !clear.contains(&p)
             // (all eight around it open: things set cornerwise leave pockets to be shut in)
@@ -284,7 +229,7 @@ fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Optio
     // (made at home only with gold to spare: a pot takes three iron bars, three sprinklers' worth)
     // (and not out of bars spoken for: a pot made in the morning took three of the five iron bars the steel axe was
     // carried to Clint's with that afternoon, and he would not take the axe)
-    match recipe.filter(|r| !crate::plan::activities::poor(world) && from_chest(world, storage, &with_spoken(&r.ingredients, spoken)).is_some()) {
+    match recipe.filter(|r| !crate::plan::activities::poor(world) && from_chest(world, storage, &claimed(&r.ingredients, spoken)).is_some()) {
         Some(r) => {
             *spoken = with_spoken(&r.ingredients, spoken);
             out.push(fetching(r.ingredients.clone(), Box::new(Craft::new("Crab Pot", false, 1))))
@@ -366,7 +311,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     } else {
         None
     };
-    let fund = kitchen.max(vault.map_or(0, |gold| gold + CUSHION));
+    let fund = kitchen.max(vault.map_or(0, |gold| gold + CUSHION)).max(real - crate::plan::life::spendable(progress, real));
     if fund > kitchen && clock.time <= 700 {
         crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "saving {} gold for the Vault's next bundle ({real} on hand)", fund - CUSHION);
     }
@@ -557,12 +502,12 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         if let crate::plan::activities::Kind::Desert { gift, seeds, fish, skull, dive } = trip.kind {
             // (five of a crop the collection lacks; eighteen of one "Polyculture" still counts short)
             let short = !crate::plan::goals::honours::crops_short(progress).is_empty();
-            let wants = seeds.iter().map(|s| Want::named(s, if short { crate::tasks::bus::SEED_POLY } else { crate::tasks::bus::SEED_SAMPLE }, 6000)).collect();
+            let wants = seeds.iter().map(|s| crate::plan::life::junimo::seed_want(s, short, &all, progress)).collect();
             // (a dive's day wants slots: three for the staircases' stone, the bombs' makings, and all the cavern gives)
             let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), if dive.is_some() { crate::tasks::bus::DIVE_ROOM } else { crate::plan::keep::ROOM }));
             // (out of the stone beyond what buildings and machines take: two dives' staircases, eight hundred stone
             // each, left forty-four stone on a farm whose next coop asks for two hundred)
-            let most = if world.player.money >= crate::plan::activities::DIVE_RICH { crate::plan::activities::DIVE_STAIRCASES_RICH } else { crate::plan::activities::DIVE_STAIRCASES };
+            let most = crate::plan::activities::dive_staircases(world, progress);
             let stairs = ((all.count("390") - DIVE_STONE_KEPT).max(0) / 99).min(most) - all.count(crate::tasks::mine::STAIRCASE);
             let (carry, craft, recipe, ore) = if dive.is_some() { crate::plan::goals::bombs_for_dive(&all, progress) } else { (0, 0, "", "") };
             out.push(Box::new(crate::tasks::bus::DesertTrip::new(Some(tidy), if all.count(crate::plan::goals::isle::ROSE) > 0 { Some(crate::plan::goals::isle::ROSE.to_string()) } else { gift }, wants, crate::tasks::bus::TRIP_UNTIL, fish).skull(skull).dive(dive, stairs.max(0)).bombs(carry, craft, recipe, ore).dragon(crate::plan::goals::story::dragon_due(&all, progress)).sword(crate::plan::goals::story::sword_due(&all, progress)).trader(&all, progress).casino(progress.has("TH_LumberPile") && all.count(crate::tasks::bus::CASINO_RARECROW) == 0 && mem.recall("rarecrow_126").is_null() && world.player.money >= crate::tasks::bus::CASINO_GOLD * 3).dig_first(["124", "125"].iter().any(|id| progress.museum.is_missing(id)))));
@@ -606,8 +551,11 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     let mut spoken: Vec<(String, i64)> = Vec::new();
     // (and what an open bundle waits for: the fall's one wild plum, found at last, went into a packet of wild seeds
     // "made once for the collection" the same morning, and the walk to the Crafts Room's board put in nothing)
+    // (a common material only once the whole of a slot's count is at hand: a slot takes its ninety-nine wood at once,
+    // and forty-seven held "for" the Construction bundle starved every recipe for a season)
     if progress.center.unlocked && progress.center.can_read && !progress.center.joja && !progress.center.complete {
-        spoken.extend(bundles::wanted_items(&bundles::states(&data.bundles, &progress.center.bundles)).into_iter().map(|(id, (n, _, _))| (id, n)));
+        let common = ["388", "390", "709", "771", "330", "92", "382", "378", "380", "384", "386"];
+        spoken.extend(bundles::wanted_items(&bundles::states(&data.bundles, &progress.center.bundles)).into_iter().filter(|(id, (n, _, _))| !common.contains(&id.as_str()) || all.count(id) >= *n).map(|(id, (n, _, _))| (id, n)));
     }
     // (and the bars the next step of the axe or the pickaxe takes)
     spoken.extend(crate::plan::economy::tool_bars(&all).map(|(bar, n)| (bar.to_string(), n)));
@@ -640,11 +588,18 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             let claimed = claims.iter().filter(|c| c.as_str() == id).count() as i64;
             let carried = world.count(id) > claimed;
             let have = carried || all.count(id) > claimed;
-            let needs = data.recipes.get(recipe, false).filter(|r| from_chest(world, storage, &with_spoken(&r.ingredients, &spoken)).is_some()).map(|r| r.ingredients.clone());
+            // (the first chest before anything else is promised the wood: the Construction bundle's twice ninety-nine
+            // held every log for a year, and with no chest nothing else could be done either)
+            let first = key == "chest";
+            let promised = if first { Vec::new() } else { spoken.clone() };
+            let needs = data.recipes.get(recipe, false).filter(|r| from_chest(world, storage, &self::claimed(&r.ingredients, &promised)).is_some()).map(|r| r.ingredients.clone());
             if !have && needs.is_none() {
                 return false;
             }
-            let Some(at) = free_spot(farm, near, &taken) else { return false };
+            let Some(at) = free_spot(farm, near, &taken) else {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "no free spot for a {recipe} near {near:?}");
+                return false;
+            };
             taken.insert(at);
             if have {
                 claims.push(id.to_string());
@@ -681,9 +636,14 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         // ... and the wood for it bought from Robin when there is none at hand: a full chest under a full pack stops
         // nearly everything, and fifty wood cost less than the hour it takes to cut
         let crowded = !mem.recall("chest").is_null() && storage.is_some_and(|s| s.chests.iter().all(|c| s.used(*c) >= CHEST_CROWDED - 2));
+        // (and the first chest's: with none, a full pack had no slot for wood and a year went by with nothing crafted)
+        let no_chest = mem.recall("chest").is_null() && storage.is_none_or(|s| s.chests.is_empty());
         let short = crate::plan::CHEST_WOOD - all.count("388");
         let price = if clock.year >= 2 { 50 } else { 10 };
-        if crowded && short > 0 && all.count("(BC)130") == 0 && real >= short * price + 300 {
+        if no_chest && clock.time <= 700 {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "no chest yet: wood {} of {}, purse {real}, chests lying by {}", all.count("388"), crate::plan::CHEST_WOOD, all.count("(BC)130"));
+        }
+        if (crowded || no_chest) && short > 0 && all.count("(BC)130") == 0 && real >= short * price + 300 {
             out.extend(Shopping::new("Carpenter", vec![Want::id("(O)388", short, short * price)]).map(|s| Box::new(s) as Box<dyn Task>));
         }
         build("furnace", "Furnace", "(BC)13", home, &mut out);
@@ -711,7 +671,8 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     if let Some(farm) = farm {
         crate::plan::irrigation::errand(world, data, progress, storage, mem, farm, &mut spoken, &mut out);
     }
-    // a tapper on one tree of each kind
+    // a tapper on one tree of each kind (those whose trees are gone forgotten first)
+    crate::tasks::tapper::forget_lost(world, mem);
     if crate::tasks::tapper::tapped(mem).len() < crate::tasks::tapper::SPECIES.len() && progress.known_crafting.iter().any(|r| r == "Tapper") && crate::tasks::tapper::ready(mem, world.clock.days_played) {
         let set = Box::new(SetTapper::new());
         if world.count(TAPPER) > 0 {
@@ -719,7 +680,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         } else if let Some(r) = data.recipes.get("Tapper", false) {
             if all.count(TAPPER) > 0 {
                 out.push(fetching(vec![(TAPPER.to_string(), 1)], set));
-            } else if from_chest(world, storage, &with_spoken(&r.ingredients, &spoken)).is_some() {
+            } else if from_chest(world, storage, &claimed(&r.ingredients, &spoken)).is_some() {
                 spoken = with_spoken(&r.ingredients, &spoken);
                 let craft = Box::new(Craft::new("Tapper", false, 1));
                 let made = fetching(r.ingredients.clone(), Box::new(Sequence { label: "set a tapper on a tree".to_string(), tasks: vec![craft, set] }));
@@ -742,6 +703,10 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     let chest_due = mem.recall("chest").is_null() && !out.iter().any(|t| t.name() == "set up a Chest");
     // (and the furnace's stone: bars are what the tools and sprinklers are made of)
     let furnace_due = mem.recall("furnace").is_null() && progress.known_crafting.iter().any(|r| r == "Furnace");
+    // (and the house's wood: the kitchen, and with it cooking and a wedding, waits on 450 wood that the collection's
+    // fences, signs and machines spent as fast as it came in: 223 at hand in spring, 31 by fall)
+    let house_wood = if world.player.house == 0 && world.player.house_upgrade_days <= 0 { crate::plan::activities::HOUSE_WOOD } else { 0 };
+    let wood_spare = all.count("388") - house_wood;
     let mut made = 0;
     // ingredients a fetch found no room for lately (the pack is full): recipes that need them wait a few days
     let full: Vec<String> = mem.recall("no_room").as_object().map(|o| o.iter().filter(|(_, d)| world.clock.days_played - d.as_i64().unwrap_or(0) < FULL_PACK_DAYS).map(|(id, _)| id.clone()).collect()).unwrap_or_default();
@@ -759,8 +724,9 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             continue;
         }
         let axe_due = all.player.upgrading.is_none() && world.tool(Tool::Axe).is_some_and(|a| a.level == 0);
-        let Some(r) = data.recipes.get(name, false).filter(|r| !(axe_due && spends("334", r)) && !(chest_due && spends("388", r)) && !(furnace_due && name != "Furnace" && spends("390", r)) && !no_room(r)) else { continue };
-        if from_chest(world, storage, &with_spoken(&r.ingredients, &spoken)).is_some() {
+        let wood_of = |r: &crate::data::recipes::Recipe| r.ingredients.iter().filter(|(id, _)| crate::world::item::bare(id) == "388").map(|(_, n)| *n).sum::<i64>();
+        let Some(r) = data.recipes.get(name, false).filter(|r| !(axe_due && spends("334", r)) && !(chest_due && spends("388", r)) && !(furnace_due && name != "Furnace" && spends("390", r)) && !(house_wood > 0 && wood_of(r) > wood_spare) && !no_room(r)) else { continue };
+        if from_chest(world, storage, &claimed(&r.ingredients, &spoken)).is_some() {
             out.push(with_room(fetching(r.ingredients.clone(), Box::new(Craft::new(name, false, 1)))));
             spoken = with_spoken(&r.ingredients, &spoken);
             made += 1;
@@ -779,7 +745,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             let why: Vec<String> = menu.iter().take(8).map(|name| match data.recipes.get(name, true) {
                 None => format!("{name}: no recipe"),
                 Some(r) if no_room(r) => format!("{name}: no room"),
-                Some(r) => match pantry_run(world, storage, &with_spoken(&r.ingredients, &spoken)) {
+                Some(r) => match pantry_run(world, storage, &claimed(&r.ingredients, &spoken)) {
                     None => format!("{name}: short of {:?}", r.missing(&all)),
                     Some((_, cost)) => format!("{name}: can be made ({cost}g at Pierre's)"),
                 },
@@ -792,7 +758,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             }
             let Some(r) = data.recipes.get(name, true).filter(|r| !no_room(r)) else { continue };
             let wanted = with_spoken(&r.ingredients, &spoken);
-            let Some((wants, _)) = pantry_run(world, storage, &wanted) else { continue };
+            let Some((wants, _)) = pantry_run(world, storage, &claimed(&r.ingredients, &spoken)) else { continue };
             // what an earlier dish buys already is not bought twice
             let wants: Vec<Want> = wants
                 .into_iter()
@@ -838,6 +804,14 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
 }
 
 /// `needs` on top of what is already spoken for.
+/// `needs`, each with what is already spoken for of that same thing on top: what must be at hand for `needs` to be met
+/// (only its own things count: with the whole ledger asked for, one bundle's want of a wine no one had failed every
+/// recipe, and nothing was crafted for a season).
+pub(crate) fn claimed(needs: &[(String, i64)], spoken: &[(String, i64)]) -> Vec<(String, i64)> {
+    needs.iter().map(|(id, n)| (id.clone(), n + spoken.iter().filter(|(s, _)| s == id).map(|(_, m)| *m).sum::<i64>())).collect()
+}
+
+/// The ledger with `needs` added (what the next plan must leave alone).
 pub(crate) fn with_spoken(needs: &[(String, i64)], spoken: &[(String, i64)]) -> Vec<(String, i64)> {
     let mut out = spoken.to_vec();
     for (id, n) in needs {
@@ -996,5 +970,30 @@ mod tests {
         assert_eq!(bundle_areas(&rich, &data, &p), vec![0, 4]);
         p.center.can_read = false;
         assert!(bundle_areas(&w, &data, &p).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod chest_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_spot_is_found_on_a_farm_still_under_grass() {
+        let g = Grid::from_rows("Farm", &["##########", "#gggggggg#", "#gggggggg#", "#gggggggg#", "#gggggggg#", "##########"]);
+        assert!(free_spot(&g, (2, 2), &std::collections::HashSet::new()).is_some());
+    }
+
+    #[test]
+    fn the_first_chest_s_wood_is_bought_when_there_is_no_chest() {
+        let w = World::parse(&json!({"time": {"time": 700, "day": 11, "season": "spring", "year": 2}, "player": {"money": 13000, "location": "Farm", "backpack": 36}, "inventory": [{"slot": 0, "id": "(T)Axe", "type": "tool", "tool": "Axe"}]}));
+        let progress = Progress::parse(&json!({"crafting": {"done": [], "missing": ["Chest"], "known": ["Chest"]}}));
+        let data = GameData::default();
+        let mut mem = Memory::default();
+        let g = Grid::from_rows("Farm", &["##########", "#........#", "#........#", "#........#", "#........#", "##########"]);
+        let names: Vec<String> = errands(&w, &data, &progress, None, &mut mem, Some(&g)).iter().map(|t| t.name()).collect();
+        assert!(names.iter().any(|n| n.starts_with("shop at Carpenter")), "{names:?}");
+        let shut: Vec<String> = errands(&w, &data, &progress, None, &mut mem, Some(&g)).iter().filter(|t| t.shut_today(&w.clock)).map(|t| t.name()).collect();
+        assert!(shut.is_empty(), "shut today: {shut:?}");
     }
 }

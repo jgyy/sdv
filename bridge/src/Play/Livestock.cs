@@ -49,7 +49,14 @@ namespace SdvBotBridge
             }));
             // the stable: days of building left (0: standing), or none
             var stable = farm.buildings.FirstOrDefault(b => b.buildingType.Value == "Stable");
-            return new JObject { ["buildings"] = buildings, ["animals"] = animals, ["hay"] = farm.piecesOfHay.Value, ["hay_room"] = farm.GetHayCapacity(), ["stable"] = stable == null ? null : System.Math.Max(stable.daysOfConstructionLeft.Value, 0) };
+            // (and the Junimo huts, with what their Junimos have brought in)
+            var huts = new JArray(farm.buildings.OfType<StardewValley.Buildings.JunimoHut>().Select(h => new JObject
+            {
+                ["x"] = h.tileX.Value,
+                ["y"] = h.tileY.Value,
+                ["items"] = h.GetOutputChest()?.Items.Count(i => i != null) ?? 0,
+            }));
+            return new JObject { ["buildings"] = buildings, ["animals"] = animals, ["hay"] = farm.piecesOfHay.Value, ["hay_room"] = farm.GetHayCapacity(), ["stable"] = stable == null ? null : System.Math.Max(stable.daysOfConstructionLeft.Value, 0), ["huts"] = huts };
         }
 
         /// <summary>The building standing on another's doorstep, if one does.</summary>
@@ -215,6 +222,27 @@ namespace SdvBotBridge
             var materials = data.BuildMaterials;
             if (materials != null && materials.Any(m => P.Items.CountId(m.ItemId) < m.Amount))
                 return Util.Error("not enough materials");
+            // a site chosen by the bot, for a building with no door (a Junimo hut set in the field, among the crops it
+            // is to reap): its own tiles clear, empty tilled soil and grass taken up
+            if (body["x"] != null && body["y"] != null)
+            {
+                var at = new Point(Util.Int(body, "x"), Util.Int(body, "y"));
+                string why = Bare(farm, at, data.Size.X, data.Size.Y);
+                if (why != null)
+                    return Util.Error($"the site at {at.X},{at.Y} is not clear: {why}");
+                for (int y = at.Y; y < at.Y + data.Size.Y; y++)
+                    for (int x = at.X; x < at.X + data.Size.X; x++)
+                        farm.terrainFeatures.Remove(new Vector2(x, y));
+                if (!farm.buildStructure(type, new Vector2(at.X, at.Y), P, out var placed, magicalConstruction: wizard, skipSafetyChecks: true))
+                    return Util.Error($"the game would not build at {at.X},{at.Y}");
+                placed.daysOfConstructionLeft.Value = data.BuildDays;
+                if (data.BuildDays > 0)
+                    Game1.netWorldState.Value.MarkUnderConstruction(wizard ? "Wizard" : "Robin", placed);
+                P.Money -= data.BuildCost;
+                foreach (var m in materials ?? new())
+                    P.Items.ReduceId(m.ItemId, m.Amount);
+                return new JObject { ["status"] = "ok", ["x"] = at.X, ["y"] = at.Y };
+            }
             // the first free site, nearest the farmhouse first, with its doorstep clear
             int roomy = 0;
             foreach (var site in Sites(farm))
@@ -262,6 +290,32 @@ namespace SdvBotBridge
                 }
             }
             return true;
+        }
+
+        /// <summary>Why a footprint is not clear for a doorless building (null: it is): nothing on it but grass or tilled
+        /// soil with no crop, no building or its doorstep, buildable ground.</summary>
+        private static string Bare(Farm farm, Point at, int w, int h)
+        {
+            if (farm.buildings.Any(b => at.X < b.tileX.Value + b.tilesWide.Value && at.X + w > b.tileX.Value && at.Y < b.tileY.Value + b.tilesHigh.Value + 1 && at.Y + h > b.tileY.Value))
+                return "a building or its doorstep";
+            for (int y = at.Y; y < at.Y + h; y++)
+            {
+                for (int x = at.X; x < at.X + w; x++)
+                {
+                    var v = new Vector2(x, y);
+                    if (!farm.isTileOnMap(v) || farm.isWaterTile(x, y) || farm.getTileIndexAt(x, y, "Buildings", null) >= 0)
+                        return $"ground ({x},{y})";
+                    if (farm.objects.TryGetValue(v, out var o))
+                        return $"{o.Name} ({x},{y})";
+                    if (farm.terrainFeatures.TryGetValue(v, out var f) && !(f is StardewValley.TerrainFeatures.Grass) && !(f is StardewValley.TerrainFeatures.HoeDirt d && d.crop == null))
+                        return $"{f.GetType().Name} ({x},{y})";
+                    if (farm.getLargeTerrainFeatureAt(x, y) != null || farm.resourceClumps.Any(c => c.occupiesTile(x, y)))
+                        return $"a bush or a clump ({x},{y})";
+                    if (farm.doesTileHaveProperty(x, y, "Diggable", "Back") == null && farm.doesTileHaveProperty(x, y, "Buildable", "Back") == null)
+                        return $"unbuildable ({x},{y})";
+                }
+            }
+            return null;
         }
 
         /// <summary>Have Robin enlarge a coop or barn, as her menu does: pay, hand over the materials, mark it.</summary>
@@ -318,10 +372,10 @@ namespace SdvBotBridge
             if (home == null)
                 return Util.Error("no building with room for it");
             var animal = new FarmAnimal(type, Game1.Multiplayer.getNewID(), P.UniqueMultiplayerID);
-            animal.Name = animal.displayName = $"Animal{Game1.getFarm().getAllFarmAnimals().Count + 1}";
+            animal.Name = animal.displayName = Names.Pick();
             ((AnimalHouse)home.GetIndoors()).adoptAnimal(animal);
             P.Money -= price;
-            return Util.Ok();
+            return Util.Ok($"bought {type} {animal.Name}");
         }
 
         /// <summary>Open the animal doors (they graze outside and come home by themselves).</summary>

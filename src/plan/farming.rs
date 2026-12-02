@@ -60,12 +60,16 @@ pub fn ensure_plot(mem: &mut Memory, farm: &Grid, target: usize) -> Vec<Pos> {
     let mut tiles = plot::from_json(mem.recall("plot"));
     // tiles the farm has since covered (a building, a tree that grew) leave the plot
     tiles.retain(|&(x, y)| farm.diggable(x, y) && !matches!(farm.at(x, y), crate::world::Tile::Object | crate::world::Tile::Tree | crate::world::Tile::Clump | crate::world::Tile::Wall));
+    // (and the Junimo huts' sites: kept bare for the huts, never planted)
+    let huts: HashSet<Pos> = crate::plan::life::junimo::sites(mem).into_iter().flat_map(crate::plan::life::junimo::footprint).collect();
+    tiles.retain(|p| !huts.contains(p));
     // the hand-watering takes the morning: tiles over the target are given up (crops on them are still watered)
     tiles.truncate(target);
     if tiles.len() < target {
         let anchor = farm.spot("bin").or_else(|| farm.doors.iter().find(|d| d.to == "FarmHouse").map(|d| (d.x, d.y))).unwrap_or((farm.w / 2, farm.h / 2));
         let anchor = (anchor.0, anchor.1 + 4);
-        let clear = plot::keep_clear(farm);
+        let mut clear = plot::keep_clear(farm);
+        clear.extend(huts.iter().copied());
         // a cluttered farm may have no one field that size: it grows by what patches there are
         let mut size = target - tiles.len();
         while tiles.len() < target && size >= PATCH {
@@ -241,6 +245,7 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
     let mut room = free - carried;
     // (not out of what a bigger backpack is about to cost)
     // (nor out of what a sword about to be bought costs: it is what lets the Mines be walked at all)
+    // (what is put by for the theater is not kept from the seeds: they double it by the season's end)
     let spare = world.player.money - crate::plan::milestones::backpack_due(world).unwrap_or(0) - crate::plan::milestones::sword_to_buy(world).map_or(0, |(_, price)| price);
     // (short of gold, nearly all of it goes into the ground: nothing else doubles it in a week)
     let poor = crate::plan::activities::poor(world);

@@ -10,6 +10,7 @@ pub mod goals;
 pub mod herd;
 pub mod irrigation;
 pub mod keep;
+pub mod life;
 pub mod milestones;
 pub mod quests;
 pub mod speed;
@@ -103,6 +104,26 @@ pub const CLEAN_RUSHED_UNTIL: i64 = 900;
 /// what the strength is for while they stand, hundreds of them seeding more each night; the rod runs on what the
 /// Saloon sells, which pays for itself four times over.)
 pub const CLEAN_MORNING_RESERVE: f64 = 0.25;
+/// The evening's cutting of the farm's grass and weeds (scythe only), and its hours.
+pub const EVENING_CLEAN: &str = "cut the farm's grass and weeds";
+const EVENING_CLEAN_FROM: i64 = 1800;
+const EVENING_CLEAN_UNTIL: i64 = 2330;
+/// A reserve of strength no farmer has: the clearing goes on only with the scythe.
+const SCYTHE_ONLY: f64 = 1.01;
+
+/// Tufts of grass on the farm, as its map shows them.
+pub fn farm_grass(farm: &Grid) -> i64 {
+    let mut n = 0;
+    for y in 0..farm.h {
+        for x in 0..farm.w {
+            if farm.at(x, y) == crate::world::map::Tile::Grass {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// What a block of clearing the farm is worth while it is cluttered and the farmer at home: ahead of most else.
 pub const CLEAN_VALUE: f64 = 3.0;
 /// On a season's first days the seeds are bought by this hour (hhmm) and in the ground by that; and the slots made
@@ -264,7 +285,15 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     // farmer is not walked home from wherever the day had got to, to find nothing to do there
     let tended = mem.recall(crate::tasks::farm::FREE_TILES)[0].as_i64() == Some(mem.day) && !matches!(w.player.location.as_str(), "Farm" | "FarmHouse");
     if !tended {
-        out.push(Box::new(Chores::new(CHORES_BY)));
+        // (with the seeds for it out of the chests first: put away in the fall as out of season, forty strawberry
+        // seeds and a packet of ancient seeds lay in a chest through the springs they were for, the field bare)
+        let stored = stored_seeds(w, i.data, i.storage);
+        if stored.is_empty() {
+            out.push(Box::new(Chores::new(CHORES_BY)));
+        } else {
+            let chores = Chores::new(CHORES_BY);
+            out.push(Box::new(Sequence { label: chores.name(), tasks: vec![Box::new(Fetch::optional(stored)), Box::new(chores)] }));
+        }
     }
     // a cluttered farm: the morning on it after the chores goes on clearing (the farmer is there anyway, and the
     // shops are shut till nine)
@@ -293,6 +322,15 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         // full pack was noticed in town at noon, and walked home with; room for the whole day is made while the
         // chests are at hand)
         out.push(Box::new(Tidy::with_room(keep.clone(), DAY_ROOM)));
+    }
+    // the farm's grass and weeds, every evening the farmer is home for it: the scythe costs no strength (a clearing
+    // with a reserve beyond the whole of it swings nothing else). The morning's clearing, put off behind the day's
+    // trips to the island, the desert and the town, ran at half past midnight and cut nothing, and the grass spread
+    // over the farm by the hundred tufts
+    if farm.is_some_and(|f| farm_grass(f) > 0) && w.clock.time < EVENING_CLEAN_UNTIL - 100 {
+        let scythe = Lumber::clean("Farm", EVENING_CLEAN_UNTIL, SCYTHE_ONLY);
+        let evening = Sequence { label: EVENING_CLEAN.to_string(), tasks: vec![Box::new(scythe)] };
+        out.push(Box::new(crate::tasks::quest::Between { from: EVENING_CLEAN_FROM, to: EVENING_CLEAN_UNTIL, task: Box::new(evening) }));
     }
     // a lost fishing rod is bought again before any seeds
     let mut spent = 0;
@@ -324,7 +362,12 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     }
     out.extend(milestones::errands(w, i.data, i.progress, i.storage, mem, farm));
     // the bridge on the beach, the travelling cart, the pendant; and the Vault's bundle when it can be paid
-    out.extend(goals::errands(w, i.data, i.progress, i.storage, mem));
+    // (out of what is not put by for the theater)
+    let mut saving = w.clone();
+    saving.player.money = life::spendable(i.progress, w.player.money);
+    out.extend(goals::errands(&saving, i.data, i.progress, i.storage, mem));
+    // the pet and the children; Joja's route and the movie theater
+    out.extend(life::errands(w, i.data, i.progress, i.storage, mem, farm));
     out.extend(vault);
     // (and neither while Mr. Qi's floor of the Mines is to be reached: his week is short, and a trip is the whole day)
     if i.progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == "ReachMineFloorObjective" && !ob.complete)) {
@@ -845,6 +888,20 @@ pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
         out.push(Box::new(Lumber::clean("Farm", CLEAN_EVENING_UNTIL, CLEAN_EVENING_RESERVE)));
     }
     out.push(Box::new(Sleep::new()));
+    out
+}
+
+/// Seeds lying in the chests that can still ripen if sown today (and are no trellis crop's): what the chores take along.
+fn stored_seeds(w: &World, data: &GameData, storage: Option<&Storage>) -> Vec<(String, i64)> {
+    let all = w.with_stored(storage);
+    let sown = |it: &crate::world::Item| it.is_seed() && data.crops.by_seed(it.bare_id()).is_some_and(|c| !c.trellis && c.grows_in(w.clock.season) && c.harvests(c.days_available(w.clock.season, w.clock.day), 0.0) > 0);
+    let mut out: Vec<(String, i64)> = Vec::new();
+    for it in all.items().filter(|it| sown(it)) {
+        let id = it.bare_id().to_string();
+        if w.count(&id) < all.count(&id) && !out.iter().any(|(x, _)| *x == id) {
+            out.push((id.clone(), all.count(&id)));
+        }
+    }
     out
 }
 

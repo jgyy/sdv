@@ -34,7 +34,15 @@ pub fn standing(a: &Achievement, all: &World, progress: &Progress) -> String {
             let short = crops_short(progress);
             format!("{} crops short of {POLYCULTURE} shipped: {}", short.len(), short.iter().map(|(id, n)| format!("{id} ({n})")).collect::<Vec<_>>().join(", "))
         }
-        "Moving Up" | "Living Large" => format!("the house is at its enlargement {}; Robin asks {NURSERY_GOLD} gold and {NURSERY_HARDWOOD} hardwood for the next, {} hardwood at hand", progress.house, all.count("709")),
+        "Moving Up" | "Living Large" => {
+            // (what Robin asks for the next enlargement: the kitchen, the nursery, the cellar)
+            let next = match progress.house {
+                0 => format!("10000 gold and 450 wood, {} wood at hand", all.count("388")),
+                1 => format!("{NURSERY_GOLD} gold and {NURSERY_HARDWOOD} hardwood, {} hardwood at hand", all.count("709")),
+                _ => "100000 gold".to_string(),
+            };
+            format!("the house is at its enlargement {}; Robin asks {next} for the next", progress.house)
+        }
         "Full House" => format!("{} children, the house at its enlargement {} (a nursery comes with the second)", progress.children, progress.house),
         "Mystery Of The Stardrops" => {
             let missing: Vec<&str> = progress.stardrops.iter().filter(|(_, got)| !**got).map(|(k, _)| k.as_str()).collect();
@@ -48,7 +56,12 @@ pub fn standing(a: &Achievement, all: &World, progress: &Progress) -> String {
             let open: Vec<String> = progress.monsters.iter().filter(|m| m.killed < m.count).map(|m| format!("{} {}/{}", m.key, m.killed, m.count)).collect();
             format!("{} of {} of the Guild's lists done; still: {}", progress.monsters.len() - open.len(), progress.monsters.len(), open.join(", "))
         }
-        "Joja Co. Member Of The Year" => "not in this save: the Community Center is being restored, and each of the two shuts the other out".to_string(),
+        "Joja Co. Member Of The Year" => {
+            // (the mixed route: the Center's bundles until the membership, Joja's projects for the rest; see plan::life)
+            let joja = &progress.extra["joja"];
+            let areas = joja["areas"].as_array().map(|a| a.iter().filter(|x| x["cc"].as_bool() == Some(true) || x["joja"].as_bool() == Some(true)).count()).unwrap_or(0);
+            format!("{} member; {areas} of 5 of the Joja areas done (by the Center's bundles or Joja's projects)", if joja["member"].as_bool() == Some(true) { "a" } else { "not yet a" })
+        }
         "A Distant Shore" => format!("the boat takes 200 hardwood, 5 iridium bars and 5 battery packs: {} hardwood, {} bars, {} packs at hand", all.count("709"), all.count("337"), all.count("787")),
         _ => String::new(),
     }

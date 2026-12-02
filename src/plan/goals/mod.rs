@@ -246,6 +246,10 @@ const MUSEUM_ROUND_UNTIL: i64 = 2100;
 const LAST_THREE: [(&str, &str); 3] = [("581", "Mountain"), ("582", "Backwoods"), ("116", "Beach")];
 /// Slots free when it sets out.
 const MUSEUM_ROOM: i64 = 10;
+/// The dinosaur egg, the mayonnaise made of it, and where the ground gives it.
+const DINO_EGG: &str = "107";
+const DINO_MAYO: &str = "807";
+const DINO_PLACES: [&str; 2] = ["Mountain", "Mine"];
 /// What Robin asks for the cellar.
 const CELLAR_GOLD: i64 = 100_000;
 /// The hours the Mines' soil is turned over in for a strange doll.
@@ -260,21 +264,7 @@ const DIG_UNTIL: i64 = 1200;
 /// (Y2 fall 26 = day 194 played): the statue stands fed, and these days' plans make the second press without a note.
 const STATUE_FED_ON: std::ops::RangeInclusive<i64> = 195..=260;
 
-/// Who can be courted, the first preferred when hearts are level (the first two love the gems the Mines give).
-pub const SWEETHEARTS: [&str; 12] = ["Emily", "Abigail", "Leah", "Penny", "Maru", "Haley", "Sam", "Sebastian", "Harvey", "Alex", "Elliott", "Shane"];
-
-/// The one courted: whoever is being dated (or is engaged or married), else the bachelor or bachelorette nearest
-/// their eight hearts. Their visit and their gift come first every day: the wedding, the stardrop a spouse gives and
-/// a year of the calendar hang on one villager's hearts.
-pub fn sweetheart(progress: &Progress) -> Option<String> {
-    let courted = |f: &&crate::data::perfection::Friend| matches!(f.status.as_str(), "dating" | "engaged" | "married");
-    if let Some(f) = progress.friends.iter().find(courted) {
-        return Some(f.name.clone());
-    }
-    let known = |n: &&str| progress.friend(n).filter(|f| f.met && !progress.unreachable.iter().any(|u| *u == f.name));
-    // (max_by_key keeps the last of equals: the list is walked backwards so that the first named wins a tie)
-    SWEETHEARTS.iter().rev().filter_map(|n| known(&n)).max_by_key(|f| f.points).map(|f| f.name.clone())
-}
+pub use crate::plan::life::romance::{all_dated, sweetheart, SWEETHEARTS};
 
 /// The most paid on the cart for one of a thing a collection lacks.
 const CART_DEAR: i64 = 30_000;
@@ -369,7 +359,9 @@ pub fn fish_to_meet(w: &World, all: &World, data: &GameData, progress: &Progress
         let Some(f) = data.fish.get(&id).filter(|f| !f.legendary && f.bites_today(&w.clock, level)) else { continue };
         // (its hours still to come today, an hour of them at least)
         let Some((from, to)) = f.next_window(w.clock.time).map(|(a, b)| (a.max(w.clock.time), b.min(if a >= FISH_UNTIL { NIGHT_FISH_UNTIL } else { FISH_UNTIL }))).filter(|(a, b)| crate::world::minutes_of(*b) - crate::world::minutes_of(*a) >= 60) else { continue };
-        let fished = |h: &&crate::data::fish::Haunt| f.haunt_season(h, w.clock.season) && crate::plan::activities::FISHING_PLACES.contains(&h.location.as_str()) && !crate::data::calendar::festival_at(&w.clock, &h.location);
+        // (the Secret Woods only once their log is cut and they have been walked into: before that "no route", every
+        // day of a season, for the woodskip)
+        let fished = |h: &&crate::data::fish::Haunt| f.haunt_season(h, w.clock.season) && crate::plan::activities::FISHING_PLACES.contains(&h.location.as_str()) && !crate::data::calendar::festival_at(&w.clock, &h.location) && (h.location != "Woods" || progress.has("beenToWoods"));
         let Some(haunt) = f.haunts.iter().find(fished) else { continue };
         match out.iter_mut().find(|m| m.haunt.same_water(haunt)) {
             Some(m) => {
@@ -425,13 +417,14 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
             plant.remember = Some(MYSTIC_AT.to_string());
             out.push(crate::plan::milestones::fetching(vec![(crate::tasks::tapper::MYSTIC_SEED.to_string(), 1)], Box::new(plant)));
         }
-    } else if progress.shipped.is_missing("MysticSyrup") && mem.recall(MYSTIC_AT).is_null() && all.count("309") < 5 && w.tool(crate::world::Tool::Axe).is_some() && clock.time < 1500 {
+    } else if progress.shipped.is_missing("MysticSyrup") && progress.known_crafting.iter().any(|r| r == "Mystic Tree Seed") && mem.recall(MYSTIC_AT).is_null() && all.count("309") < 5 && w.tool(crate::world::Tool::Axe).is_some() && clock.time < 1500 {
         // (short of acorns for it: the forest's oaks are felled for theirs, two hours of an afternoon; shaking
         // them gave none in a whole spring)
         let fell = crate::tasks::forage::Lumber::oaks("Forest", 1700, 0.3);
         out.push(Box::new(crate::tasks::quest::Between { from: 1300, to: 1700, task: Box::new(Sequence { label: "fell the forest's oaks for their acorns".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 6)), Box::new(fell)] }) }));
-    } else if progress.shipped.is_missing("MysticSyrup") && mem.recall(MYSTIC_AT).is_null() {
+    } else if progress.shipped.is_missing("MysticSyrup") && mem.recall(MYSTIC_AT).is_null() && progress.known_crafting.iter().any(|r| r == "Mystic Tree Seed") {
         // (another seed made while no mystic tree is remembered standing: the first was felled as a sapling)
+        // (only with the recipe known: before foraging's mastery the bridge refused it ten mornings running)
         if let Some(r) = data.recipes.get("Mystic Tree Seed", false).filter(|r| r.ingredients.iter().all(|(id, n)| all.count(id) >= *n)) {
             out.push(crate::plan::milestones::fetching(r.ingredients.clone(), Box::new(crate::tasks::craft::Craft::new("Mystic Tree Seed", false, 1))));
         }
@@ -580,6 +573,7 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     out.extend(isle::keepsake(&all, progress));
     out.extend(fiber::errands(w, &all, data, progress, &keep));
     out.extend(panel::errands(w, &all, progress, &keep));
+    out.extend(panel::berries(w, &all, progress, &keep));
     out.extend(panel::summit(w, progress));
     out.extend(books::errands(w, &all, progress, &keep));
     out.extend(story::shrine(w, &all, progress, mem));
@@ -681,8 +675,10 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // and in thirty-two days a million and fifty thousand gold of stone went down the cavern while the clock, a
     // tenth of Perfection for ten million, waited on a purse that grew by seven hundred thousand)
     let clock_first = progress.has("hasPickedUpMagicInk") && !progress.gold_clock;
-    if crate::plan::activities::cavern_wanted(&all, progress) && w.player.money >= crate::plan::activities::DIVE_RICH && all.count("390") < DIVE_STONE_LOW && progress.has("ccVault") && !clock_first {
-        if let Some(shop) = crate::tasks::shop::Shopping::new("Carpenter", vec![Want::id("(O)390", DIVE_STONE, DIVE_STONE * STONE_PRICE * 2)]) {
+    // (the Cryptic Note's dive takes four times the staircases: their stone bought in the same measure)
+    let scale = crate::plan::activities::dive_staircases(w, progress) / crate::plan::activities::DIVE_STAIRCASES_RICH;
+    if crate::plan::activities::cavern_wanted(&all, progress) && w.player.money >= crate::plan::activities::DIVE_RICH && all.count("390") < DIVE_STONE_LOW * scale.max(1) && progress.has("ccVault") && !clock_first {
+        if let Some(shop) = crate::tasks::shop::Shopping::new("Carpenter", vec![Want::id("(O)390", DIVE_STONE * scale.max(1), DIVE_STONE * scale.max(1) * STONE_PRICE * 2)]) {
             let tidy = Box::new(Tidy::with_room(crate::plan::keep::Keep::build(w, data, progress, storage.is_some()), 3));
             out.push(Box::new(Sequence { label: shop.name(), tasks: vec![tidy, Box::new(shop)] }));
         }
@@ -730,8 +726,10 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
             out.push(Box::new(Sequence { label: cart.name(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 3)), Box::new(cart)] }));
         }
     }
-    // the pendant: the one dated has ten hearts, the house has its kitchen, it rains, and the bridge is mended
-    let dated = progress.friends.iter().find(|f| f.status == "dating" && f.points >= 2500);
+    // the pendant: every bachelor and bachelorette is dated, the one to marry has ten hearts, the house has its
+    // kitchen, it rains, and the bridge is mended
+    let dear = sweetheart(progress);
+    let dated = progress.friends.iter().find(|f| f.status == "dating" && f.points >= 2500 && dear.as_deref() == Some(f.name.as_str())).filter(|_| all_dated(progress));
     let wed = progress.friends.iter().any(|f| matches!(f.status.as_str(), "engaged" | "married"));
     if let Some(f) = dated.filter(|_| !wed && w.player.house >= 1 && all.count(PENDANT) == 0) {
         if !clock.weather.wet() || !mended || !beach_free || clock.time >= MARINER_UNTIL - 100 {
@@ -784,10 +782,13 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // (every day of winter once only the last three are missing: each lies in one place, and the three are an hour's walk)
     let last = progress.museum.missing.iter().all(|id| LAST_THREE.iter().any(|(m, _)| *m == crate::world::item::bare(id)));
     let round_day = clock.day % 3 == 0 || (clock.season == Season::Winter && (clock.day % 3 == 2 || last));
-    if round_day && !progress.museum.missing.is_empty() && w.tool(crate::world::Tool::Hoe).is_some() && clock.time < MUSEUM_ROUND_UNTIL - 200 {
+    // (and, the museum done, while no dinosaur egg has gone into a mayonnaise machine: the shipping collection's
+    // dinosaur mayonnaise; the egg lies under the artifact spots of the mountain and the mine's mouth)
+    let dino = progress.shipped.is_missing(DINO_MAYO) && all.count(DINO_EGG) == 0;
+    if round_day && (!progress.museum.missing.is_empty() || dino) && w.tool(crate::world::Tool::Hoe).is_some() && clock.time < MUSEUM_ROUND_UNTIL - 200 {
         // (only where what is still missing lies, when that is known: the rib on the mountain, the vertebra in the
         // backwoods, the dried starfish on the beach)
-        let places: Vec<&str> = if last { LAST_THREE.iter().filter(|(m, _)| progress.museum.is_missing(m)).map(|(_, p)| *p).collect() } else { MUSEUM_ROUND.to_vec() };
+        let places: Vec<&str> = if progress.museum.missing.is_empty() { DINO_PLACES.to_vec() } else if last { LAST_THREE.iter().filter(|(m, _)| progress.museum.is_missing(m)).map(|(_, p)| *p).collect() } else { MUSEUM_ROUND.to_vec() };
         let round: Vec<String> = places.iter().filter(|p| !crate::data::calendar::festival_at(clock, p)).map(|p| p.to_string()).collect();
         // (from noon: an errand with no place of its own counts as "right here" and goes before every walk to town,
         // and begun at ten the round kept the call at Caroline's sunroom waiting until her door had shut)
@@ -946,15 +947,6 @@ mod tests {
         assert!(pay_vault(&i, &mut mem).is_none(), "three mornings in vain");
         mem.day = 5;
         assert!(pay_vault(&i, &mut mem).is_some(), "and tried again after a day");
-    }
-
-    #[test]
-    fn the_one_nearest_eight_hearts_is_courted() {
-        let p = progress(json!([{"name": "Emily", "points": 1387, "max": 2000, "met": true, "perfection": true, "status": "friendly"}, {"name": "Leah", "points": 868, "max": 2000, "met": true, "perfection": true, "status": "friendly"},
-            {"name": "Clint", "points": 2500, "max": 2500, "met": true, "perfection": true, "status": "friendly"}]));
-        assert_eq!(sweetheart(&p).as_deref(), Some("Emily"));
-        let dating = progress(json!([{"name": "Emily", "points": 1387, "max": 2000, "met": true, "status": "friendly"}, {"name": "Leah", "points": 868, "max": 2500, "met": true, "status": "dating"}]));
-        assert_eq!(sweetheart(&dating).as_deref(), Some("Leah"));
     }
 
     #[test]

@@ -108,6 +108,10 @@ pub struct Keep {
     pub quest: Vec<String>,
     /// the statue's stardrop is had
     pub statue: bool,
+    /// the best weapon carried (its id): the only one that never leaves the pack
+    pub best_weapon: Option<String>,
+    /// the raccoons' flavoured wants as "<kind>:<made of>" (a smoked fish of a bass...): kept in the pack until given
+    pub flavored: Vec<String>,
 }
 
 /// Thrown away: crafted junk and the trash fished up.
@@ -120,6 +124,9 @@ pub fn junk(item: &Item) -> bool {
     }
     JUNK_IDS.contains(&item.id.as_str()) || (item.kind == ItemKind::Object && item.category == category::JUNK) || item.id == "(BC)TextSign" || item.name == "Text Sign" || item.name == "Wood Sign"
 }
+
+/// Rewards that are things to keep, never thrown out of a crowded chest: Solid Gold Lewis (a secret note's statue).
+pub const TROPHIES: [&str; 1] = ["(BC)164"];
 
 /// The seeds a tub o' flowers is made of: tulip bulb, jazz, poppy and summer spangle.
 pub const TUB_SEEDS: [&str; 4] = ["427", "429", "453", "455"];
@@ -162,10 +169,37 @@ impl Keep {
                 want(&mut counts, id, 3);
             }
         }
+        // what the raccoons' request asks for (their plain things: catches, slime, geodes...)
+        // (a want of any thing of a category is kept as the thing of it most is had of)
+        let racc: Vec<(String, i64)> = crate::tasks::home::raccoon::wants(&progress.extra).into_iter().map(|(id, n)| (crate::tasks::home::raccoon::resolve(&id, world), n)).collect();
+        for (id, n) in racc.iter().filter(|(id, _)| !id.contains(':')).cloned() {
+            want(&mut counts, &id, n);
+        }
+        // and their flavoured ones: the good itself (never leaves the pack: see `priority`), and what it is made of
+        // (a dehydrator takes five of it)
+        let mut flavored: Vec<String> = Vec::new();
+        for (good, n) in racc.into_iter().filter(|(id, _)| id.contains(':') && !id.starts_with(crate::tasks::home::raccoon::CATEGORY)) {
+            if let Some((kind, of)) = good.split_once(':') {
+                want(&mut counts, of, n * crate::tasks::home::raccoon::inputs_per(kind));
+            }
+            flavored.push(good);
+        }
+        // a rabbit's foot for the special charm, once the secret note that tells of it is read
+        if crate::plan::life::notes::foot_wanted(&progress.extra) {
+            want(&mut counts, crate::plan::life::notes::RABBITS_FOOT, 1);
+        }
         // five grapes for the dehydrator, while no raisins were ever shipped
         if progress.shipped.is_missing("Raisins") {
             // (a dozen: a stack of five must be of one quality, and the kegs took every grape beyond five)
             want(&mut counts, "398", 12);
+        }
+        // the starfruit the Junimo huts still to be raised take, nine each
+        if progress.has("hasPickedUpMagicInk") {
+            want(&mut counts, crate::plan::life::junimo::STARFRUIT, crate::plan::life::junimo::huts_left(progress, None) * crate::plan::life::junimo::STARFRUIT_A_HUT);
+        }
+        // ten diamonds for the volcano dwarf's book (the last of "Well-read" sold for something other than gold)
+        if !progress.has("read:Book_Diamonds") {
+            want(&mut counts, crate::tasks::isle::volcano::DIAMOND, crate::tasks::isle::volcano::BOOK_DIAMONDS);
         }
         // the museum
         for id in &progress.museum.missing {
@@ -343,7 +377,7 @@ impl Keep {
             .map(|i| i.bare_id().to_string())
             .collect();
         let quest = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
-        Keep { counts, food, unshipped, stock, starred, off_season, quest, statue: progress.stardrop("CF_Statue") }
+        Keep { counts, food, unshipped, stock, starred, off_season, quest, statue: progress.stardrop("CF_Statue"), best_weapon: world.weapon().map(|w| w.id.clone()), flavored }
     }
 
     /// What the chest holds need not be carried as well.
@@ -426,6 +460,11 @@ impl Keep {
             if junk(item) || !item.sellable() {
                 continue;
             }
+            // (nor the flavoured good the raccoons ask for: kept by its kind and flavour, not by its id, it was in no
+            // count here, and two wild plum jellies made for them went into the bin)
+            if self.raccoons_want(item) {
+                continue;
+            }
             // (a skill book picked up is sold: nothing reads it)
             if item.bare_id().starts_with("Book") || item.bare_id().starts_with("SkillBook") || item.is_seed() && self.off_season.iter().any(|s| s == item.bare_id()) {
                 out.push((item.slot, item.stack));
@@ -470,7 +509,12 @@ impl Keep {
     }
 
     pub fn keeps(&self, item: &Item) -> bool {
-        Keep::always(item) || self.counts.get(item.bare_id()).is_some_and(|n| *n > 0)
+        Keep::always(item) || self.counts.get(item.bare_id()).is_some_and(|n| *n > 0) || self.raccoons_want(item)
+    }
+
+    /// One of the raccoons' flavoured wants (the very flavour)?
+    pub fn raccoons_want(&self, item: &Item) -> bool {
+        !item.of.is_empty() && self.flavored.iter().any(|w| item.matches_want(w))
     }
 
     /// Chest slots to throw away when it is all but full: junk, things made once for the collection that the bot never
@@ -484,6 +528,7 @@ impl Keep {
             .enumerate()
             .filter(|(n, _)| storage.homes.get(*n).map_or(storage.at, |h| *h) == at)
             .map(|(_, i)| i)
+            .filter(|i| !TROPHIES.contains(&i.id.as_str()))
             .filter(|i| junk(i) || i.id == STARTER_SWORD && world.items().any(|w| w.name == "Claymore") || i.kind == ItemKind::Furniture || i.kind == ItemKind::BigCraftable && !PLACED_IDS.contains(&i.id.as_str()) && !crate::plan::economy::RARECROWS.contains(&i.id.as_str()) || UNUSED_IDS.contains(&i.id.as_str()) || rank(&i.id).is_some_and(|r| best.is_some_and(|b| r <= b)))
             .map(|i| i.slot)
             .collect()
@@ -492,7 +537,14 @@ impl Keep {
     /// How much an item is wanted in the backpack (higher stays longer); `None` never leaves it.
     pub fn priority(&self, item: &Item) -> Option<i64> {
         // (staircases are carried into the Mines: the way down when the farmer is hurt)
-        if item.tool.is_some() || item.id.starts_with("(T)") || item.id.starts_with("(W)") || item.id == crate::tasks::mine::STAIRCASE {
+        // (a weapon only while it is the best one, or a scythe: five swords and a slingshot rode in a pack of thirty-six
+        // for a year, with no slot left for the wood of the first chest)
+        if item.id.starts_with("(W)") && !item.name.contains("Scythe") && self.best_weapon.as_deref().is_some_and(|b| b != item.id) {
+            return Some(12);
+        }
+        // (and the raccoons' flavoured goods, carried until their request takes them: there is no fetching one of a
+        // flavour from the chest)
+        if item.tool.is_some() || item.id.starts_with("(T)") || item.id.starts_with("(W)") || item.id == crate::tasks::mine::STAIRCASE || self.raccoons_want(item) {
             return None;
         }
         let wanted = item.kind == ItemKind::Object && self.counts.get(item.bare_id()).is_some_and(|n| *n > 0);
@@ -548,11 +600,13 @@ impl Keep {
 
     /// Without a chest: kept things needed least that could be sold instead, to leave `room` slots free.
     pub fn spare(&self, world: &World, room: i64) -> Vec<(i64, i64)> {
-        // (without a chest, never the wood a chest is built from)
+        // (without a chest, never the wood a chest is built from: of a stack, only what is beyond it. Sold whole, a
+        // stack of 154 went to the bin, and the next of 113, and no chest was made for a year)
+        let wood_kept = crate::plan::CHEST_WOOD;
         let mut items: Vec<(i64, i64, i64)> = world
             .items()
-            .filter(|i| i.sellable() && !junk(i) && !(i.bare_id() == "388" && i.stack < 100))
-            .filter_map(|i| self.priority(i).map(|p| (p, i.slot, i.stack)))
+            .filter(|i| i.sellable() && !junk(i) && !(i.bare_id() == "388" && i.stack <= wood_kept))
+            .filter_map(|i| self.priority(i).map(|p| (p, i.slot, if i.bare_id() == "388" { i.stack - wood_kept } else { i.stack })))
             .collect();
         items.sort_unstable();
         let need = (room - world.free_slots()).max(0) as usize;

@@ -110,7 +110,7 @@ namespace SdvBotBridge
             // the greenhouse's bed of taro (grown ahead for Caroline's order): plants, ripe ones, sprinklers
             if (Game1.getLocationFromName("Greenhouse") is GameLocation glass)
             {
-                int sown = 0, ripe = 0, sprinklers = 0;
+                int sown = 0, ripe = 0, sprinklers = 0, berries = 0, berriesRipe = 0;
                 foreach (var feature in glass.terrainFeatures.Values)
                     if (feature is StardewValley.TerrainFeatures.HoeDirt soil && soil.crop != null && !soil.crop.dead.Value && soil.crop.indexOfHarvest.Value == "830")
                     {
@@ -118,6 +118,15 @@ namespace SdvBotBridge
                         if (soil.readyForHarvest())
                             ripe++;
                     }
+                    // (and its patch of strawberries, grown out of their spring for the raccoons and the collections)
+                    else if (feature is StardewValley.TerrainFeatures.HoeDirt berry && berry.crop != null && !berry.crop.dead.Value && berry.crop.indexOfHarvest.Value == "400")
+                    {
+                        berries++;
+                        if (berry.readyForHarvest())
+                            berriesRipe++;
+                    }
+                flags.Add($"berrySown{berries}");
+                flags.Add($"berryReady{berriesRipe}");
                 foreach (var thing in glass.objects.Values)
                     if (thing.QualifiedItemId == "(O)645")
                         sprinklers++;
@@ -238,6 +247,9 @@ namespace SdvBotBridge
                 ["house"] = p.HouseUpgradeLevel,
                 ["children"] = p.getChildrenCount(),
                 ["crops_shipped"] = new JObject(Polyculture.Select(id => new JProperty(id, p.basicShipped.TryGetValue(id, out int n) ? n : 0))),
+                // the pet, the children, the spouse, the raccoons, Joja, the special items and powers, the secret notes,
+                // what is worn
+                ["extra"] = Extra.Report(),
             };
         }
 

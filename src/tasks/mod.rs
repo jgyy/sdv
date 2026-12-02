@@ -14,6 +14,7 @@ pub mod mine;
 pub mod plot;
 pub mod quest;
 pub mod fest;
+pub mod home;
 pub mod town;
 
 pub use errands::{bus, crabpot, craft, donate, livestock, shop, social, tapper, upkeep};

@@ -243,6 +243,11 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
     // (held back from the sprinklers only: put into the shared ledger it was "spoken for" against the very recipe it
     // was kept for, and the farm computer went unmade beside fourteen refined quartz)
     let mut reserved: Vec<(String, i64)> = Vec::new();
+    // (and the boat's five battery packs while it is not mended: eighteen iridium sprinklers took every pack the
+    // lightning rods made, and the boat to the island, a tenth of Perfection, waited on them)
+    if !progress.has("willyBoatFixed") && !progress.has("willyBoatTicketMachine") {
+        reserved = crate::plan::milestones::with_spoken(&[("787".to_string(), 5)], &reserved);
+    }
     for name in progress.crafting.missing.iter().filter(|n| progress.known_crafting.contains(n)) {
         let held: Vec<(String, i64)> = data.recipes.get(name, false).map(|r| r.ingredients.iter().filter(|(id, _)| id == "338").cloned().collect()).unwrap_or_default();
         if !held.is_empty() {
@@ -268,7 +273,7 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
             let needs = recipe.filter(|_| spare == 0 && !anchor).filter(|r| {
                 let kept = |id: &str| boards.get(crate::world::item::bare(id)).map_or(0, |(n, _, _)| *n);
                 let times: Vec<(String, i64)> = r.ingredients.iter().map(|(id, n)| (id.clone(), n + kept(id))).collect();
-                from_chest(world, storage, &crate::plan::milestones::with_spoken(&crate::plan::milestones::with_spoken(&times, &reserved), spoken)).is_some()
+                from_chest(world, storage, &crate::plan::milestones::claimed(&crate::plan::milestones::claimed(&times, &reserved), spoken)).is_some()
             });
             if spare == 0 && needs.is_none() {
                 break;

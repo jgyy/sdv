@@ -159,6 +159,15 @@ namespace SdvBotBridge
             }
         }
 
+        /// <summary>A "Passable" of F on the Back layer's own tile: the game's collision stops a farmer there though
+        /// <c>isTilePassable</c> lets it by (the island's south-east, one step of shallow water short of the warp,
+        /// shut until the resort is mended: walked into fifty-five times).</summary>
+        private static bool BackBlocks(GameLocation loc, int x, int y)
+        {
+            string v = loc.doesTileHaveProperty(x, y, "Passable", "Back");
+            return v != null && !v.StartsWith("T", StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>The location's tiles, one character each.</summary>
         public static char[,] Tiles(GameLocation loc, out bool[,] dig)
         {
@@ -176,7 +185,7 @@ namespace SdvBotBridge
                         c = lava;
                     else if (Water(loc, x, y))
                         c = '~';
-                    else if (!loc.isTilePassable(new Location(x, y), Game1.viewport))
+                    else if (!loc.isTilePassable(new Location(x, y), Game1.viewport) || BackBlocks(loc, x, y))
                         c = '#';
                     else if (loc.objects.TryGetValue(v, out var obj))
                         c = ObjectChar(obj);
@@ -637,7 +646,7 @@ namespace SdvBotBridge
                         t[x, y] = lava;
                     else if (Water(loc, x, y))
                         t[x, y] = '~';
-                    else if (!loc.isTilePassable(new Location(x, y), Game1.viewport))
+                    else if (!loc.isTilePassable(new Location(x, y), Game1.viewport) || BackBlocks(loc, x, y))
                         t[x, y] = '#';
                     else
                         t[x, y] = dig[x, y] ? ',' : '.';
@@ -786,6 +795,29 @@ namespace SdvBotBridge
 
         /// <summary>The water tiles of a place that lie at least <paramref name="min"/> tiles from any land, as the
         /// game reckons it for a bobber (a rock drawn over water is water to it: the tile map alone cannot say).</summary>
+        /// <summary>GET /tiles?location=X&amp;layer=Buildings&amp;index=1,2: where tiles of those sheet indexes lie (some of
+        /// the game's map behaviour is keyed on the tile drawn, not on an action: the special charm's truck, the gold
+        /// statue's bush).</summary>
+        public static JObject Tiles(string name, string layerName, string indexes)
+        {
+            var loc = Find(name);
+            if (loc?.map == null)
+                return Util.Error($"no location called {name}");
+            var wanted = new HashSet<int>(indexes.Split(',').Select(s => int.TryParse(s.Trim(), out int n) ? n : -1).Where(n => n >= 0));
+            var layer = loc.map.GetLayer(string.IsNullOrEmpty(layerName) ? "Buildings" : layerName);
+            if (layer == null)
+                return Util.Error($"no layer {layerName} in {name}");
+            var list = new JArray();
+            for (int x = 0; x < layer.LayerWidth; x++)
+                for (int y = 0; y < layer.LayerHeight; y++)
+                {
+                    var t = layer.Tiles[x, y];
+                    if (t != null && wanted.Contains(t.TileIndex))
+                        list.Add(new JObject { ["x"] = x, ["y"] = y, ["index"] = t.TileIndex, ["sheet"] = t.TileSheet?.Id ?? "" });
+                }
+            return new JObject { ["tiles"] = list };
+        }
+
         public static JObject Shore(string name, int min)
         {
             var loc = Find(name);

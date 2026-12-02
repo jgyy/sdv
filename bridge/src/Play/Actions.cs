@@ -61,11 +61,14 @@ namespace SdvBotBridge
                 case "tv": return WatchTv();
                 case "attach": return Attach(Util.Int(body, "rod", -1), Util.Int(body, "slot", -1));
                 case "eat": return Eat(Util.Int(body, "slot", -1));
-                case "equip": return Equip(Util.Int(body, "slot", -1));
+                case "equip": return Hands.Equip(body);
                 case "use": return UseItem(Util.Int(body, "slot", -1));
                 case "touch": return Hands.Touch(Util.Int(body, "slot", -1));
                 case "office_donate": return Hands.OfficeDonate();
                 case "forge": return Hands.Forge(Util.Int(body, "slot", -1), Util.Int(body, "with", -1));
+                case "joja_buy": return Hands.JojaBuy(Util.Int(body, "button", -1));
+                case "arcade": return Arcade.Set(Util.Bool(body, "on", true), Util.Bool(body, "quit", false));
+                case "arcade_start": return Arcade.Start(Util.Bool(body, "resume", false));
                 case "craft": return CraftProtected(body);
                 case "cast": return Fishing.Cast(Util.Int(body, "slot", -1), Util.Int(body, "dir", -1), (float)(body["power"]?.ToObject<double>() ?? 1.0));
                 case "hook": return Fishing.Hook();
@@ -236,7 +239,7 @@ namespace SdvBotBridge
         private static JObject Unstick()
         {
             if (Game1.activeClickableMenu != null || Game1.eventUp || Game1.CurrentEvent != null || Game1.dialogueUp)
-                return Util.Error("a menu or cutscene is up");
+                return Util.Error($"a menu or cutscene is up (menu {Game1.activeClickableMenu?.GetType().Name ?? "none"}, event {Game1.eventUp}/{Game1.CurrentEvent?.id ?? "none"}, dialogue {Game1.dialogueUp}, minigame {Game1.currentMinigame?.GetType().Name ?? "none"})");
             if (Game1.globalFade || Game1.fadeToBlack || Game1.newDay)
                 return Util.Error("the screen is fading");
             // a rod left reeling with no minigame is stuck too; any other fishing goes on by itself
@@ -538,7 +541,8 @@ namespace SdvBotBridge
             int trashed = 0;
             foreach (var slot in (body["slots"] as JArray ?? new JArray()).Select(t => (int)t))
             {
-                if (slot < 0 || slot >= chest.Items.Count || chest.Items[slot] == null || !chest.Items[slot].canBeTrashed())
+                // (never a tool: a hoe went to the Lost and Found, and the farm stood unplanted for a year)
+                if (slot < 0 || slot >= chest.Items.Count || chest.Items[slot] == null || chest.Items[slot] is Tool || !chest.Items[slot].canBeTrashed())
                     continue;
                 Utility.trashItem(chest.Items[slot]);
                 chest.Items[slot] = null;
@@ -581,16 +585,6 @@ namespace SdvBotBridge
 
         /// <summary>Put on the boots in a pack slot, as dragging them onto the farmer in the inventory does: the pair
         /// worn before comes back into the slot.</summary>
-        private static JObject Equip(int slot)
-        {
-            if (Busy() is JObject busy)
-                return busy;
-            if (slot < 0 || slot >= P.Items.Count || !(P.Items[slot] is Boots boots))
-                return Util.Error("no boots in that slot");
-            P.Items[slot] = P.Equip(boots, P.boots);
-            return Util.Ok($"wearing {boots.Name}");
-        }
-
         /// <summary>Use the object in a pack slot as the action button does with it in hand: a book is read (and
         /// gone), a totem warps.</summary>
         private static JObject UseItem(int slot)
@@ -832,6 +826,33 @@ namespace SdvBotBridge
             var reflection = ModEntry.Instance.Helper.Reflection;
             int deposited = 0;
             string unpaid = null;
+            // (the raccoons' request: a note of one bundle, its page set up by the note itself, and no list of bundles
+            // at all. Every visit put in "nothing": the loop below walked the empty list. What goes in is kept, one
+            // ingredient at a time, in the world's raccoonBundles, so a part of the request may be given now)
+            if (jm.bundles.Count == 0 && jm.currentPageBundle != null && jm.specificBundlePage)
+            {
+                var only = jm.currentPageBundle;
+                var carried = P.Items;
+                for (int i = 0; i < carried.Count; i++)
+                {
+                    foreach (var slot in jm.ingredientSlots)
+                    {
+                        if (carried[i] == null)
+                            break;
+                        if (slot.item == null && only.canAcceptThisItem(carried[i], slot))
+                        {
+                            carried[i] = only.tryToDepositThisItem(carried[i], slot, "LooseSprites\\raccoon_bundle_menu", jm);
+                            deposited++;
+                        }
+                    }
+                }
+                if (deposited > 0)
+                    reflection.GetMethod(jm, "checkIfBundleIsComplete").Invoke();
+                if (deposited > 0)
+                    return new JObject { ["status"] = "ok", ["deposited"] = deposited, ["complete"] = only.complete };
+                var asked = only.ingredients.Where(x => !x.completed).Select(x => $"{x.id}{(string.IsNullOrEmpty(x.preservesId) ? "" : ":" + x.preservesId)} x{x.stack} q{x.quality}");
+                return Util.Error("nothing carried that the request takes (it asks " + string.Join(", ", asked) + ")");
+            }
             foreach (var bundle in jm.bundles.ToList())
             {
                 if (bundle.complete)
@@ -892,7 +913,8 @@ namespace SdvBotBridge
             }
             // two bundles finished in one visit: the note checks the other's completion before it lands, and the area
             // is never restored; the area's restoration runs as the note closes
-            if (deposited > 0 && Game1.getLocationFromName("CommunityCenter") is CommunityCenter cc)
+            // (only at the Community Center: the raccoons' request is a note of the same kind, in the Forest)
+            if (deposited > 0 && Game1.currentLocation is CommunityCenter cc)
             {
                 foreach (int area in Quests.FinishedAreas(cc).Where(a => !cc.areasComplete[a]))
                 {
@@ -927,8 +949,8 @@ namespace SdvBotBridge
             if (!(Game1.activeClickableMenu is TitleMenu title))
                 return Util.Error("not on the title screen");
             Game1.resetPlayer();
-            // female unless asked otherwise; hair as the character menu's gender buttons set it
-            bool male = Util.Bool(body, "male", false);
+            // male unless asked otherwise; hair as the character menu's gender buttons set it
+            bool male = Util.Bool(body, "male", true);
             Game1.player.changeGender(male);
             Game1.player.changeHairStyle(male ? 0 : 16);
             string name = Util.Str(body, "name");

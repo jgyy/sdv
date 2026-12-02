@@ -36,6 +36,14 @@ namespace SdvBotBridge
                 case LevelUpMenu lu:
                     o["professions"] = lu.isProfessionChooser ? new JArray(Professions(lu)) : new JArray();
                     break;
+                case NamingMenu:
+                {
+                    var (what, male) = Names.Naming();
+                    o["naming"] = what;
+                    if (male != null)
+                        o["male"] = male.Value;
+                    break;
+                }
                 case ShopMenu sm:
                     o["shop"] = sm.ShopId ?? "";
                     o["stock"] = Stock(sm);
@@ -188,11 +196,16 @@ namespace SdvBotBridge
         {
             switch (Game1.activeClickableMenu)
             {
-                // a newborn animal wants a name: any will do (the menu cannot be closed without one)
+                // a newborn (child or animal), the pet or the horse wants a name (the menu cannot be closed without
+                // one): a real first name at random, a boy's or a girl's for a baby, never one already in use
                 case NamingMenu nm:
-                    ModEntry.Instance.Helper.Reflection.GetField<TextBox>(nm, "textBox").GetValue().Text = $"Baby{Game1.ticks % 100000}";
+                {
+                    var (what, male) = Names.Naming();
+                    string name = Names.Pick(male);
+                    ModEntry.Instance.Helper.Reflection.GetField<TextBox>(nm, "textBox").GetValue().Text = name;
                     Click(nm, nm.doneNamingButton);
-                    return Util.Ok();
+                    return Util.Ok($"named the {what} {name}");
+                }
                 case ShippingMenu sm:
                     Click(sm, sm.okButton);
                     return Util.Ok();

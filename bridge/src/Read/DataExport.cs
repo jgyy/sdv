@@ -17,10 +17,30 @@ namespace SdvBotBridge
         /// <summary>The legendary fish: one spot each, never fished for by chance.</summary>
         private static readonly HashSet<string> Legendary = new HashSet<string> { "159", "160", "163", "682", "775", "898", "899", "900", "901", "902" };
 
-        public static JObject Set(string name)
+        /// <summary>Raw game data as JSON: a sheet of strings, or (failing that) any data asset whatever its type
+        /// (the shops' data is not strings).</summary>
+        private static JObject Raw(string path)
+        {
+            try
+            {
+                return JObject.FromObject(Game1.content.Load<Dictionary<string, string>>(path));
+            }
+            catch (InvalidCastException)
+            {
+                var asset = Game1.content.Load<object>(path);
+                var token = JToken.FromObject(asset, Newtonsoft.Json.JsonSerializer.CreateDefault(new Newtonsoft.Json.JsonSerializerSettings { ReferenceLoopHandling = Newtonsoft.Json.ReferenceLoopHandling.Ignore }));
+                return token as JObject ?? new JObject { ["value"] = token };
+            }
+        }
+
+        public static JObject Set(string name, string path = null)
         {
             return name switch
             {
+                // (any of the game's text tables by asset name, e.g. Data/Events/Town: for looking things up)
+                "raw" => Wrap(Raw(path ?? "")),
+                "powers" => Wrap(JObject.FromObject(DataLoader.Powers(Game1.content))),
+                "secret_notes" => Wrap(JObject.FromObject(DataLoader.SecretNotes(Game1.content))),
                 "objects" => Objects(),
                 "crops" => Crops(),
                 "fish" => Fish(),

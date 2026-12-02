@@ -42,6 +42,15 @@ pub const PINE_SEED: &str = "(O)833";
 pub const PINEAPPLE: &str = "832";
 pub const PINE_SPRINKLERS: [Pos; 2] = [(78, 46), (83, 46)];
 pub const PINE_BED: Bed = Bed { place: "IslandWest", by: "IslandWest", rect: (76, 44, 85, 48), sprinklers: &PINE_SPRINKLERS, seed: PINE_SEED, crop: PINEAPPLE, what: "the island's field with pineapples" };
+/// The island field's bed again, sown with starfruit where the pineapples leave it room: the Junimo huts' makings
+/// (nine each), grown there in any season.
+pub const STAR_BED: Bed = Bed { place: "IslandWest", by: "IslandWest", rect: PINE_BED.rect, sprinklers: &PINE_SPRINKLERS, seed: "(O)486", crop: "268", what: "the island's field with starfruit" };
+/// The greenhouse bed's lower five rows (its three lower sprinklers water them), of strawberries: grown out of their
+/// spring for the raccoons' dried strawberries, the bin and "Polyculture" (an Egg Festival's packets lay in a chest).
+pub const BERRY_SPRINKLERS: [Pos; 3] = [(6, 17), (11, 17), (15, 17)];
+pub const BERRY_SEED: &str = "(O)745";
+pub const STRAWBERRY: &str = "400";
+pub const BERRY_BED: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 15, 15, 19), sprinklers: &BERRY_SPRINKLERS, seed: BERRY_SEED, crop: STRAWBERRY, what: "the greenhouse with strawberries" };
 /// Tries at one tile before it is left.
 const TRIES: i64 = 4;
 
@@ -58,11 +67,27 @@ pub struct Glass {
     tries: HashMap<Pos, i64>,
     skip: HashSet<Pos>,
     pub done: i64,
+    /// plants picked at most (a few of a bed kept standing ripe for an order: one for the bin, one for a dish)
+    most: Option<i64>,
+    /// where the day of a sowing that put anything in is noted
+    note: Option<&'static str>,
 }
 
 impl Glass {
     pub fn sow(bed: Bed) -> Glass {
-        Glass { bed, mode: Mode::Sow, goto: None, tries: HashMap::new(), skip: HashSet::new(), done: 0 }
+        Glass { bed, mode: Mode::Sow, goto: None, tries: HashMap::new(), skip: HashSet::new(), done: 0, most: None, note: None }
+    }
+
+    /// The day noted under `key` when the sowing puts anything in the ground.
+    pub fn noting(mut self, key: &'static str) -> Glass {
+        self.note = Some(key);
+        self
+    }
+
+    /// No more than so many plants picked.
+    pub fn at_most(mut self, n: i64) -> Glass {
+        self.most = Some(n);
+        self
     }
 
     pub fn reap(bed: Bed) -> Glass {
@@ -133,6 +158,9 @@ impl Task for Glass {
                 }
             }
         } else {
+            if self.most.is_some_and(|m| self.done >= m) {
+                return Step::Done;
+            }
             jobs.extend(w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.ready && !c.dead && c.harvest == crop)).map(|d| ((d.x, d.y), None)));
             if w.free_slots() == 0 && w.count(crop) == 0 {
                 return Step::Fail("no room in the backpack for the crop".to_string());
@@ -149,6 +177,9 @@ impl Task for Glass {
             let sown = w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.harvest == crop)).count();
             let ripe = w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.harvest == crop && c.ready)).count();
             crate::log_info!(LOG, "{}: {} tiles worked; standing now {sown} plants ({ripe} ripe), {} of the seed and {} of the crop carried, {} tiles left alone", self.name(), self.done, w.count(seed), w.count(crop), self.skip.len());
+            if let (Mode::Sow, Some(key), true) = (self.mode, self.note, self.done > 0) {
+                ctx.mem.note(key, serde_json::json!(ctx.world.clock.days_played));
+            }
             return Step::Done;
         };
         if d > 0 && (me.0 - at.0).abs() + (me.1 - at.1).abs() != 1 {

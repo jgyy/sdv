@@ -34,8 +34,16 @@ const FISH_MINUTES: i64 = 150;
 const LEO: &str = "Leo";
 const HUT: &str = "IslandHut";
 const LEO_UNTIL: i64 = 1400;
+/// The starfruit's seed, where the day it was last sown on the island is noted, and the days it is looked after then.
+const STAR_SEEDS: &str = "486";
+const STAR_SOWN: &str = "isle_starfruit_sown";
+const STAR_DAYS: i64 = 30;
 /// With the walnuts and parrots done, the island is gone to one day in three (the desert has the day after, the town the third).
 const EVERY: i64 = 3;
+/// Days after a day's gathering that found no walnut before the gathering alone takes the boat again.
+const DRY_WAIT: i64 = 7;
+/// What is remembered of the last day's gathering: the day it began and the walnuts found by then.
+pub const GATHERED: &str = "isle_gather";
 /// The volcano is climbed until this hour, and its job cut off (wherever the farmer then is) at that one.
 const CLIMB_UNTIL: i64 = 1700;
 const CLIMB_CUT: i64 = 2300;
@@ -55,7 +63,19 @@ const GINGER_UNTIL: i64 = 1930;
 /// in gems, the cheapest first.
 const QI_ROOM: &str = "QiNutRoom";
 const QI_BOARD: crate::world::Pos = (2, 4);
-const QI_ORDERS: [&str; 1] = ["QiChallenge9"];
+// (and "Qi's Kindness", fifty loved gifts in a week: the rounds of visits give them anyway, loved first, and its forty
+// gems are two of the recipes)
+const QI_ORDERS: [&str; 2] = ["QiChallenge9", "QiChallenge7"];
+/// The key to the town, as Mr. Qi's gem shop lists it (by name: it has no id of its own), and its price in gems.
+const TOWN_KEY: &str = "name:Key To The Town";
+const TOWN_KEY_GEMS: i64 = 20;
+
+/// Is the key to the town still to buy, with the gems for it in hand?
+fn town_key_wanted(progress: &Progress) -> bool {
+    use crate::base::JsonExt;
+    progress.qi_gems >= TOWN_KEY_GEMS && progress.extra["powers"].list().iter().any(|p| p["id"].s() == "KeyToTheTown" && !p["had"].flag())
+}
+
 const QI_RECIPES: [(&str, i64); 6] = [("Magic Bait", 20), ("Heavy Tapper", 20), ("Deluxe Fertilizer", 20), ("Hyper Speed-Gro", 30), ("Blue Grass Starter", 40), ("Hopper", 50)];
 /// A galaxy soul (three forged into the galaxy sword make it the infinity blade), its price in gems, and the swords.
 pub const SOUL: &str = "896";
@@ -234,10 +254,18 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     }
     let (gather, pay) = wanted(w, progress);
     let isle = &progress.island;
+    // (a day's gathering after which no walnut was found: what lies about is out of reach, behind lava or atop the
+    // volcano, and the gathering alone takes the boat only a week later. Twenty-three days running the boat was taken
+    // at seven for it, home at eight with no walnut more, the farm's seeds never bought and its chores "too late")
+    use crate::base::JsonExt as _;
+    let last = mem.recall(GATHERED);
+    let dry = last["day"].int() > 0 && last["day"].int() < clock.days_played && isle.found <= last["found"].int() && clock.days_played - last["day"].int() < DRY_WAIT;
+    let gather = gather && !dry;
     let built = |name: &str| isle.perches.iter().any(|p| p.name == name && !p.idle);
     // the island's fish never caught, and Leo short of his ten hearts: every other day
     let rod = w.tool(crate::world::Tool::FishingRod).is_some();
-    let fish: Vec<(&str, &str)> = FISH.iter().copied().filter(|(id, place)| rod && progress.fish.is_missing(id) && (*place != "IslandNorth" || built("Hut"))).collect();
+    // (the pirates' cove only once the resort is mended: before, the walk to it jammed a step short, fifty-five days)
+    let fish: Vec<(&str, &str)> = FISH.iter().copied().filter(|(id, place)| rod && progress.fish.is_missing(id) && (*place != "IslandNorth" || built("Hut")) && (!crate::tasks::isle::SOUTH_EAST.contains(place) || built("Resort"))).collect();
     // (once he has moved to the valley he is one of the villagers' round there: sent for on the island, the visit
     // walked off it by the dock to wherever he was, and the day's other jobs had "no route" back)
     let leo = progress.friend(LEO).filter(|f| !f.maxed() && built("Hut") && !progress.has("leoMoved"));
@@ -251,7 +279,7 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     // (Mr. Qi's room is reason enough: an order of his to take, or gems for a recipe)
     let qi_order = !progress.quests.orders.iter().any(|o| o.key.starts_with("QiChallenge")) && QI_ORDERS.iter().any(|k| progress.quests.available_orders.iter().any(|a| a == k));
     let qi_recipe = QI_RECIPES.iter().any(|(r, price)| !progress.known_crafting.iter().any(|k| k == r) && progress.qi_gems >= *price);
-    let qi = isle.found >= 100 && (qi_order || qi_recipe || souls_to_buy(all, progress).is_some());
+    let qi = isle.found >= 100 && (qi_order || qi_recipe || town_key_wanted(progress) || souls_to_buy(all, progress).is_some());
     // (the dig site's bone nodes while bone is still asked for: Gunther's hundred for the bone mill's recipe, the
     // mill's own ten, the ostrich incubator's fifty)
     let bones = built("Bridge") && w.tool(crate::world::Tool::Pickaxe).is_some() && (all.count(BONE) < BONES_WANTED || ["823", "824"].iter().any(|id| progress.has(&format!("fossilWanted{id}")) && all.count(id) < 2)) && ["Bone Mill", "Ostrich Incubator"].iter().any(|r| progress.crafting.is_missing(r));
@@ -272,8 +300,10 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     let pines = !pine_fetch.is_empty() || !pine_jobs.is_empty() || crate::plan::goals::panel::pines_short(all, progress) > 0 && all.count(CAP) > 0;
     let scraps = !progress.has("journalScrap10") && !progress.has("Island_N_BuriedTreasure") && progress.shipped.is_missing("289");
     let birdie = built("Turtle") && !progress.has("birdieQuestFinished") && (all.count(LOCKET) > 0 || !progress.has("birdieQuestBegun"));
+    // (the Junimo huts' starfruit, sown and picked on the island's field while the huts still want them)
+    let star = built("Turtle") && w.tool(crate::world::Tool::Hoe).is_some() && crate::plan::life::junimo::starfruit_short(all, progress) > 0 && (all.count(STAR_SEEDS) > 0 || mem.recall(STAR_SOWN).as_i64().is_some_and(|d| clock.days_played - d < STAR_DAYS));
     // (every day while the pineapples are being picked for the order: they bear again each week of its four)
-    let regular = (clock.day % EVERY == 1 || pine_reap || ginger_order) && (mussels || birdie || cave || hunting || survey || egg || scraps || pines || !fish.is_empty() || leo.is_some() || climb || bar.is_some() || trader.is_some() || ginger || qi || bones);
+    let regular = (clock.day % EVERY == 1 || pine_reap || ginger_order) && (mussels || birdie || cave || hunting || survey || egg || scraps || pines || star || !fish.is_empty() || leo.is_some() || climb || bar.is_some() || trader.is_some() || ginger || qi || bones);
     if !gather && !pay && !regular {
         return None;
     }
@@ -346,6 +376,15 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     for job in pine_jobs {
         jobs.push((job, LEAVE_BY));
     }
+    // the huts' starfruit: what is ripe picked, and the seeds carried sown in what room the pineapples leave
+    if star {
+        jobs.push((Box::new(crate::tasks::town::glass::Glass::reap(crate::tasks::town::glass::STAR_BED)), LEAVE_BY));
+        let seeds = all.count(STAR_SEEDS);
+        if seeds > 0 {
+            before.push(Box::new(Fetch::optional(vec![(STAR_SEEDS.to_string(), seeds)])));
+            jobs.push((Box::new(crate::tasks::town::glass::Glass::sow(crate::tasks::town::glass::STAR_BED).noting(STAR_SOWN)), LEAVE_BY));
+        }
+    }
     // (and until that scrap is read, the rod off the island's shore: one bite in a dozen there is a scrap of the
     // journal, the surest way to them)
     if scraps && w.tool(crate::world::Tool::FishingRod).is_some() {
@@ -402,6 +441,10 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
         if let Some((_, price)) = QI_RECIPES.iter().find(|(r, price)| !knows(r) && progress.qi_gems >= *price) {
             crate::log_info!(LOG, "Mr. Qi's shop: {} gems in hand, a recipe at {price}", progress.qi_gems);
             jobs.push((Box::new(Stall::new("spend Mr. Qi's gems on a recipe", QI_ROOM, At::Action("QiGemShop"), Vec::new(), true)), SHOP_UNTIL));
+        } else if town_key_wanted(progress) {
+            // the key to the town (a power of the collection's): twenty gems
+            crate::log_info!(LOG, "Mr. Qi's shop: {} gems in hand, the key to the town", progress.qi_gems);
+            jobs.push((Box::new(Stall::new("buy the key to the town of Mr. Qi", QI_ROOM, At::Action("QiGemShop"), vec![(TOWN_KEY.to_string(), 1)], false)), SHOP_UNTIL));
         } else if let Some(n) = souls_to_buy(all, progress) {
             // his recipes all known: three galaxy souls, forty gems each, make the galaxy sword the infinity blade
             crate::log_info!(LOG, "Mr. Qi's shop: {} gems in hand, {n} galaxy souls to buy", progress.qi_gems);
@@ -420,6 +463,11 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     if climb {
         // (with the can full: lava is crossed a splash a tile)
         before.push(Box::new(Fill::new()));
+        // (and the ten diamonds the dwarf on the fifth floor takes for his book, once they are together)
+        let diamonds = crate::tasks::isle::volcano::BOOK_DIAMONDS;
+        if !progress.has("read:Book_Diamonds") && all.count(crate::tasks::isle::volcano::DIAMOND) >= diamonds && all.count("Book_Diamonds") == 0 {
+            before.push(Box::new(Fetch::optional(vec![(crate::tasks::isle::volcano::DIAMOND.to_string(), diamonds)])));
+        }
         jobs.push((Box::new(Volcano::new(CLIMB_UNTIL).stones(turn == "827")), CLIMB_CUT));
     }
     // the island's ginger (for the shipping collection, the dwarf's ginger ale and the island's totem), while fewer
@@ -434,7 +482,9 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     let climb_first = crate::plan::goals::panel::pines_short(all, progress) > all.count(CAP);
     // (and the weeds before the climb: the frog under one of them is the field office's last piece, and behind
     // the climb their hours ran out three visits running)
-    jobs.sort_by_key(|(t, _)| if t.name().starts_with("barter") || t.name().starts_with("bring the fossils") || t.name().starts_with("answer the field") { 0 } else if t.name().starts_with("clear the Island") { 1 } else if climb_first && t.name().starts_with("climb") { 2 } else { 3 });
+    // (and the walnuts' gathering before the climb too: it is a day a week now, and begun at half past one after the
+    // climb, its walk to the west's buried walnut ended at four, out of time, with four walnuts in reach undug)
+    jobs.sort_by_key(|(t, _)| if t.name().starts_with("barter") || t.name().starts_with("bring the fossils") || t.name().starts_with("answer the field") { 0 } else if t.name().starts_with("clear the Island") || t.name().starts_with("gather the island") { 1 } else if climb_first && t.name().starts_with("climb") { 2 } else { 3 });
     // a farm totem or two for the way home, when the honey for them is by
     let totems = all.count(FARM_TOTEM);
     let makings = [("709", 1), ("340", 1), ("771", 20)];
@@ -479,5 +529,22 @@ mod tests {
         // walnuts in hand and a parrot waiting for them: any day
         let pay = Progress::parse(&json!({"flags": ["willyBoatFixed"], "island": {"found": 130, "walnuts": 30, "golden_parrot": true, "perches": [{"name": "House", "nuts": 20, "state": "Idle", "available": true}]}}));
         assert_eq!(wanted(&w, &pay), (false, true));
+    }
+
+    #[test]
+    fn a_days_gathering_that_found_nothing_keeps_the_boat_home_for_a_week() {
+        let keep = crate::plan::keep::Keep::default();
+        let data = GameData::default();
+        // (day 5: not the island's own day in three, so the gathering is the trip's only reason)
+        let w = World::parse(&json!({"time": {"time": 610, "day": 5, "season": "summer", "days_played": 500}, "player": {"money": 100_000}}));
+        let p = Progress::parse(&json!({"flags": ["willyBoatFixed"], "island": {"found": 45, "walnuts": 4, "perches": [{"name": "GoldenParrot", "place": "IslandNorth", "x": 14, "y": 14, "nuts": -1, "state": "Idle", "available": true}]}}));
+        let mut mem = crate::tasks::Memory::default();
+        assert_eq!(names(trip(&w, &w, &data, &p, &keep, &mem)).as_deref(), Some("a day on the island"), "nothing remembered");
+        mem.note(GATHERED, json!({"day": 498, "found": 45}));
+        assert!(trip(&w, &w, &data, &p, &keep, &mem).is_none(), "two days ago, and no walnut found since");
+        mem.note(GATHERED, json!({"day": 498, "found": 40}));
+        assert!(trip(&w, &w, &data, &p, &keep, &mem).is_some(), "five found since");
+        mem.note(GATHERED, json!({"day": 493, "found": 45}));
+        assert!(trip(&w, &w, &data, &p, &keep, &mem).is_some(), "a week on, tried again");
     }
 }

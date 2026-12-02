@@ -98,6 +98,9 @@ namespace SdvBotBridge
             {
                 j["price"] = obj.Price;
                 j["edibility"] = obj.Edibility;
+                // what a flavoured good was made of (a jelly's fruit, a smoked fish's fish): the raccoons ask by it
+                if (!string.IsNullOrEmpty(obj.preservedParentSheetIndex.Value))
+                    j["of"] = obj.preservedParentSheetIndex.Value;
             }
             else
             {

@@ -205,3 +205,62 @@ mod tests {
         assert_eq!(strays(&mem), vec![("orchard_629".to_string(), (20, 9))]);
     }
 }
+
+/// A tile for a fruit tree: open ground off the plot and the paths, nothing growing or standing within two tiles.
+pub fn orchard_spot(farm: &Grid, near: Pos, avoid: &HashSet<Pos>) -> Option<Pos> {
+    let clear = crate::tasks::plot::keep_clear(farm);
+    // (the tree and the eight around it on ground that can be dug; grass on it is cut before planting)
+    let open = |p: Pos| {
+        (-2..=2).all(|dx| (-2..=2).all(|dy| farm.passable(p.0 + dx, p.1 + dy) && !avoid.contains(&(p.0 + dx, p.1 + dy))))
+            && (-1..=1).all(|dx| (-1..=1).all(|dy| matches!(farm.at(p.0 + dx, p.1 + dy), Tile::Soil | Tile::Floor | Tile::Grass) && farm.diggable(p.0 + dx, p.1 + dy)))
+    };
+    let mut spots: Vec<Pos> = (0..farm.h)
+        .flat_map(|y| (0..farm.w).map(move |x| (x, y)))
+        // (the game plants a tree only in ground that can be dug)
+        .filter(|p| !clear.contains(p) && open(*p))
+        .collect();
+    spots.sort_by_key(|p| distance(*p, near));
+    spots.first().copied()
+}
+
+/// One fruit tree a day while there is money: each bears something the shipping collection lacks.
+pub fn plant_one(world: &crate::world::World, progress: &crate::data::perfection::Progress, mem: &Memory, farm: &Grid, keep: crate::plan::keep::Keep, fund: i64, out: &mut Vec<Box<dyn Task>>) {
+    // (a tree bears four weeks after planting: those of the season after this one first, then the one after that)
+    let order: [usize; 6] = match world.clock.season {
+        crate::world::Season::Spring => [2, 3, 5, 4, 1, 0],
+        crate::world::Season::Summer => [5, 4, 1, 0, 2, 3],
+        _ => [1, 0, 2, 3, 5, 4],
+    };
+    // (a tree is planted for a fruit the collection lacks, or again where the orchard was cut down: `ORCHARD_AGAIN`)
+    let again = !mem.recall(crate::plan::milestones::ORCHARD_AGAIN).is_null();
+    let next = order.iter().map(|i| &crate::plan::milestones::ORCHARD[*i]).find(|(sapling, fruit, _)| (again || progress.shipped.is_missing(fruit)) && mem.recall(&format!("orchard_{sapling}")).is_null());
+    let Some(&(sapling, _, price)) = next else { return };
+    let id = format!("(O){sapling}");
+    let held = world.count(&id) > 0;
+    // (not out of what is saved once that is nearly together: a sapling a morning kept the purse just under the
+    // Vault's twenty-five thousand for a week)
+    let saved = if world.player.money * 10 >= fund * 7 { fund } else { 0 };
+    if !held && world.player.money < price + crate::plan::milestones::ORCHARD_SPARE + saved {
+        return;
+    }
+    let mut taken: HashSet<Pos> = crate::tasks::plot::from_json(mem.recall("plot")).into_iter().collect();
+    taken.extend(crate::tasks::plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)));
+    let home = farm.spot("bin").unwrap_or((farm.w / 2, farm.h / 2));
+    // (in the orchard's row when one is laid out, and not before the strays have come out of the ground)
+    if !crate::plan::goals::orchard::row(mem).is_empty() && !crate::plan::goals::orchard::strays(mem).is_empty() {
+        return;
+    }
+    let Some(at) = crate::plan::goals::orchard::next_spot(mem).or_else(|| orchard_spot(farm, home, &taken)) else { return };
+    let mut plant = crate::tasks::craft::Place::new(&id, "Farm", at);
+    plant.sapling = true;
+    plant.remember = Some(format!("orchard_{sapling}"));
+    let mut tasks: Vec<Box<dyn Task>> = Vec::new();
+    if !held {
+        let Some(shop) = crate::tasks::shop::Shopping::new("SeedShop", vec![crate::tasks::shop::Want::id(&id, 1, price)]) else { return };
+        // (the sapling wants a slot)
+        tasks.push(Box::new(crate::tasks::upkeep::Tidy::new(keep, false)));
+        tasks.push(Box::new(shop));
+    }
+    tasks.push(Box::new(plant));
+    out.push(Box::new(crate::tasks::Sequence { label: "plant a fruit tree".to_string(), tasks }));
+}

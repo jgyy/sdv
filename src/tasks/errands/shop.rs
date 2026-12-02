@@ -78,7 +78,7 @@ const BEHIND: [(&str, &str); 6] = [("SeedShop", "Pierre"), ("FishShop", "Willy")
 const COUNTER_TICKS: i64 = 90;
 
 /// Shops kept from no counter: (shop, the villager spoken to).
-const KEEPERS: [(&str, &str); 2] = [("ShadowShop", "Krobus"), ("Dwarf", "Dwarf")];
+const KEEPERS: [(&str, &str); 3] = [("ShadowShop", "Krobus"), ("Dwarf", "Dwarf"), ("Raccoon", "MrsRaccoon")];
 
 pub struct Shopping {
     pub shop: &'static Shop,
@@ -101,7 +101,10 @@ impl Shopping {
         let pos = ctx.world.player.pos();
         let at = grid.actions.iter().filter(|(_, _, a)| self.shop.is_counter(a)).map(|(x, y, _)| (*x, *y)).min_by_key(|p| distance(pos, *p));
         // (a shop with no counter is its keeper: Krobus in the sewer sells from where he stands)
-        at.or_else(|| KEEPERS.iter().find(|(shop, _)| *shop == self.shop.id).and_then(|(_, keeper)| ctx.npc_at(keeper).ok().flatten()).filter(|(place, _)| place == self.shop.location).map(|(_, at)| at))
+        let keeper = KEEPERS.iter().find(|(shop, _)| *shop == self.shop.id).map(|(_, k)| *k);
+        // (a keeper who is no villager, Mrs. Raccoon, is looked for among those standing here)
+        let near = |name: &str| (ctx.world.player.location == self.shop.location).then(|| ctx.world.here.npcs.iter().find(|n| n.name == name).map(|n| (n.x, n.y))).flatten();
+        at.or_else(|| keeper.and_then(|k| ctx.npc_at(k).ok().flatten().filter(|(place, _)| place == self.shop.location).map(|(_, at)| at).or_else(|| near(k))))
     }
 
     fn shop_menu(&mut self, menu: &Menu, money: i64) -> Step {

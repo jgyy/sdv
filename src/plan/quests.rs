@@ -147,12 +147,10 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                     if all.count(item) >= 1 && world.clock.time < *to {
                         // (the item fetched as the errand begins, one errand with the walk: planned as two, the walk
                         // to Marnie's was made without the carrot it was for)
+                        // (fetched whether or not it is carried as the day is planned: carried in the morning, the cave
+                        // carrot was put away by the day's tidying and the walk to Marnie's found none)
                         let carry = Box::new(CarryIn::new(&q.id, item, place, *from, *to, outside));
-                        if world.count(item) == 0 {
-                            out.push(Box::new(Sequence { label: carry.name(), tasks: vec![Box::new(Fetch::optional(vec![(item.to_string(), 1)])), carry] }));
-                        } else {
-                            out.push(carry);
-                        }
+                        out.push(Box::new(Sequence { label: carry.name(), tasks: vec![Box::new(Fetch::optional(vec![(item.to_string(), 1)])), carry] }));
                     }
                 }
             }
@@ -211,12 +209,12 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         // Taken unseen it asked for pineapples three times and ginger once, a month gone each time)
         let caroline = crate::plan::goals::panel::wanted(progress) && log.available_orders.iter().any(|a| a == "Caroline") && crate::plan::goals::panel::can_fill(progress, &log.available_asks, world.clock.day);
         let unpaid = RECIPE_ORDERS.iter().filter(|k| !log.completed_orders.iter().any(|c| c == *k));
+        // (the other orders that pay in a recipe are taken meanwhile: held back for hers, which asks for the ripe taro
+        // one week in a dozen, the bobber, the bone mill, the crusher, the mini-obelisk and the farm computer all
+        // waited on it for years. Hers comes first whenever it is up and can be filled)
         if caroline {
             out.push(Box::new(crate::tasks::quest::AcceptOrder::new("Caroline")));
-        } else if crate::plan::goals::panel::wanted(progress) {
-            // (no other order meanwhile: hers is the last that pays in a recipe, and an order under way would
-            // keep the board shut the week hers comes up right)
-        } else if let Some(key) = unpaid.chain(ORDER_CHOICE.iter()).find(|k| log.available_orders.iter().any(|a| a == *k)) {
+        } else if let Some(key) = unpaid.chain(ORDER_CHOICE.iter()).filter(|k| **k != "Caroline").find(|k| log.available_orders.iter().any(|a| a == *k)) {
             out.push(Box::new(crate::tasks::quest::AcceptOrder::new(key)));
         }
     }
@@ -258,26 +256,29 @@ const BOUQUET: &str = "458";
 const BOUQUET_PRICE: i64 = 200;
 const PENDANT: &str = "460";
 
-/// Courting, one at a time: the bouquet for whoever of the bachelors and bachelorettes has eight hearts, and the
-/// pendant, once it is carried, for the one courted at ten.
+/// Courting every bachelor and bachelorette: a bouquet for each as they reach eight hearts (one a day: each is then
+/// dated, and their hearts go on to ten), and the pendant, once all twelve are dated and it is carried, for the one
+/// to marry at ten hearts. (After the wedding a bouquet goes nowhere: everyone is dated first.)
 fn courting(world: &World, data: &GameData, progress: &Progress, all: &World, out: &mut Vec<Box<dyn Task>>, visits: &mut Vec<Visit>, needs: &mut Vec<(String, i64)>) {
     let log = crate::logging::Logger::new("sdvbot.quests");
     if progress.friends.iter().any(|f| matches!(f.status.as_str(), "engaged" | "married")) {
         return;
     }
     let reachable = |f: &&crate::data::perfection::Friend| f.met && !progress.unreachable.iter().any(|u| *u == f.name);
-    match progress.friends.iter().find(|f| f.status == "dating") {
-        None => {
-            let Some(f) = SWEETHEARTS.iter().filter_map(|n| progress.friend(n)).filter(|f| f.points >= 2000).filter(reachable).max_by_key(|f| f.points) else { return };
-            if all.count(BOUQUET) > 0 {
-                crate::log_info!(log, "courting: a bouquet for {} ({} hearts)", f.name, f.hearts());
-                visits.push(Visit::new(&f.name, Some(BOUQUET.to_string())));
-                needs.push((BOUQUET.to_string(), 1));
-            } else if world.player.money >= BOUQUET_PRICE * 3 {
-                out.extend(crate::tasks::shop::Shopping::new("SeedShop", vec![crate::tasks::shop::Want::id(&format!("(O){BOUQUET}"), 1, BOUQUET_PRICE)]).map(|s| Box::new(s) as Box<dyn Task>));
-            }
+    // a bouquet for the next one at eight hearts not yet dated
+    if let Some(f) = SWEETHEARTS.iter().filter_map(|n| progress.friend(n)).filter(|f| f.points >= 2000 && f.status != "dating").filter(reachable).max_by_key(|f| f.points) {
+        if all.count(BOUQUET) > 0 {
+            crate::log_info!(log, "courting: a bouquet for {} ({} hearts)", f.name, f.hearts());
+            visits.push(Visit::new(&f.name, Some(BOUQUET.to_string())));
+            needs.push((BOUQUET.to_string(), 1));
+        } else if world.player.money >= BOUQUET_PRICE * 3 {
+            out.extend(crate::tasks::shop::Shopping::new("SeedShop", vec![crate::tasks::shop::Want::id(&format!("(O){BOUQUET}"), 1, BOUQUET_PRICE)]).map(|s| Box::new(s) as Box<dyn Task>));
         }
-        Some(f) if f.points >= 2500 && world.player.house >= 1 => {
+    }
+    let dear = crate::plan::goals::sweetheart(progress);
+    match progress.friends.iter().find(|f| f.status == "dating" && dear.as_deref() == Some(f.name.as_str())) {
+        None => {}
+        Some(f) if f.points >= 2500 && world.player.house >= 1 && crate::plan::goals::all_dated(progress) => {
             if all.count(PENDANT) > 0 {
                 crate::log_info!(log, "courting: the pendant for {}", f.name);
                 visits.push(Visit::new(&f.name, Some(PENDANT.to_string())));

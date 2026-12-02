@@ -86,7 +86,7 @@ pub struct Friend {
 
 /// The points the one dated is courted to (ten hearts), and a spouse (thirteen).
 pub const DATING_POINTS: i64 = 2500;
-pub const SPOUSE_POINTS: i64 = 3250;
+pub const SPOUSE_POINTS: i64 = 3500;
 
 impl Friend {
     pub fn hearts(&self) -> i64 {
@@ -97,9 +97,10 @@ impl Friend {
         self.points >= self.max
     }
 
-    /// Dated or married, and short of the hearts that stage is courted to: ten hearts when dating (the pendant is
-    /// given then), thirteen as a spouse (the stardrop). Eight hearts are all Perfection counts for a bachelor, so
-    /// the one dated dropped out of every round the day the bouquet was given.
+    /// Dated or married, and short of the hearts that stage is courted to: ten hearts when dating (every bachelor and
+    /// bachelorette is dated, each to all ten), fourteen as a spouse (the stardrop at thirteen, and every heart
+    /// filled). Eight hearts are all Perfection counts for a bachelor, so the one dated dropped out of every round
+    /// the day the bouquet was given.
     pub fn courted(&self) -> bool {
         match self.status.as_str() {
             "dating" => self.points < DATING_POINTS,
@@ -188,6 +189,11 @@ pub struct Progress {
     pub quests: crate::data::quests::QuestLog,
     /// the stable: days of building left (0: standing), if there is one
     pub stable: Option<i64>,
+    /// hay in the farm's silos, and how much they hold
+    pub silo_hay: i64,
+    /// the Junimo huts: (x, y of the top-left tile, things in the hut)
+    pub junimo_huts: Vec<(i64, i64, i64)>,
+    pub hay_room: i64,
     /// every achievement, earned or not (the game's own, and the ones only the platform shows)
     pub achievements: Vec<Achievement>,
     /// Mr. Qi's gems in hand
@@ -197,6 +203,9 @@ pub struct Progress {
     pub children: i64,
     /// how many of each crop "Polyculture" counts have been shipped (fifteen of each earns it)
     pub crops_shipped: HashMap<String, i64>,
+    /// beyond Perfection, as the bridge reports it (pets, children, spouse, raccoons, Joja, powers, secret notes, what
+    /// is worn): read by `plan::life`
+    pub extra: Value,
 }
 
 /// Ginger Island as a day's planning sees it.
@@ -322,11 +331,15 @@ impl Progress {
             unreachable: Vec::new(),
             quests: crate::data::quests::QuestLog::parse(&v["quests"]),
             stable: v["livestock"]["stable"].as_i64(),
+            silo_hay: v["livestock"]["hay"].int(),
+            junimo_huts: v["livestock"]["huts"].list().iter().map(|h| (h["x"].int(), h["y"].int(), h["items"].int())).collect(),
+            hay_room: v["livestock"]["hay_room"].int(),
             qi_gems: v["qi_gems"].int(),
             achievements: v["achievements"].list().iter().map(|a| Achievement { id: a["id"].int_or(-1), name: a["name"].text(), what: a["what"].text(), earned: a["earned"].flag() }).collect(),
             house: v["house"].int(),
             children: v["children"].int(),
             crops_shipped: v["crops_shipped"].entries().map(|(k, n)| (k.clone(), n.int())).collect(),
+            extra: v["extra"].clone(),
         }
     }
 

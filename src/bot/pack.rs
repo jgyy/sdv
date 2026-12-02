@@ -542,7 +542,7 @@ pub(super) fn block_cap(later: &[Box<dyn Task>]) -> Option<i64> {
 /// Until then the day's great errand waits for the morning's chores.
 const CHORES_HOLD: i64 = 1000;
 /// (And the greenhouse's fruit: left to its turn among the day's errands it was never reached on an island day.)
-pub(super) const FARM_FIRST: [&str; 7] = ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for", "tend the animals", "pick the fruit"];
+pub(super) const FARM_FIRST: [&str; 9] = ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for", "tend the animals", "pick the fruit", "look after the family", "put on the best"];
 
 /// How long before its hour a morning shop's errand sets off (hhmm): the town's errands are walked to and waited for
 /// at their doors before the day's long block begins. (Begun first, a trip down the Mines was cut at two for the

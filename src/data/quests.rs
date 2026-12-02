@@ -124,6 +124,8 @@ pub const CARRY_IN: [(&str, &str, &str, i64, i64, &str); 3] = [("21", "78", "Ani
 pub const SKULL_KEY: &str = "19";
 /// Qi's: the Skull Cavern's 25th floor.
 pub const QI_CHALLENGE: &str = "20";
+/// "Cryptic Note": the Skull Cavern's hundredth floor (secret note 10 brings it).
+pub const CRYPTIC_NOTE: &str = "30";
 /// Clint's: done by smelting copper ore in a furnace.
 pub const SMELTING: &str = "12";
 /// Gunther's: done by the next donation to the museum.

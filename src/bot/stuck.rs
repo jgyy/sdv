@@ -61,10 +61,15 @@ impl Bot {
         let notice = menu.kind == "DialogueBox" && menu.responses.is_empty() && world.event.is_none();
         // a bedroom notice is closed at once: its walk steps onto the door again at every turn
         let bedroom = menu.kind == "DialogueBox" && menu.text.contains("not good enough friends");
+        // (the arcade cabinet's question is the arcade errand's to answer as it opens: closed under it, a second game
+        // began, and the order to leave the first was lost. Only if it stays a long while is it closed)
+        let cabinet = menu.text.contains("Prairie King") && self.current.as_ref().is_some_and(|t| t.name() == "play the Prairie King");
         let patience = if bedroom {
             0.0
         } else if notice {
             NOTICE_PATIENCE
+        } else if cabinet {
+            MENU_PATIENCE * 8.0
         } else {
             MENU_PATIENCE
         };
@@ -157,7 +162,11 @@ impl Bot {
         // (a rod left "reeling" with no minigame on screen is stuck like anything else)
         let reeling = world.fishing.phase == "reeling";
         let fishing = !reeling && (!world.fishing.phase.is_empty() || held.is_some_and(|i| i.tool == Some(Tool::FishingRod)));
-        if !(p.using_tool || !p.can_move) || p.walking || fishing || !world.ready {
+        // (nor at the arcade cabinet: its errand waits out the machine and its own questions, and freed there
+        // every third of a second the farmer was never let reach the cabinet again)
+        let arcade = !world.minigame.is_null() || self.current.as_ref().is_some_and(|t| t.name() == "play the Prairie King" || t.name() == "leave the arcade cabinet");
+        // (a walk asked for while the player cannot move is frozen too: it never begins, and nothing else frees it)
+        if !(p.using_tool || !p.can_move) || (p.walking && p.can_move) || fishing || !world.ready || arcade {
             self.frozen_since = None;
             return None;
         }

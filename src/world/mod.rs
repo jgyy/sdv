@@ -224,6 +224,12 @@ pub struct Player {
     pub riding: bool,
     /// what the boots worn are worth (-1: none on)
     pub worn: i64,
+    /// the rings on the left and right hand, the hat and the trinket worn (qualified ids, "" for none), and whether a
+    /// trinket can be worn at all (combat mastery's slot)
+    pub rings: Vec<String>,
+    pub hat: String,
+    pub trinket: String,
+    pub trinket_slot: bool,
     /// where the horse is: (location, tile, named)
     pub horse: Option<(String, Pos, bool)>,
     /// the buffs on: "food", "drink" ...
@@ -614,6 +620,11 @@ pub struct World {
     pub festival: Option<Fest>,
     pub fishing: Fishing,
     pub here: Place,
+    /// an arcade game being played (the Prairie King: world, wave, lives, deaths, game over ...), as the bridge
+    /// reports it; null when none is
+    pub minigame: Value,
+    /// the arcade cabinet's saved game: {died, world, wave, lives}, or null
+    pub arcade_save: Value,
 }
 
 fn pos_list(v: &Value) -> Vec<Pos> {
@@ -673,6 +684,10 @@ impl World {
                 walking: p["walking"].flag(),
                 riding: p["riding"].flag(),
                 worn: p["worn"].int_or(i64::MAX),
+                rings: p["rings"].strings(),
+                hat: p["hat"].text(),
+                trinket: p["trinket"].text(),
+                trinket_slot: p["trinket_slot"].flag(),
                 horse: p["horse"].is_object().then(|| (p["horse"]["location"].text(), (p["horse"]["x"].int(), p["horse"]["y"].int()), p["horse"]["named"].flag())),
                 buffs: p["buffs"].strings(),
                 buff_speed: p["buff_speed"].float(),
@@ -730,6 +745,8 @@ impl World {
                 }),
                 fish: crate::world::item::bare(&bar["fish_id"].text()).to_string(),
             },
+            minigame: v["minigame"].clone(),
+            arcade_save: v["arcade_save"].clone(),
             here: Place {
                 name: h["name"].text(),
                 outdoors: h["outdoors"].flag(),

@@ -24,6 +24,21 @@ pub fn tapped(mem: &crate::tasks::Memory) -> Vec<String> {
     mem.recall(KEY).as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// Forget the tappers whose trees are gone, by the farm in view: a species is tapped only while a tapped tree of it
+/// stands. (Remembered as tapped, the felled oak, maple and mystic tree were never set again: with no oak resin the
+/// second keg was never made, and every keg and jar after it waited on that one for years.)
+pub fn forget_lost(world: &crate::world::World, mem: &mut crate::tasks::Memory) {
+    if world.player.location != "Farm" || !world.here.farm {
+        return;
+    }
+    let had = tapped(mem);
+    let kept: Vec<String> = had.iter().filter(|s| world.here.trees.iter().any(|t| t.tapped && t.species == **s)).cloned().collect();
+    if kept.len() < had.len() {
+        crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "the tappers on {:?} are gone: to be set again", had.iter().filter(|s| !kept.contains(s)).collect::<Vec<_>>());
+        mem.note(KEY, json!(kept));
+    }
+}
+
 /// The grove: three tiles of bare soil against a wall of the farm, away from the field, where the tappers' trees
 /// stand (remembered once laid out). Everywhere else on the farm a wild tree is felled whatever its age, tapped or
 /// not: a grown tree drops seed all round it every night, and the three that bore the tappers stood in the middle of

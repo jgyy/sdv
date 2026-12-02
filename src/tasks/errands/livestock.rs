@@ -103,6 +103,11 @@ impl Task for AtCounter {
             crate::log_info!(crate::logging::Logger::new("sdvbot"), "\"{}\" takes {} gold and {} are left: not walked to", self.label, self.price, w.player.money);
             return Step::Done;
         }
+        // (begun early for the walk, the shop not open yet: waited for at its door. Walked to, its locked door gave
+        // "no route" and Robin's barn was given up three mornings running)
+        if w.player.location != self.shop.location && w.clock.time < self.shop.open {
+            return crate::tasks::wait_at_door(ctx, &mut self.goto, self.shop.location);
+        }
         if w.player.location == self.shop.location {
             let grid = match ctx.here() {
                 Ok(g) => g,
@@ -165,6 +170,14 @@ pub fn grabber_key(building: &str) -> String {
 }
 /// Tiles from the door before one is set down (never in a doorway).
 const GRABBER_OFF_DOOR: i64 = 4;
+/// The auto-petter (Joja's, once the warehouse is open): set down in a coop or a barn it pets every animal there each
+/// morning, and the round has only the grabber, the eggs lying about and the truffles left. What a building that has
+/// one is noted under.
+pub const PETTER: &str = "(BC)272";
+const PETTER_NAME: &str = "Auto-Petter";
+pub fn petter_key(building: &str) -> String {
+    format!("petter:{building}")
+}
 
 /// Tries at one animal or one egg before it is left for the day.
 const ANIMAL_TRIES: i64 = 3;
@@ -253,24 +266,27 @@ impl Task for TendAnimals {
             Ok(g) => g,
             Err(e) => return Step::Fail(e.0),
         };
-        // an auto-grabber: noted where one stands, and one carried is set down where none does (well inside, on a
-        // free tile beside the farmer)
+        // an auto-grabber and an auto-petter: noted where one stands, and one carried is set down where none does
+        // (well inside, on a free tile beside the farmer)
         if building != "Farm" {
-            let stands = w.here.objects.iter().any(|o| o.name == GRABBER_NAME);
-            if stands && ctx.mem.recall(&grabber_key(&building)).is_null() {
-                ctx.mem.note(&grabber_key(&building), json!(true));
-                ctx.mem.save();
-            }
             let me = w.player.pos();
             let off_door = grid.warps.iter().all(|x| distance(me, (x.x, x.y)) >= GRABBER_OFF_DOOR);
-            if !stands && off_door && self.tries.get("set grabber").copied().unwrap_or(0) < ANIMAL_TRIES {
-                if let Some(slot) = w.slot_of(GRABBER) {
-                    let taken = |p: Pos| w.here.objects.iter().any(|o| (o.x, o.y) == p) || w.here.animals.iter().any(|a| (a.x, a.y) == p);
-                    if let Some(at) = [(me.0 + 1, me.1), (me.0 - 1, me.1), (me.0, me.1 - 1)].into_iter().find(|p| grid.passable(p.0, p.1) && !taken(*p)) {
-                        *self.tries.entry("set grabber".to_string()).or_insert(0) += 1;
-                        crate::log_info!(crate::logging::Logger::new("sdvbot.animals"), "{building}: an auto-grabber set down at {at:?}");
-                        ctx.maps.touch(&building);
-                        return crate::tasks::place(slot, at);
+            for (id, name, key) in [(GRABBER, GRABBER_NAME, grabber_key(&building)), (PETTER, PETTER_NAME, petter_key(&building))] {
+                let stands = w.here.objects.iter().any(|o| o.name == name);
+                if stands && ctx.mem.recall(&key).is_null() {
+                    ctx.mem.note(&key, json!(true));
+                    ctx.mem.save();
+                }
+                let tries = format!("set {name}");
+                if !stands && off_door && self.tries.get(&tries).copied().unwrap_or(0) < ANIMAL_TRIES {
+                    if let Some(slot) = w.slot_of(id) {
+                        let taken = |p: Pos| w.here.objects.iter().any(|o| (o.x, o.y) == p) || w.here.animals.iter().any(|a| (a.x, a.y) == p);
+                        if let Some(at) = [(me.0 + 1, me.1), (me.0 - 1, me.1), (me.0, me.1 - 1)].into_iter().find(|p| grid.passable(p.0, p.1) && !taken(*p)) {
+                            *self.tries.entry(tries).or_insert(0) += 1;
+                            crate::log_info!(crate::logging::Logger::new("sdvbot.animals"), "{building}: an {name} set down at {at:?}");
+                            ctx.maps.touch(&building);
+                            return crate::tasks::place(slot, at);
+                        }
                     }
                 }
             }

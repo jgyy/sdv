@@ -9,10 +9,20 @@ use serde_json::json;
 use crate::nav::{Avoid, Distances};
 use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
-use crate::world::{Pos, Thing, Tool, World};
+use crate::world::{Pos, Tool, World};
+
+mod find;
+use find::*;
 
 /// How far out of the way something lying on a floor is fetched from.
 const FIND_REACH: i64 = 14;
+/// Dwarf Scroll I, and the floor tiles hoed for it on one floor at most.
+const SCROLL_ONE: &str = "96";
+const DUG_A_FLOOR: i64 = 20;
+/// The cave carrot (Marnie's request, and the shipping collection): crates and barrels hold one often.
+pub const CAVE_CARROT: &str = "78";
+/// Steps to a crate or barrel gone out of the way for while the cave carrot is wanted.
+const CRATE_REACH: i64 = 8;
 /// Health share below which the bot eats (or leaves, with nothing to eat).
 pub const HURT: f64 = 0.5;
 pub const TIRED: f64 = 0.1;
@@ -35,62 +45,6 @@ const SHRUGGED: i64 = 4;
 const SHELL_BLOWS: i64 = 6;
 const WAITED: i64 = 20;
 
-/// Stones that hold more than stone, by their ids: (node, what it gives). The game names every one of them "Stone":
-/// a list of names ("Copper", "Iron" ...) matched none of them, "ore first" never happened, and iron stayed scarce.
-const NODES: [(&str, &str); 27] = [
-    ("751", "378"),
-    ("849", "378"),
-    ("290", "380"),
-    ("850", "380"),
-    ("764", "384"),
-    ("VolcanoGoldNode", "384"),
-    ("765", "386"),
-    ("95", "909"),
-    ("BasicCoalNode0", "382"),
-    ("BasicCoalNode1", "382"),
-    ("VolcanoCoalNode0", "382"),
-    ("VolcanoCoalNode1", "382"),
-    ("2", "72"),
-    ("4", "64"),
-    ("6", "70"),
-    ("8", "66"),
-    ("10", "68"),
-    ("12", "60"),
-    ("14", "62"),
-    ("44", "gem"),
-    ("46", "mystic"),
-    ("75", "535"),
-    ("76", "536"),
-    ("77", "537"),
-    ("819", "749"),
-    ("843", "848"),
-    ("844", "848"),
-];
-/// Stone itself (the board asks for it too: every rock gives it).
-const STONE: &str = "390";
-/// Steps out of the way a node is gone to before a ladder in sight is taken, when ore is wanted.
-const ORE_REACH: i64 = 15;
-/// The same for the ore a quest asks for: wherever on the floor it lies.
-const GATHER_REACH: i64 = 80;
-
-/// What a stone gives beside stone, when it is a node.
-fn node(stone: &Thing) -> Option<&'static str> {
-    let id = stone.id.trim_start_matches("(O)");
-    NODES.iter().find(|(n, _)| *n == id).map(|(_, gives)| *gives)
-}
-
-/// The nearest node worth leaving the way for: of the ore `asked` for wherever it is, any other when near.
-fn next_node<'a>(w: &'a World, dist: &Distances, skip: &HashSet<Pos>, asked: Option<&str>) -> Option<&'a Thing> {
-    let nodes = w.here.objects.iter().filter(|o| o.kind == "stone" && !skip.contains(&(o.x, o.y)));
-    nodes
-        .filter_map(|o| {
-            let gives = node(o)?;
-            let d = dist.next_to((o.x, o.y))?;
-            (d <= if asked == Some(gives) { GATHER_REACH } else { ORE_REACH }).then_some((d, o))
-        })
-        .min_by_key(|(d, _)| *d)
-        .map(|(_, o)| o)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -182,6 +136,8 @@ pub struct Mining {
     waits: i64,
     /// the mummy's pile a bomb was last set down by, and the game's tick then
     bombed: Option<(Pos, i64)>,
+    /// the floor tiles hoed for the dwarf's first scroll: (on which floor, how many there, which)
+    dug: (i64, i64, HashSet<Pos>),
     /// a bomb burning among the stones: where, since which tick, how far it reaches; and bombs so set this trip
     blasting: Option<(Pos, i64, i64)>,
     blasts: i64,
@@ -206,7 +162,7 @@ pub struct Mining {
 
 impl Mining {
     pub fn new(until: i64, target: i64, want_ore: bool) -> Mining {
-        Mining { until, target, want_ore, lift_to: None, skull: false, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0, breaking: ((0, 0), 0), hunts: 0, dead_end: false, fleeing: false, flee_to: None, stair_set: None, no_stairs: HashSet::new(), bare_since: None, made_room: 0, by_sword: None, gathering: false, stepped_off: 0.0, pre: None, chest_opened: -100.0, bombed: None, blasting: None, blasts: 0 }
+        Mining { until, target, want_ore, lift_to: None, skull: false, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0, breaking: ((0, 0), 0), hunts: 0, dead_end: false, fleeing: false, flee_to: None, stair_set: None, no_stairs: HashSet::new(), bare_since: None, made_room: 0, by_sword: None, gathering: false, stepped_off: 0.0, pre: None, chest_opened: -100.0, bombed: None, blasting: None, blasts: 0, dug: (0, 0, HashSet::new()) }
     }
 
     /// A bomb among the cavern's stones. A floor of the Skull Cavern is wide, the pickaxe takes a stone at a time
@@ -444,38 +400,6 @@ pub fn elevator_floor(deepest: i64, target: i64) -> i64 {
     (deepest.min(target.max(1)) / 5) * 5
 }
 
-/// The monster nearest by the steps to it (or to beside it), of those not given up on: (steps, where it is).
-/// (`bounty`: the monster a quest asks for is hunted however tough.)
-fn prey(w: &World, dist: &Distances, inert: &HashSet<Pos>, tough: i64, bounty: Option<&str>) -> Option<(i64, Pos)> {
-    w.here.monsters.iter().filter(|m| m.health > 0 && (m.health <= tough || bounty.is_some_and(|b| m.name.contains(b))) && !inert.contains(&(m.x, m.y))).filter_map(|m| dist.next_to((m.x, m.y)).or(dist.to((m.x, m.y))).map(|d| (d, (m.x, m.y)))).min()
-}
-
-/// A boulder's tile that can be stood beside, the nearest.
-fn next_clump(grid: &crate::world::Grid, dist: &Distances, skip: &HashSet<Pos>) -> Option<Pos> {
-    let tiles = (0..grid.h).flat_map(|y| (0..grid.w).map(move |x| (x, y)));
-    tiles.filter(|p| grid.at(p.0, p.1) == crate::world::Tile::Clump && !skip.contains(p)).filter_map(|p| dist.next_to(p).map(|d| (d, p))).min().map(|(_, p)| p)
-}
-
-/// What bars the way when no stone can be got to: the nearest weed, barrel or crate beside where the farmer can walk
-/// (the pickaxe breaks all three). A floor's way in is often one tile wide, and one of these in it shut the whole floor.
-fn next_obstacle<'a>(w: &'a World, dist: &Distances, skip: &HashSet<Pos>) -> Option<&'a Thing> {
-    let in_the_way = w.here.objects.iter().filter(|o| matches!(o.kind.as_str(), "weed" | "container") && !skip.contains(&(o.x, o.y)));
-    in_the_way.filter_map(|o| dist.next_to((o.x, o.y)).map(|d| (d, o))).min_by_key(|(d, _)| *d).map(|(_, o)| o)
-}
-
-/// The stone to break next: ore first if wanted, then the nearest.
-fn next_stone<'a>(w: &'a World, dist: &Distances, want_ore: bool, skip: &HashSet<Pos>) -> Option<&'a Thing> {
-    let stones = w.here.objects.iter().filter(|o| o.kind == "stone" && !skip.contains(&(o.x, o.y)));
-    let mut best: Option<(i64, &Thing)> = None;
-    for s in stones {
-        let Some(d) = dist.next_to((s.x, s.y)) else { continue };
-        let cost = d - if want_ore && node(s).is_some() { 12 } else { 0 };
-        if best.is_none_or(|(c, _)| cost < c) {
-            best = Some((cost, s));
-        }
-    }
-    best.map(|(_, s)| s)
-}
 
 impl Task for Mining {
     fn stands_by(&self) -> bool {
@@ -717,6 +641,49 @@ impl Task for Mining {
                 return interact(up, None);
             }
             return self.walk(ctx, GoTo::next_to(&here, up));
+        }
+        // a crate or barrel near by while the cave carrot is still wanted (Marnie's request, the shipping collection):
+        // they hold one often, and only those in the way were ever broken (three years, and not one carrot)
+        let carrot = ctx.progress.quests.open().any(|q| q.id == crate::data::quests::CARRY_IN[0].0) || ctx.progress.shipped.is_missing(CAVE_CARROT);
+        if carrot && w.count(CAVE_CARROT) == 0 && !leaving && !self.fleeing && !tired && health >= HURT {
+            if let Some(pick) = w.tool(Tool::Pickaxe) {
+                let grid = match ctx.here() {
+                    Ok(g) => g,
+                    Err(e) => return Step::Fail(e.0),
+                };
+                let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
+                let crate_near = w.here.objects.iter().filter(|o| o.kind == "container" && !self.skip.contains(&(o.x, o.y))).filter_map(|o| dist.next_to((o.x, o.y)).map(|d| (d, (o.x, o.y)))).filter(|(d, _)| *d <= CRATE_REACH).min();
+                if let Some((_, at)) = crate_near {
+                    if distance(w.player.pos(), at) == 1 {
+                        return self.strike(ctx, pick.slot, at);
+                    }
+                    return self.walk(ctx, GoTo::next_to(&here, at));
+                }
+            }
+        }
+        // the first of the dwarf's scrolls (the translation guide's last, and with the guide the Dwarf's friendship,
+        // which counts for nothing until he is understood): it lies only under the Mines' floors, one hoed tile in
+        // some six hundred. While the museum lacks it, the floor beside the farmer is hoed, a few tiles a floor
+        if level > 0 && level < 120 && !leaving && !self.fleeing && !tired && health >= HURT && ctx.progress.museum.is_missing(SCROLL_ONE) && w.count(SCROLL_ONE) == 0 {
+            if self.dug.0 != level {
+                self.dug = (level, 0, HashSet::new());
+            }
+            if let (Some(hoe), true) = (w.tool(Tool::Hoe), self.dug.1 < DUG_A_FLOOR) {
+                let grid = match ctx.here() {
+                    Ok(g) => g,
+                    Err(e) => return Step::Fail(e.0),
+                };
+                let me = w.player.pos();
+                let bare = |p: Pos| grid.diggable(p.0, p.1) && w.here.object_at(p.0, p.1).is_none() && !w.here.dirt.iter().any(|d| (d.x, d.y) == p) && !self.dug.2.contains(&p);
+                if let Some(at) = [(0, 1), (1, 0), (0, -1), (-1, 0)].iter().map(|(dx, dy)| (me.0 + dx, me.1 + dy)).find(|p| bare(*p)) {
+                    self.dug.1 += 1;
+                    self.dug.2.insert(at);
+                    if self.dug.1 == 1 {
+                        crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "hoeing floor {level}'s ground for the dwarf's first scroll");
+                    }
+                    return use_tool(hoe.slot, at);
+                }
+            }
         }
         // ore in sight comes before the ladder (the next floor's has to be found first): the nodes near by when ore is
         // wanted at all, and wherever on the floor they lie those of the ore a quest asks for

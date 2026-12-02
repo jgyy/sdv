@@ -38,7 +38,43 @@ namespace SdvBotBridge
                 ["golden_parrot"] = Game1.MasterPlayer.hasOrWillReceiveMail("activateGoldenParrotsTonight") || world.ActivatedGoldenParrot,
                 ["visited"] = Game1.MasterPlayer.hasOrWillReceiveMail("Visited_Island"),
                 ["places"] = places,
+                ["sources"] = Sources(),
             };
+        }
+
+        /// <summary>The walnuts given by doing things rather than finding them: the limited drops counted so far
+        /// (fishing, farming, the volcano's stones and monsters, the mussel stones...), the one-off nuts collected, the
+        /// frog's requests filled, the shrine's four pedestals, the gorilla's banana.</summary>
+        public static JObject Sources()
+        {
+            var team = Game1.player.team;
+            var limited = new JObject();
+            foreach (var kv in team.limitedNutDrops.Pairs)
+                limited[kv.Key] = kv.Value;
+            var o = new JObject { ["limited"] = limited, ["collected"] = new JArray(team.collectedNutTracker.ToArray()) };
+            if (Game1.getLocationFromName("IslandFarmCave") is IslandFarmCave cave)
+                o["gourmand"] = cave.gourmandRequestsFulfilled.Value;
+            if (Game1.getLocationFromName("IslandEast") is IslandEast east)
+                o["banana_shrine"] = east.bananaShrineComplete.Value;
+            if (Game1.getLocationFromName("IslandShrine") is IslandShrine shrine)
+            {
+                var pedestals = new JArray();
+                foreach (var ped in new[] { shrine.northPedestal, shrine.southPedestal, shrine.eastPedestal, shrine.westPedestal })
+                {
+                    if (ped == null)
+                        continue;
+                    pedestals.Add(new JObject
+                    {
+                        ["x"] = (int)ped.TileLocation.X,
+                        ["y"] = (int)ped.TileLocation.Y,
+                        ["wants"] = ped.requiredItem.Value?.QualifiedItemId,
+                        ["holds"] = ped.heldObject.Value?.QualifiedItemId,
+                        ["match"] = ped.match.Value,
+                    });
+                }
+                o["shrine"] = new JObject { ["finished"] = shrine.puzzleFinished.Value, ["pedestals"] = pedestals };
+            }
+            return o;
         }
 
         private static bool Context() => StardewModdingAPI.Context.IsWorldReady;

@@ -120,5 +120,71 @@ namespace SdvBotBridge
             r["given"] = given;
             return r;
         }
+
+        /// <summary>One project on Joja's community development form (open at Morris's counter: 0 bus, 1 minecarts,
+        /// 2 bridge, 3 greenhouse, 4 panning), by the form's own click: it takes the gold and the work is done by the
+        /// next morning. The form shuts itself a second after a purchase.</summary>
+        public static JObject JojaBuy(int button)
+        {
+            if (!(Game1.activeClickableMenu is JojaCDMenu form))
+                return Util.Error("Joja's development form is not open");
+            var box = form.checkboxes.FirstOrDefault(c => c.name == button.ToString());
+            if (box == null)
+                return Util.Error(form.checkboxes.Any(c => c.name == "complete") ? $"project {button} is done or not on the form" : $"no project {button} on the form");
+            int price = form.getPriceFromButtonNumber(button);
+            if (P.Money < price)
+                return Util.Error($"{price} gold asked, {P.Money} carried");
+            int before = P.Money;
+            form.receiveLeftClick(box.bounds.Center.X, box.bounds.Center.Y, true);
+            return P.Money < before ? Util.Ok($"bought project {button} for {before - P.Money} gold") : Util.Error("the form took no click");
+        }
+
+        /// <summary>Put on what lies in a pack slot: boots, a hat, a shirt, trousers, a ring (on the hand asked for
+        /// with "on": left or right; else the free one), a trinket (once combat mastery gives its slot). What was worn
+        /// before goes into that slot.</summary>
+        public static JObject Equip(JObject body)
+        {
+            int slot = Util.Int(body, "slot", -1);
+            string on = Util.Str(body, "on");
+            if (Actions.Busy() is JObject busy)
+                return busy;
+            if (slot < 0 || slot >= P.Items.Count || P.Items[slot] == null)
+                return Util.Error("nothing in that slot");
+            switch (P.Items[slot])
+            {
+                case Boots boots:
+                    P.Items[slot] = P.Equip(boots, P.boots);
+                    return Util.Ok($"wearing {boots.Name}");
+                case Hat hat:
+                    P.Items[slot] = P.Equip(hat, P.hat);
+                    return Util.Ok($"wearing {hat.Name}");
+                case Clothing shirt when shirt.clothesType.Value == Clothing.ClothesType.SHIRT:
+                    P.Items[slot] = P.Equip(shirt, P.shirtItem);
+                    return Util.Ok($"wearing {shirt.Name}");
+                case Clothing pants when pants.clothesType.Value == Clothing.ClothesType.PANTS:
+                    P.Items[slot] = P.Equip(pants, P.pantsItem);
+                    return Util.Ok($"wearing {pants.Name}");
+                case Ring ring:
+                {
+                    bool right = on == "right" || on != "left" && P.leftRing.Value != null && P.rightRing.Value == null;
+                    P.Items[slot] = P.Equip(ring, right ? P.rightRing : P.leftRing);
+                    return Util.Ok($"wearing {ring.Name} on the {(right ? "right" : "left")} hand");
+                }
+                case StardewValley.Objects.Trinkets.Trinket trinket:
+                {
+                    if (P.stats.Get("trinketSlots") == 0)
+                        return Util.Error("no slot for a trinket (combat mastery gives it)");
+                    Item old = P.trinketItems.Count > 0 ? P.trinketItems[0] : null;
+                    if (P.trinketItems.Count > 0)
+                        P.trinketItems[0] = trinket;
+                    else
+                        P.trinketItems.Add(trinket);
+                    P.Items[slot] = old;
+                    return Util.Ok($"carrying {trinket.Name}");
+                }
+                default:
+                    return Util.Error($"{P.Items[slot].Name} is nothing to wear");
+            }
+        }
     }
 }

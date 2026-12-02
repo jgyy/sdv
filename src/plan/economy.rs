@@ -16,8 +16,9 @@ use crate::world::map::{Grid, Tile};
 use crate::tasks::shop::Want;
 use crate::world::{Pos, Storage, Tool, World};
 
-/// The machines made beyond the first ones: (remembered as, recipe, item).
-const MORE: [(&str, &str, &str); 2] = [("jar", "Preserves Jar", "(BC)15"), ("keg", "Keg", "(BC)12")];
+/// The machines made beyond the first ones: (remembered as, recipe, item, at most). The dehydrator and the fish
+/// smoker make the shipping collection's dried and smoked goods and what the raccoons ask for; a few of each do.
+const MORE: [(&str, &str, &str, usize); 4] = [("jar", "Preserves Jar", "(BC)15", MOST), ("keg", "Keg", "(BC)12", MOST), ("dehydrator", "Dehydrator", "(BC)Dehydrator", 3), ("smoker", "Fish Smoker", "(BC)FishSmoker", 2)];
 /// Of each, at most.
 pub const MOST: usize = 12;
 
@@ -30,7 +31,7 @@ fn key(kind: &str, n: usize) -> String {
 /// Every extra machine remembered, with where it stands.
 pub fn extra_machines(mem: &Memory) -> Vec<(String, Pos)> {
     let mut out = Vec::new();
-    for (kind, _, _) in MORE {
+    for (kind, _, _, _) in MORE {
         for n in 3..=MOST {
             let k = key(kind, n);
             if let Some(p) = plot::from_json(&serde_json::json!([mem.recall(&k)])).first() {
@@ -74,7 +75,7 @@ fn more_furnaces(world: &World, data: &GameData, progress: &Progress, storage: O
     let spare = all.count(ITEM) > 0;
     let needs = data.recipes.get("Furnace", false).map(|r| r.ingredients.clone()).unwrap_or_default();
     // (made only out of ore beyond what waits to be smelted: the furnace itself takes twenty copper ore)
-    let worth = loads >= BACKLOG * standing as i64 + 4 && !needs.is_empty() && from_chest(world, storage, &crate::plan::milestones::with_spoken(&needs, spoken)).is_some();
+    let worth = loads >= BACKLOG * standing as i64 + 4 && !needs.is_empty() && from_chest(world, storage, &crate::plan::milestones::claimed(&needs, spoken)).is_some();
     if !spare && !worth {
         return None;
     }
@@ -178,21 +179,27 @@ fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: O
     if let Some(furnace) = more_furnaces(world, data, progress, storage, mem, farm, &taken, spoken) {
         return vec![furnace];
     }
-    // (the milestones' second jar and keg first: more come after them)
-    if ["preserves_jar2", "keg2"].iter().any(|k| mem.recall(k).is_null()) {
-        return Vec::new();
-    }
+    // (the milestones' second jar and keg first: more of each come after its own second. Kegs and jars waited on
+    // each other: with no oak resin for the second keg, not a jar more was made in years, and the raccoons' coconut
+    // jelly found both jars busy)
+    let second = |kind: &str| match kind {
+        "jar" => !mem.recall("preserves_jar2").is_null(),
+        "keg" => !mem.recall("keg2").is_null(),
+        _ => true,
+    };
     // the kind there are fewer of first
-    let mut kinds: Vec<(usize, &str, &str, &str)> = MORE.iter().map(|(k, r, id)| ((3..=MOST).filter(|n| !mem.recall(&key(k, *n)).is_null()).count(), *k, *r, *id)).collect();
+    let mut kinds: Vec<(usize, &str, &str, &str, usize)> = MORE.iter().map(|(k, r, id, most)| ((3..=MOST).filter(|n| !mem.recall(&key(k, *n)).is_null()).count(), *k, *r, *id, *most)).collect();
     kinds.sort();
-    for (have, kind, recipe, id) in kinds {
-        if have >= MOST - 2 || !progress.known_crafting.iter().any(|r| r == recipe) {
+    for (have, kind, recipe, id, most) in kinds {
+        // (the jars and kegs count the milestones' first two besides; the others are all made here)
+        let cap = if most == MOST { MOST - 2 } else { most };
+        if have >= cap || !second(kind) || !progress.known_crafting.iter().any(|r| r == recipe) {
             continue;
         }
         let Some(n) = (3..=MOST).find(|n| mem.recall(&key(kind, *n)).is_null()) else { continue };
         let carried = world.count(id) > 0;
         let needs = data.recipes.get(recipe, false).map(|r| r.ingredients.clone()).unwrap_or_default();
-        if !carried && (needs.is_empty() || from_chest(world, storage, &crate::plan::milestones::with_spoken(&needs, spoken)).is_none()) {
+        if !carried && (needs.is_empty() || from_chest(world, storage, &crate::plan::milestones::claimed(&needs, spoken)).is_none()) {
             continue;
         }
         let Some(at) = free_spot(farm, home, &taken) else { return Vec::new() };
@@ -346,7 +353,8 @@ fn upgrade_any(world: &World, coming: i64) -> Option<(String, i64, &'static str)
     // fifteen), and it breaks the big stumps; then the pickaxe for the Mines' stones, the axe again (steel: the logs,
     // nine blows a tree), and the rest
     let axe = |below: i64| world.tool(Tool::Axe).is_some_and(|a| a.level < below);
-    let order = [(Tool::Axe, axe(1)), (Tool::Pickaxe, frost), (Tool::Axe, axe(2)), (Tool::Pickaxe, true), (Tool::Axe, axe(3)), (Tool::WateringCan, quiet), (Tool::Hoe, quiet), (Tool::Axe, true)];
+    // (and the pan, last: every tool at its best is part of "equip everything")
+    let order = [(Tool::Axe, axe(1)), (Tool::Pickaxe, frost), (Tool::Axe, axe(2)), (Tool::Pickaxe, true), (Tool::Axe, axe(3)), (Tool::WateringCan, quiet), (Tool::Hoe, quiet), (Tool::Axe, true), (Tool::Pan, quiet)];
     for (tool, now) in order {
         // (short of gold, only the pickaxe and the axe: the tools the Mines and the farm's clearing wait on)
         let clearing = matches!(tool, Tool::Pickaxe | Tool::Axe);

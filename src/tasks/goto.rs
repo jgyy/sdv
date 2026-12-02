@@ -141,6 +141,14 @@ impl GoTo {
         GoTo::new(Target::Npc(name.to_string()))
     }
 
+    /// The tile it walks to (or next to), if it walks to one.
+    pub fn goal(&self) -> Option<Pos> {
+        match &self.target {
+            Target::Tile(_, p) | Target::Next(_, p) => Some(*p),
+            _ => None,
+        }
+    }
+
     pub fn location(name: &str) -> GoTo {
         GoTo::new(Target::Location(name.to_string()))
     }

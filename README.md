@@ -43,7 +43,7 @@ Things that trip people up:
 - **The machine stays awake** while the bot runs, however it was started (`systemd-inhibit`, and on KDE also
   `kde-inhibit` so the screen stays on: on Wayland, a game on a dark screen stops drawing and freezes). Closing a
   laptop's lid still suspends it.
-- **No save yet?** The bot starts a new farm (farmer "Rusty", farm "Ferris"; `--farmer`, `--farm` to change). With
+- **No save yet?** The bot starts a new farm (a male farmer "Rusty", farm "Ferris"; `--farmer`, `--farm`, `--female` to change). With
   saves, it loads the most recently played one (`--save FOLDER` for another).
 - **Do not start it twice.** If the service is running, do not also start it in a terminal.
 - **`-v`** logs every action to `bot.log`; leave it on while the bot is new.

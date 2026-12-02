@@ -86,6 +86,23 @@ pub fn qualified(id: &str) -> String {
 }
 
 /// Do two ids name the same item? (A bare id is an object's: `24` matches `(O)24` but not `(BC)24`.)
+/// The item a flavoured good of this kind is: the game names the kinds of its preserves ("Jelly", "Pickle"...), and
+/// only the newest of them are items of that name. (A raccoons' "Jelly:406" was matched against an item "Jelly",
+/// never found: the wild plum jelly, item 344, was shipped, and the plums went into jars again and again.)
+pub fn preserve_item(kind: &str) -> &str {
+    match kind {
+        "Jelly" => "344",
+        "Pickle" => "342",
+        "Juice" => "350",
+        "Wine" => "348",
+        "Honey" => "340",
+        "Roe" => "812",
+        "AgedRoe" => "447",
+        "DriedMushroom" => "DriedMushrooms",
+        other => other,
+    }
+}
+
 pub fn same(a: &str, b: &str) -> bool {
     if a.starts_with('(') && b.starts_with('(') {
         a == b
@@ -157,6 +174,8 @@ pub struct Item {
     pub water_max: i64,
     /// the bait on a rod that takes it (`None` for anything else, the bamboo and training rods too)
     pub bait: Option<i64>,
+    /// what a flavoured good was made of (a jelly's fruit, a smoked fish's fish): its bare id, or ""
+    pub of: String,
 }
 
 impl Item {
@@ -197,7 +216,17 @@ impl Item {
             water: v["water"].int(),
             water_max: v["water_max"].int(),
             bait: v["bait"].as_i64().filter(|n| *n >= 0),
+            of: v["of"].text(),
         })
+    }
+
+    /// Is this the flavoured good a want names as "<kind>:<flavour id>" (`SmokedFish:136`), or the plain thing a
+    /// want without a colon names?
+    pub fn matches_want(&self, want: &str) -> bool {
+        match want.split_once(':') {
+            Some((kind, of)) => same(&self.id, preserve_item(kind)) && bare(&self.of) == bare(of),
+            None => same(&self.id, want),
+        }
     }
 
     /// Is this the item `id` names (qualified or bare)?

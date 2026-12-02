@@ -44,6 +44,10 @@ const SPRITE_WAIT: f64 = 4.0;
 const DWARF_FLOOR: i64 = 5;
 const DWARF_RECIPES: [&str; 2] = ["Ginger Ale", "Warp Totem: Island"];
 const DWARF_GOLD: i64 = 12_000;
+/// His book of "Well-read", paid for in diamonds.
+pub const DIAMOND: &str = "72";
+pub const BOOK_DIAMONDS: i64 = 10;
+const DIAMOND_BOOK: &str = "(O)Book_Diamonds";
 /// Things lying on the floor this near are picked up on the way.
 /// (Far: a dragon's tooth or a magma cap across the floor is what the climb is for. Two teeth on a floor were
 /// "seen" in the log for weeks and one came home.)
@@ -361,12 +365,16 @@ impl Task for Volcano {
             self.parrots = Some(super::Perches::new(LAST_HOUR, 0));
             self.look_at_shortcut = true;
         }
-        // the dwarf's floor, once: his recipes (ginger ale, the island's totem) when one is still unknown
+        // the dwarf's floor, once: his recipes (ginger ale, the island's totem) when one is still unknown, and his book
+        // for ten diamonds when they are carried
         if level == DWARF_FLOOR && !self.shopped {
             self.shopped = true;
             let knows = |r: &str| ctx.progress.known_cooking.iter().chain(ctx.progress.known_crafting.iter()).any(|k| k == r);
-            if DWARF_RECIPES.iter().any(|r| !knows(r)) && w.player.money >= DWARF_GOLD {
-                self.shop = Some(super::stall::Stall::new("shop at the volcano's dwarf", &here, super::stall::At::Action(""), Vec::new(), true));
+            let recipes = DWARF_RECIPES.iter().any(|r| !knows(r)) && w.player.money >= DWARF_GOLD;
+            let book = !ctx.progress.has("read:Book_Diamonds") && w.count(DIAMOND) >= BOOK_DIAMONDS && w.count("Book_Diamonds") == 0;
+            if recipes || book {
+                let wants = if book { vec![(DIAMOND_BOOK.to_string(), 1)] } else { Vec::new() };
+                self.shop = Some(super::stall::Stall::new("shop at the volcano's dwarf", &here, super::stall::At::Action(""), wants, recipes));
             }
         }
         if let Some(shop) = self.shop.as_mut() {
@@ -464,7 +472,9 @@ impl Task for Volcano {
         // a dragon's tooth across lava or behind stones (three lay on one floor and none came home: the obelisk, the
         // forge and the banana sapling ask for twenty between them): the way to it is cooled and broken like the way
         // on, as far as the tile beside it
-        let tooth = if self.leaving { None } else { w.here.objects.iter().filter(|o| o.kind == "forage" && o.name.contains(TOOTH) && !self.picked.contains(&(o.x, o.y))).map(|o| (o.x, o.y)).min_by_key(|p| distance(me, *p)) };
+        // (and the floors' treasure chests, opened the same way: one of what they hold is an ostrich egg, the only
+        // other than the one buried in the north, and that one was eaten)
+        let tooth = if self.leaving { None } else { w.here.objects.iter().filter(|o| (o.kind == "forage" && o.name.contains(TOOTH) || o.name == "Chest") && !self.picked.contains(&(o.x, o.y))).map(|o| (o.x, o.y)).min_by_key(|p| distance(me, *p)) };
         if let Some(at) = tooth {
             match way_through(&grid, me, at, &self.hard, can.is_some()) {
                 Some(Way::Clear) if distance(me, at) <= 1 => {
@@ -616,11 +626,13 @@ pub const FARM_TOTEM: &str = "(O)688";
 pub struct Home {
     boat: super::Boat,
     used: Option<i64>,
+    /// the way down and out of the volcano first, when the day ends inside it
+    out: Option<Volcano>,
 }
 
 impl Home {
     pub fn new() -> Home {
-        Home { boat: super::Boat::new(true), used: None }
+        Home { boat: super::Boat::new(true), used: None, out: None }
     }
 }
 
@@ -663,6 +675,18 @@ impl Task for Home {
             self.used = Some(w.tick);
             crate::log_info!(LOG, "home by the farm's totem from {} {:?}", w.player.location, w.player.pos());
             return Step::act("use", json!({ "slot": slot }));
+        }
+        // (no totem, and the climb cut off at its hour inside the volcano: down its floors and out of its mouth before
+        // the boat. Walked to from a floor, the dock had "no route", and the farmer was left in the volcano till two)
+        if w.player.location.starts_with(FLOOR) || w.player.location == CALDERA {
+            let out = self.out.get_or_insert_with(|| Volcano::new(0));
+            return match out.step(ctx) {
+                Step::Done => {
+                    self.out = None;
+                    Step::Wait(0.0)
+                }
+                other => other,
+            };
         }
         self.boat.step(ctx)
     }

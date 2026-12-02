@@ -71,7 +71,7 @@ pub struct Shop {
     pub closed: &'static [i64],
 }
 
-pub const SHOPS: [Shop; 14] = [
+pub const SHOPS: [Shop; 15] = [
     Shop { id: "SeedShop", location: "SeedShop", counter: &["Buy General"], answer: "", open: 900, close: 1700, closed: &[3] },
     // the backpack on Pierre's shelf: sold without Pierre
     Shop { id: "Backpack", location: "SeedShop", counter: &["BuyBackpack"], answer: "", open: 900, close: 1700, closed: &[3] },
@@ -85,6 +85,8 @@ pub const SHOPS: [Shop; 14] = [
     Shop { id: "Joja", location: "JojaMart", counter: &["JojaShop"], answer: "", open: 900, close: 2300, closed: &[] },
     Shop { id: "ShadowShop", location: "Sewer", counter: &["ShadowShop"], answer: "", open: 600, close: 2600, closed: &[] },
     Shop { id: "Dwarf", location: "Mine", counter: &["Dwarf"], answer: "", open: 600, close: 2600, closed: &[] },
+    // (Mrs. Raccoon, by the Forest's mended stump: a shop of barter, opened by talking to her)
+    Shop { id: "Raccoon", location: "Forest", counter: &[], answer: "", open: 600, close: 1900, closed: &[] },
     Shop { id: "AdventureShop", location: "AdventureGuild", counter: &["AdventureShop"], answer: "Shop", open: 1400, close: 2600, closed: &[] },
     Shop { id: "Sandy", location: "SandyHouse", counter: &["Buy SandyShop"], answer: "", open: 900, close: 2300, closed: &[] },
 ];

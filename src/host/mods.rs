@@ -137,7 +137,7 @@ fn collect_sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
             if !matches!(name.as_str(), "bin" | "obj") && !name.starts_with('.') {
                 collect_sources(root, &path, out);
             }
-        } else if name.ends_with(".cs") || name.ends_with(".csproj") || name == "manifest.json" {
+        } else if name.ends_with(".cs") || name.ends_with(".csproj") || name.ends_with(".txt") || name == "manifest.json" {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.push(rel.to_string_lossy().into_owned());
             }

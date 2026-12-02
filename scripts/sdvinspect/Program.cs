@@ -41,7 +41,7 @@ class P
             }
             return 0;
         }
-        if (cmd == "body")
+        if (cmd == "body" || cmd == "bodyfull")
         {
             // body Type.Method
             int dot = args[1].LastIndexOf('.');
@@ -51,7 +51,7 @@ class P
                 foreach (var m in t.GetMembers(All).OfType<MethodBase>().Where(m => m.Name == mn))
                 {
                     Console.WriteLine("== " + Describe(m));
-                    foreach (var line in Il(m)) Console.WriteLine("   " + line);
+                    foreach (var line in Il(m, cmd == "bodyfull")) Console.WriteLine("   " + line);
                 }
             return 0;
         }
@@ -91,7 +91,7 @@ class P
         }
     }
 
-    static IEnumerable<string> Il(MethodBase m)
+    static IEnumerable<string> Il(MethodBase m, bool full = false)
     {
         var body = m.GetMethodBody();
         if (body == null) yield break;
@@ -100,6 +100,7 @@ class P
         int i = 0;
         while (i < il.Length)
         {
+            int at = i;
             short code = il[i++];
             if (code == 0xFE) code = (short)(0xFE00 | il[i++]);
             if (!Ops.TryGetValue(code, out var op)) { yield return "?"; yield break; }
@@ -107,14 +108,22 @@ class P
             switch (op.OperandType)
             {
                 case OperandType.InlineNone: break;
-                case OperandType.ShortInlineBrTarget: case OperandType.ShortInlineI: case OperandType.ShortInlineVar: arg = ((sbyte)il[i]).ToString(); i += 1; break;
+                case OperandType.ShortInlineBrTarget: arg = "IL_" + (i + 1 + (sbyte)il[i]).ToString("x4"); i += 1; break;
+                case OperandType.ShortInlineI: case OperandType.ShortInlineVar: arg = ((sbyte)il[i]).ToString(); i += 1; break;
                 case OperandType.InlineVar: i += 2; break;
                 case OperandType.InlineI: arg = BitConverter.ToInt32(il, i).ToString(); i += 4; break;
-                case OperandType.InlineBrTarget: i += 4; break;
+                case OperandType.InlineBrTarget: arg = "IL_" + (i + 4 + BitConverter.ToInt32(il, i)).ToString("x4"); i += 4; break;
                 case OperandType.InlineI8: i += 8; break;
                 case OperandType.ShortInlineR: arg = BitConverter.ToSingle(il, i).ToString(); i += 4; break;
                 case OperandType.InlineR: arg = BitConverter.ToDouble(il, i).ToString(); i += 8; break;
-                case OperandType.InlineSwitch: { int n = BitConverter.ToInt32(il, i); i += 4 + 4 * n; break; }
+                case OperandType.InlineSwitch:
+                {
+                    int n = BitConverter.ToInt32(il, i);
+                    int end = i + 4 + 4 * n;
+                    arg = string.Join(",", Enumerable.Range(0, n).Select(k => "IL_" + (end + BitConverter.ToInt32(il, i + 4 + 4 * k)).ToString("x4")));
+                    i = end;
+                    break;
+                }
                 case OperandType.InlineString: { int tok = BitConverter.ToInt32(il, i); i += 4; try { arg = "\"" + mod.ResolveString(tok) + "\""; } catch { arg = "\"?\""; } break; }
                 default:
                 {
@@ -128,7 +137,9 @@ class P
                     break;
                 }
             }
-            if (op.Name.StartsWith("ldc.r") || op.Name.StartsWith("ldc.i4") || op.OperandType == OperandType.InlineString || op.Name.StartsWith("call") || op.Name.StartsWith("newobj") || op.Name.StartsWith("ld") && arg.Length > 0 && op.OperandType != OperandType.ShortInlineVar || op.Name.StartsWith("st") && op.OperandType == OperandType.InlineField)
+            if (full)
+                yield return "IL_" + at.ToString("x4") + ": " + op.Name + " " + arg;
+            else if (op.Name.StartsWith("ldc.r") || op.Name.StartsWith("ldc.i4") || op.OperandType == OperandType.InlineString || op.Name.StartsWith("call") || op.Name.StartsWith("newobj") || op.Name.StartsWith("ld") && arg.Length > 0 && op.OperandType != OperandType.ShortInlineVar || op.Name.StartsWith("st") && op.OperandType == OperandType.InlineField)
                 yield return op.Name + " " + arg;
         }
     }

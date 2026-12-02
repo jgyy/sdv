@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- names for animals, the pet, the horse and the children (src/Names.cs) -->
+    <EmbeddedResource Include="names/*.txt" LogicalName="names.%(Filename).txt" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- SMAPI ships Newtonsoft.Json to every mod; reference its copy, never bundle one -->
     <Reference Include="Newtonsoft.Json" HintPath="$(GamePath)/smapi-internal/Newtonsoft.Json.dll" Private="false" />
   </ItemGroup>

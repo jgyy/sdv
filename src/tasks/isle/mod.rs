@@ -164,6 +164,9 @@ impl Task for Boat {
 /// the hut's parrot, the west (the farm) with the turtle's.
 const NORTH: [&str; 5] = ["IslandNorth", "IslandFieldOffice", "IslandNorthCave1", "Caldera", "VolcanoEntrance"];
 const WEST: [&str; 6] = ["IslandWest", "IslandFarmHouse", "IslandFarmCave", "IslandWestCave1", "CaptainRoom", "QiNutRoom"];
+/// And the south-east (the pirates' cove beyond it) with the resort's: its mending clears the shallows at the south
+/// beach's east end, the only way there.
+pub const SOUTH_EAST: [&str; 2] = ["IslandSouthEast", "IslandSouthEastCave"];
 /// The places looked over for walnuts, in this order.
 const ROUND: [&str; 6] = ["IslandEast", "IslandShrine", "IslandSouth", "IslandNorth", "IslandWest", "IslandSouthEast"];
 
@@ -175,6 +178,9 @@ fn reachable(isle: &serde_json::Value, place: &str) -> bool {
     }
     if WEST.contains(&place) {
         return built("Turtle");
+    }
+    if SOUTH_EAST.contains(&place) {
+        return built("Resort");
     }
     true
 }
@@ -237,6 +243,10 @@ impl Task for Gather {
         }
         if self.left.is_none() {
             let Some(isle) = report(ctx) else { return Step::Fail("the island's report could not be had".to_string()) };
+            if self.began.is_none() {
+                // (the day's gathering remembered: a day after which the count has not grown keeps the boat home)
+                ctx.mem.note(crate::plan::goals::isle::GATHERED, serde_json::json!({ "day": ctx.world.clock.days_played, "found": isle["found"].int() }));
+            }
             self.began.get_or_insert(isle["found"].int());
             self.got = isle["found"].int() - self.began.unwrap_or(0);
             let mut all: Vec<(String, Pos, bool)> = Vec::new();

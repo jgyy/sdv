@@ -64,7 +64,7 @@ bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it doe
 | `tv` | - | the farmhouse television, from within three tiles |
 | `craft` | `name, cooking, count` | `CraftingRecipe` (cooking: the farmhouse kitchen and its fridge) |
 | `cast`, `hook`, `fish_hold`, `fish_ok`, `fish_stop` | `slot, dir, power` / - / `hold` / - / - | the use-tool button, held through one Harmony postfix on `Game1.isOneOfTheseKeysDown` |
-| `answer`, `menu_click`, `menu_close`, `menu_ok`, `level_up`, `grab_all` | `key` / - / - / - / `profession` / - | the menus' own clicks |
+| `answer`, `menu_click`, `menu_close`, `menu_ok`, `level_up`, `grab_all` | `key` / - / - / - / `profession` / - | the menus' own clicks (`menu_ok` on a naming menu types a random real first name: `src/Names.cs`, `names/*.txt`) |
 | `buy` | `id` or `name`, `count` | `ShopMenu.tryToPurchaseItem` |
 | `skip_event` | | `Event.skipEvent` (skippable cutscenes only), once: a cutscene already ending (state `event.ending`) is left to fade out, since skipping again starts the fade over |
 | `unstick` | | a player frozen with no menu, cutscene, fade or fishing to explain it: `Farmer.completelyStopAnimatingOrDoingAction`, `forceCanMove` |
@@ -73,6 +73,6 @@ bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it doe
 | `museum_donate`, `museum_rewards` | | the museum's donation spots, its reward chest |
 | `crack_geode` | `slot` | Clint's geode screen: the geode onto the anvil, by the screen's own clicks |
 | `bundle_deposit` | | an open bundle note: `Bundle.tryToDepositThisItem`, the Vault's purchase button |
-| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type, male` (female unless `male` is true) / `pause_when_unfocused, volume, speed` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
+| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type, male` (male unless `male` is false) / `pause_when_unfocused, volume, speed` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
 
 Every action checks what a player could do at that moment (in reach, not busy, a shop open) and refuses otherwise.

@@ -135,6 +135,8 @@ pub struct BotArgs {
     /// names for a new farm when there is no save
     pub farmer: String,
     pub farm: String,
+    /// a new farm's farmer is a woman (the default is a man)
+    pub female: bool,
 }
 
 impl Default for BotArgs {
@@ -152,6 +154,7 @@ impl Default for BotArgs {
             save: None,
             farmer: "Rusty".to_string(),
             farm: "Ferris".to_string(),
+            female: false,
         }
     }
 }
@@ -171,8 +174,15 @@ impl Watchdog {
     /// or not. The longest honest wait, for a shop to open, is under two real minutes.)
     fn fingerprint(world: &World) -> u64 {
         let items: String = world.items().map(|i| format!("{}:{}", i.id, i.stack)).collect::<Vec<_>>().join(",");
+        // (an arcade game is progress of its own: its waves, monsters and coins, while the farmer stands still)
+        let arcade = if world.minigame.is_null() {
+            String::new()
+        } else {
+            let g = &world.minigame;
+            format!("{}:{}:{}:{}:{}:{}:{}:{}", g["world"], g["wave"], g["monsters"], g["coins"], g["lives"], g["x"], g["y"], g["frame"])
+        };
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             world.player.location,
             world.player.x,
             world.player.y,
@@ -180,7 +190,8 @@ impl Watchdog {
             world.player.money,
             items,
             world.menu.as_ref().map_or("", |m| &m.kind),
-            world.fishing.phase
+            world.fishing.phase,
+            arcade
         );
         base::fnv1a(key.as_bytes())
     }
@@ -531,7 +542,7 @@ impl Bot {
     }
 
     fn new_farm(&self) -> Action {
-        Action::new("new_game", json!({"name": self.args.farmer, "farm": self.args.farm, "favorite": "Perfection", "farm_type": 0, "skip_intro": true}))
+        Action::new("new_game", json!({"name": self.args.farmer, "farm": self.args.farm, "male": !self.args.female, "favorite": "Perfection", "farm_type": 0, "skip_intro": true}))
     }
 
     /// A new day: read the progress, judge the season just ended, plan the morning.
@@ -608,6 +619,9 @@ impl Bot {
             self.begin_evening(world);
         }
         if let Some(out) = crate::tasks::town::submarine::shut_in(world, self.current.as_deref()) {
+            self.queue.extend(self.current.replace(out));
+        }
+        if let Some(out) = crate::tasks::home::arcade::shut_in(world, self.current.as_deref()) {
             self.queue.extend(self.current.replace(out));
         }
         if self.current.is_some() {

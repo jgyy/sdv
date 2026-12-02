@@ -38,6 +38,7 @@ options:
   --days N                  stop after N more in-game days
   --save NAME               the save folder to load (default: the first one the title screen lists)
   --farmer NAME             the farmer's name for a new farm (default: Rusty)
+  --female                  a new farm's farmer is a woman (default: a man)
   --farm NAME               the farm's name for a new farm (default: Ferris)
   --no-launch               never start or stop the game (start it yourself, with SMAPI)
   --no-heal                 never rebuild the bridge mod by itself
@@ -65,6 +66,7 @@ pub struct Args {
     pub save: Option<String>,
     pub farmer: String,
     pub farm: String,
+    pub female: bool,
     pub launch: bool,
     pub heal: bool,
     pub launch_cmd: Option<String>,
@@ -89,6 +91,7 @@ impl Default for Args {
             save: None,
             farmer: "Rusty".to_string(),
             farm: "Ferris".to_string(),
+            female: false,
             launch: true,
             heal: true,
             launch_cmd: None,
@@ -133,6 +136,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--save" => a.save = Some(value("--save")?),
             "--farmer" => a.farmer = value("--farmer")?,
             "--farm" => a.farm = value("--farm")?,
+            "--female" => a.female = true,
             "--no-launch" => a.launch = false,
             "--no-heal" => a.heal = false,
             "--launch-cmd" => a.launch_cmd = Some(value("--launch-cmd")?),
@@ -386,6 +390,7 @@ fn play(a: &Args) -> i32 {
             save: a.save.clone(),
             farmer: a.farmer.clone(),
             farm: a.farm.clone(),
+            female: a.female,
             ..BotArgs::default()
         },
     );

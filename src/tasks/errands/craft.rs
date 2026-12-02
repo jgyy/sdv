@@ -177,15 +177,16 @@ impl Task for Place {
             self.tries = 0;
             return Step::Wait(0.0);
         }
-        // a sapling grows only with the ground about it bare: grass there is cut first
-        if self.sapling && w.player.location == self.location && self.cuts < GRASS_CUTS {
+        // a sapling grows only with the ground about it bare, and nothing is set down on grass: grass there is cut first
+        if w.player.location == self.location && self.cuts < GRASS_CUTS {
             let grid = match ctx.here() {
                 Ok(g) => g,
                 Err(e) => return Step::Fail(e.0),
             };
             let (x, y) = self.at;
-            let grass = (-1..=1)
-                .flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy)))
+            let reach = if self.sapling { 1 } else { 0 };
+            let grass = (-reach..=reach)
+                .flat_map(|dx| (-reach..=reach).map(move |dy| (x + dx, y + dy)))
                 .find(|p| grid.at(p.0, p.1) == crate::world::map::Tile::Grass);
             if let (Some(tuft), Some(blade)) = (grass, crate::tasks::farm::scythe(w).map(|s| s.slot)) {
                 if distance(w.player.pos(), tuft) == 1 {

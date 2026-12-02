@@ -92,10 +92,19 @@ impl BundleState<'_> {
     }
 }
 
+/// The areas whose bundles are never filled. The Bulletin Board has no Joja project, so with it left undone the
+/// Community Center is never "complete", Morris goes on offering membership, and the other five areas (each done by
+/// its bundles or bought on Joja's form) plus the membership earn the platform's "Joja Co. Member Of The Year"
+/// (event 502261). Restored in full, the Center shuts JojaMart and that achievement out of the save for good
+/// ("Local Legend", the other one, was already earned on this account).
+pub const HELD_AREAS: [&str; 1] = ["Bulletin Board"];
+
 /// Every incomplete bundle and what it still wants, from the filled slots `/progress` reports (bundle index -> slots).
+/// (Bundles of [`HELD_AREAS`] are left out: nothing is gathered or kept for them.)
 pub fn states<'a>(set: &'a BundleSet, filled: &HashMap<i64, Vec<bool>>) -> Vec<BundleState<'a>> {
     set.0
         .iter()
+        .filter(|b| !HELD_AREAS.contains(&b.area.as_str()))
         .map(|b| BundleState { bundle: b, done: filled.get(&b.index).cloned().unwrap_or_else(|| vec![false; b.items.len()]) })
         .collect()
 }

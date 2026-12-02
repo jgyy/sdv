@@ -38,6 +38,10 @@ pub const DIVE_VALUE: f64 = 1.6;
 pub const DIVE_HOURS: f64 = 10.0;
 /// How far down a trip for earth crystals walks.
 pub const CRYSTAL_FLOOR: i64 = 20;
+/// Dwarf Scroll I, and the floor the walk down for it ends at.
+const SCROLL_ONE: &str = "96";
+const SCROLL_FLOOR: i64 = 40;
+const SCROLL_VALUE: f64 = 3.5;
 /// Mines floors with a pool, and the fish only found there.
 /// What a block at the hundredth floor's pool is worth while the fish smoker waits for its cave jelly: just under
 /// a round of the ground for the museum.
@@ -323,7 +327,10 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // (a hunt may begin as late as seven once the Mines are walked: the cart takes the farmer there from town and home
     // to the bus stop, and the round of visits, which wants the daylight, goes before it)
     let latest = if world.player.deepest_mine >= 120 { 1900 } else { 1800 };
-    if mines_open(world, progress) && world.tool(Tool::Pickaxe).is_some() && fit && world.clock.time <= latest {
+    // (a day of the walk down for the dwarf's scroll is the day's mining: offered beside it, the deep hunt was worth
+    // more by the gold it reckons, and the walk for the scroll never came)
+    let scroll_day = progress.museum.is_missing(SCROLL_ONE) && world.count(SCROLL_ONE) == 0 && world.clock.day % 3 == 1 && mines_open(world, progress) && world.player.deepest_mine >= SCROLL_FLOOR && world.tool(Tool::Hoe).is_some() && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 1500;
+    if mines_open(world, progress) && world.tool(Tool::Pickaxe).is_some() && fit && world.clock.time <= latest && !scroll_day {
         // the way down is long: the stardrop and the Skull Key share their worth over its hours, and the ore on the way
         // pays for the upgrades and sprinklers everything else needs
         let deep = if world.player.deepest_mine < 120 { per("stardrops") / MINE_HOURS + 0.2 } else { 0.0 };
@@ -361,6 +368,15 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // (every fourth day: crystals come by chance, and the rest of the farm cannot wait on them)
     if crystal && world.clock.day % 4 == 0 && mines_open(world, progress) && world.player.deepest_mine >= 20 && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 2000 {
         out.push(Activity { kind: Kind::Mine { target: CRYSTAL_FLOOR, want_ore: false, lift: Some(5) }, value: per("shipped") + 0.7, hours: 3.0, from: 600, to: 2300 });
+    }
+    // the first of the dwarf's scrolls: only the Mines' ground gives it (a hoed tile in some six hundred), and the
+    // upper floors are mostly ground. A walk down from the fifth to the fortieth, the floor beside the way hoed, every
+    // third day while the museum lacks it: the translation guide it completes is the Dwarf's friendship (nothing given
+    // him counts before), his shop (a book of "Well-read", two recipes) and a power
+    if scroll_day {
+        // (worth nearly a quest's block: at a hunt's worth, then an iron trip's, the deep hunt took the day's mining
+        // ahead of it every time, and it was never walked)
+        out.push(Activity { kind: Kind::Mine { target: SCROLL_FLOOR, want_ore: false, lift: Some(5) }, value: per("friends") + SCROLL_VALUE, hours: 4.0, from: 600, to: 2200 });
     }
     // the stardrop in the chest on floor 100, if the elevator already goes there
     if mines_open(world, progress) && world.player.deepest_mine >= 100 && !progress.stardrop("CF_Mines") && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 2000 {
@@ -454,6 +470,20 @@ pub const DIVE_DAMAGE: i64 = 30;
 pub const DIVE_STAIRCASES: i64 = 8;
 pub const DIVE_STAIRCASES_RICH: i64 = 25;
 pub const DIVE_RICH: i64 = 400_000;
+/// ... and while the Cryptic Note asks for the cavern's hundredth floor: twenty-five reached its thirty-seventh at
+/// best, a floor a quarter of an hour without one; with this many most of the way down is a staircase a floor.
+pub const CRYPTIC_STAIRCASES: i64 = 80;
+
+/// Staircases a dive takes at most.
+pub fn dive_staircases(world: &World, progress: &Progress) -> i64 {
+    if world.player.money < DIVE_RICH {
+        DIVE_STAIRCASES
+    } else if progress.quests.has(crate::data::quests::CRYPTIC_NOTE) {
+        CRYPTIC_STAIRCASES
+    } else {
+        DIVE_STAIRCASES_RICH
+    }
+}
 /// Beyond Qi's challenge the cavern is dived for what only it gives: iridium (the anchor of Willy's boat, the best
 /// sprinklers) while fewer than so many bars' worth are at hand, and three of the Guild's lists. How deep such a dive
 /// aims (a floor of the Mines' count: the hundredth of the cavern).
@@ -466,7 +496,9 @@ const CAVERN_LISTS: [&str; 3] = ["Mummies", "Serpents", "Dinos"];
 /// dinosaur egg.)
 pub fn cavern_wanted(all: &World, progress: &Progress) -> bool {
     let lists = progress.monsters.iter().any(|m| CAVERN_LISTS.contains(&m.key.as_str()) && m.killed < m.count);
-    all.player.has("skull_key") && all.weapon().is_some_and(|w| w.damage >= DIVE_DAMAGE) && (lists || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED || !progress.museum.missing.is_empty())
+    // ("Cryptic Note", the secret note's quest: the Skull Cavern's hundredth floor, DEEP_FLOOR)
+    let cryptic = progress.quests.has(crate::data::quests::CRYPTIC_NOTE);
+    all.player.has("skull_key") && all.weapon().is_some_and(|w| w.damage >= DIVE_DAMAGE) && (lists || cryptic || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED || !progress.museum.missing.is_empty())
 }
 
 pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &Keep) -> Option<Activity> {
@@ -498,11 +530,24 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
     let ripens = |crop: &str| data.crops.by_harvest(crop).is_some_and(|c| c.days_available(world.clock.season, world.clock.day + 1) > c.grow_days_with(0.0));
     let seeds: Vec<String> = OASIS_SEEDS
         .iter()
-        .filter(|(_, crop, season)| *season == world.clock.season && (progress.shipped.is_missing(crop) || quest_wants(crop) || poly(crop)) && (world.count(crop) == 0 || fridge(crop)) && ripens(crop))
+        // (and the starfruit for the Junimo huts' makings, nine each: in any season once the island's field takes them,
+        // where every crop grows all year)
+        .filter(|(_, crop, season)| {
+            let island = progress.island.perches.iter().any(|p| p.name == "Turtle" && !p.idle);
+            let huts = *crop == crate::plan::life::junimo::STARFRUIT && crate::plan::life::junimo::starfruit_short(world, progress) > world.count("486") && (island || *season == world.clock.season && ripens(crop));
+            huts || *season == world.clock.season && (progress.shipped.is_missing(crop) || quest_wants(crop) || poly(crop)) && (world.count(crop) == 0 || fridge(crop)) && ripens(crop)
+        })
         .map(|(seed, _, _)| seed.to_string())
         .collect();
     let forage = ["88", "90"].iter().any(|id| progress.shipped.is_missing(id));
-    let fish = ["164", "165"].iter().any(|id| progress.fish.is_missing(id)) && world.tool(Tool::FishingRod).is_some();
+    // (and for the Center's bundles: the Fish Tank's specialty bundle waited a season for a sandfish, the one caught
+    // for the collection long since shipped)
+    let bundle_wants = {
+        let states = crate::data::bundles::states(&data.bundles, &progress.center.bundles);
+        let wanted = crate::data::bundles::wanted_items(&states);
+        ["164", "165"].iter().any(|id| wanted.contains_key(*id))
+    };
+    let fish = (["164", "165"].iter().any(|id| progress.fish.is_missing(id)) || bundle_wants && world.count("164") == 0) && world.tool(Tool::FishingRod).is_some();
     // (and the rose of Birdie's keepsake, which Sandy takes for the next thing in its chain)
     let rose = world.count(crate::plan::goals::isle::ROSE) > 0;
     if !sandy && seeds.is_empty() && !forage && !fish && !skull && dive.is_none() && !rose {
@@ -591,7 +636,9 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
     for loved in [true, false] {
         for (n, f) in friends.iter().enumerate() {
             let bday = birthday(&f.name);
-            if gifts[n].is_some() || !f.giftable(bday) {
+            // (nothing given to the Dwarf counts until his tongue is understood: the game drops the friendship of a
+            // speaker of dwarvish for one without the translation guide, and omni geodes went to him for years)
+            if gifts[n].is_some() || !f.giftable(bday) || f.name == "Dwarf" && !world.player.has("dwarvish") {
                 continue;
             }
             if let Some((item, taste)) = gift_for(f, bday, &promised).filter(|(_, taste)| !loved || *taste == Taste::Love) {

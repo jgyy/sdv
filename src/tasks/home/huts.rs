@@ -1,0 +1,89 @@
+//! The Junimo huts emptied: each hut that holds a harvest is walked to, pressed from below (its bag hangs on its
+//! bottom row), and all it holds taken.
+
+use serde_json::json;
+
+use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
+use crate::world::map::distance;
+use crate::world::Pos;
+
+const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.junimo");
+
+/// Presses of one hut that open nothing before it is left for the day.
+const PRESSES: i64 = 3;
+
+pub struct EmptyHuts {
+    /// the huts left, by their top-left tile
+    huts: Vec<Pos>,
+    goto: Option<GoTo>,
+    presses: i64,
+    /// the hut's menu: taken from, then shut
+    lid: i64,
+}
+
+impl EmptyHuts {
+    pub fn new(huts: Vec<Pos>) -> EmptyHuts {
+        EmptyHuts { huts, goto: None, presses: 0, lid: 0 }
+    }
+
+    fn next(&mut self) {
+        self.huts.remove(0);
+        self.goto = None;
+        self.presses = 0;
+        self.lid = 0;
+    }
+}
+
+impl Task for EmptyHuts {
+    fn name(&self) -> String {
+        "empty the Junimo huts".to_string()
+    }
+
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let _ = ctx.world.menu.as_ref().filter(|m| m.kind == "ItemGrabMenu")?;
+        self.lid += 1;
+        if self.lid % 2 == 1 {
+            return Some(Step::act("grab_all", json!({})));
+        }
+        // (taken from: the lid shut, and on to the next hut)
+        self.next();
+        Some(Step::act("menu_close", json!({})))
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let Some(&hut) = self.huts.first() else { return Step::Done };
+        // the bag: the hut's bottom middle, pressed from the tile below it
+        let bag = (hut.0 + 1, hut.1 + 1);
+        let below = (bag.0, bag.1 + 1);
+        let w = ctx.world;
+        if w.player.location == "Farm" && distance(w.player.pos(), bag) <= 1 {
+            self.presses += 1;
+            if self.presses > PRESSES {
+                crate::log_info!(LOG, "the hut at {hut:?} opened nothing: left for today");
+                self.next();
+                return Step::Wait(0.0);
+            }
+            return interact(bag, None);
+        }
+        let goto = self.goto.get_or_insert_with(|| GoTo::tile("Farm", below));
+        match goto.step(ctx) {
+            Step::Done => {
+                self.goto = None;
+                Step::Wait(0.0)
+            }
+            Step::Fail(why) => {
+                crate::log_info!(LOG, "the hut at {hut:?} cannot be got to ({why}): left for today");
+                self.next();
+                Step::Wait(0.0)
+            }
+            other => other,
+        }
+    }
+}
