@@ -441,7 +441,9 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // the museum's last two things, the prehistoric skull and the skeletal hand: the haunted skulls of the quarry's
     // mine drop them (the ground gives one for some twenty-five artifact spots dug in the right place, and two spots
     // a week show there), so the afternoon goes on those skulls until both are had
-    let bones = ["581", "582"].iter().any(|id| progress.museum.is_missing(id) && all.count(id) == 0);
+    // (only once the museum is down to its last things: a bone a hundred kills is no work for the second year, when
+    // the Mines and the geodes fill the museum by the dozen; it took an eighth of the days then)
+    let bones = progress.museum.missing.len() <= 20 && ["581", "582"].iter().any(|id| progress.museum.is_missing(id) && all.count(id) == 0);
     // (pizzas for it from the Saloon, which opens at noon: the skulls cost some twenty-five of them a day, and the
     // hunt is not gone on, or is left, with fewer than three pieces of food. With none in hand the hunt waits for
     // the Saloon's door)
@@ -574,8 +576,9 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     out.extend(fiber::errands(w, &all, data, progress, &keep));
     out.extend(panel::errands(w, &all, progress, &keep));
     out.extend(panel::berries(w, &all, progress, &keep));
+    out.extend(panel::ancient(w, &all, progress, &keep, mem));
     out.extend(panel::summit(w, progress));
-    out.extend(books::errands(w, &all, progress, &keep));
+    out.extend(books::errands(w, &all, progress, &keep, mem));
     out.extend(story::shrine(w, &all, progress, mem));
     out.extend(story::mastery(progress));
     // Willy's boat: each part mended as soon as what it takes is at hand (the island beyond is a tenth of Perfection
@@ -604,7 +607,7 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     let boat_hull_due = progress.has("willyBackRoomInvitation") && !progress.has("willyBoatHull") && !progress.has("willyBoatFixed");
     // the house's second enlargement (a nursery: "Living Large", and the room two children need), out of hardwood
     // the boat's hull and the raccoon's stump do not still wait for
-    let earlier = if boat_hull_due { BOAT_HARDWOOD } else { 0 } + if progress.has("raccoonTreeFallen") && !progress.has("raccoonMovedIn") && mem.recall(STUMP).is_null() { STUMP_HARDWOOD } else { 0 };
+    let earlier = if boat_hull_due { BOAT_HARDWOOD } else { 0 } + if !progress.has("raccoonMovedIn") && mem.recall(STUMP).is_null() { STUMP_HARDWOOD } else { 0 };
     if w.player.house == 1 && w.player.house_upgrade_days <= 0 && w.player.money >= honours::NURSERY_GOLD * 2 && all.count("709") >= honours::NURSERY_HARDWOOD + earlier {
         if let Some(robin) = crate::tasks::shop::Service::new("Carpenter", "have Robin enlarge the house again", &["Upgrade", "Yes"]) {
             out.push(fetching(vec![("709".to_string(), honours::NURSERY_HARDWOOD)], Box::new(robin.costing(honours::NURSERY_GOLD))));

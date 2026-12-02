@@ -24,13 +24,17 @@ pub const KEEP_CATEGORIES: [i64; 7] =
 /// dragon tooth (obelisks), sweet gem berry and rare seed (a stardrop), and crab pots waiting to be set (they have no
 /// category of their own, and one went out with the shipping the day it was bought).
 /// And Pierre's pantry goods, bought for dishes still to be cooked: two dishes may want one each.
-pub const KEEP_IDS: [&str; 39] = [
+pub const KEEP_IDS: [&str; 41] = [
     "178", "245", "246", "247", "419", "423", "388", "390", "709", "771", "382", "330", "92", "378", "380", "384", "386", "334", "335", "336", "337", "338", "787", "80", "86", "84", "82",
     "393", "372", "90", "88", "417", "347", "710",
     // (mussels, seventy-five of them the island trader's price for a mango sapling; dragon's teeth and magma caps)
     "719", "852", "851",
     // (bananas: ten for the island's obelisk)
     "91",
+    // (prize tickets, for the mayor's prize machine: worth a gold piece each, every one went into the bin)
+    "PrizeTicket",
+    // (ancient seeds: sold as "out of season" in winter, they are the greenhouse's and next spring's best crop)
+    "499",
     // (galaxy souls, bought of Mr. Qi for the forge)
     "896",
 ];
@@ -128,6 +132,12 @@ pub fn junk(item: &Item) -> bool {
 /// Rewards that are things to keep, never thrown out of a crowded chest: Solid Gold Lewis (a secret note's statue).
 pub const TROPHIES: [&str; 1] = ["(BC)164"];
 
+/// Ancient fruit and its seeds; the seeds held below which fruit goes into the seed makers, and the fruit kept for them.
+pub const ANCIENT_FRUIT: &str = "454";
+pub const ANCIENT_SEEDS: &str = "499";
+pub const ANCIENT_STOCK: i64 = 30;
+pub const ANCIENT_KEPT: i64 = 10;
+
 /// The seeds a tub o' flowers is made of: tulip bulb, jazz, poppy and summer spangle.
 pub const TUB_SEEDS: [&str; 4] = ["427", "429", "453", "455"];
 
@@ -187,6 +197,18 @@ impl Keep {
         // a rabbit's foot for the special charm, once the secret note that tells of it is read
         if crate::plan::life::notes::foot_wanted(&progress.extra) {
             want(&mut counts, crate::plan::life::notes::RABBITS_FOOT, 1);
+        }
+        // ancient fruit for the seed makers, while few ancient seeds are by: each makes one to three, and the crop
+        // (550 gold a week a plant, planted once) is sold nowhere
+        if progress.known_crafting.iter().any(|r| r == "Seed Maker") && world.count(ANCIENT_SEEDS) < ANCIENT_STOCK {
+            want(&mut counts, ANCIENT_FRUIT, ANCIENT_KEPT);
+        }
+        // one of each jelly for the fish smoker, while none was ever made or the raccoons ask for smoked fish (river
+        // jellies were caught and eaten as snacks while the raccoons' first request waited on a smoked chub)
+        if progress.crafting.is_missing("Fish Smoker") || crate::tasks::home::raccoon::wants(&progress.extra).iter().any(|(id, _)| id.starts_with("SmokedFish")) {
+            for jelly in ["SeaJelly", "RiverJelly", "CaveJelly"] {
+                want(&mut counts, jelly, 1);
+            }
         }
         // five grapes for the dehydrator, while no raisins were ever shipped
         if progress.shipped.is_missing("Raisins") {

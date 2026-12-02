@@ -309,7 +309,10 @@ impl DesertTrip {
     /// the museum lacks what troves hold (nine of its last sixteen things come out of them and the ground alone),
     /// and the desert's warp totem recipe for ten iridium bars while it is not known.
     pub fn trader(mut self, all: &crate::world::World, progress: &crate::data::perfection::Progress) -> DesertTrip {
-        let troves = if TROVE_HOLDS.iter().any(|id| progress.museum.is_missing(id)) { all.count(OMNI) / 5 } else { 0 };
+        // (and while "Treasure Appraisal Guide" is unread: a trove holds it one time in twenty-eight, the only source
+        // but the bookseller's random book of the third year on)
+        let book = !progress.has("read:Book_Artifact") && all.count("Book_Artifact") == 0;
+        let troves = if book || TROVE_HOLDS.iter().any(|id| progress.museum.is_missing(id)) { all.count(OMNI) / 5 } else { 0 };
         let recipe = !progress.known_crafting.iter().any(|r| r == "Warp Totem: Desert") && all.count(IRIDIUM_BAR) >= 10 + BARS_LEFT;
         let doll = progress.has("secretNote18") && !progress.has("secretNote18_done") && progress.museum.is_missing("127") && all.count("127") == 0;
         if troves == 0 && !recipe {

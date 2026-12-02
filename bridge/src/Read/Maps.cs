@@ -214,6 +214,24 @@ namespace SdvBotBridge
             }
             foreach (var clump in loc.resourceClumps)
                 Cover(new Microsoft.Xna.Framework.Rectangle((int)clump.Tile.X, (int)clump.Tile.Y, clump.width.Value, clump.height.Value), 'R');
+            // a bedroom's door with its owners' names ("Door Sam"): a wall to the map, open or shut, as it is to a farmer
+            // who is not their friend (the bot opens it for a friend of theirs); lifted off its layer while it stands
+            // open, it read as floor, and walks went in
+            try
+            {
+                foreach (var door in loc.interiorDoors.Doors)
+                {
+                    var p = door.Position;
+                    var layer = loc.Map.GetLayer("Buildings");
+                    var tile = door.Tile ?? (layer != null && p.X >= 0 && p.Y >= 0 && p.X < w && p.Y < h ? layer.Tiles[p.X, p.Y] : null);
+                    if (tile != null && tile.Properties.TryGetValue("Action", out var value) && value != null && value.ToString().StartsWith("Door ") && p.X >= 0 && p.Y >= 0 && p.X < w && p.Y < h)
+                        t[p.X, p.Y] = '#';
+                }
+            }
+            catch (Exception)
+            {
+                // (a door half set up: as the layers have it)
+            }
             foreach (var ltf in loc.largeTerrainFeatures)
             {
                 var box = ltf.getBoundingBox();
@@ -239,6 +257,24 @@ namespace SdvBotBridge
                 var mail = mailFarm.GetMainMailboxPosition();
                 if (mail.X >= 0 && mail.Y >= 0 && mail.X < w && mail.Y < h)
                     t[mail.X, mail.Y] = '#';
+            }
+            // the island's two turtles are walls of the game's own collision, not of the map: the first shuts the
+            // south beach's ways out until the first parrot, the second the way west until the turtle's parrot is
+            // paid (walked into for two days, the west's jobs planned behind it: 62 walks jammed at the same tile)
+            if (loc is StardewValley.Locations.IslandSouth south)
+            {
+                var reflection = ModEntry.Instance.Helper.Reflection;
+                void Shut(Microsoft.Xna.Framework.Rectangle px)
+                {
+                    for (int y = px.Top / 64; y <= (px.Bottom - 1) / 64; y++)
+                        for (int x = px.Left / 64; x <= (px.Right - 1) / 64; x++)
+                            if (x >= 0 && y >= 0 && x < w && y < h)
+                                t[x, y] = '#';
+                }
+                if (reflection.GetField<bool>(south, "_exitsBlocked").GetValue())
+                    Shut(reflection.GetField<Microsoft.Xna.Framework.Rectangle>(south, "turtle1Spot").GetValue());
+                if (!south.westernTurtleMoved.Value)
+                    Shut(reflection.GetField<Microsoft.Xna.Framework.Rectangle>(south, "turtle2Spot").GetValue());
             }
         }
 
@@ -298,6 +334,23 @@ namespace SdvBotBridge
                             list.Add((x, y, action));
                     }
                 }
+            }
+            // (and the bedroom doors: an interior door's tile, with its "Door <name>" action, is lifted off the
+            // Buildings layer while the door stands open, so the scan above never saw Sam's, Alex's or Marnie's, and
+            // walks went into them: "You're not good enough friends ...")
+            try
+            {
+                foreach (var door in loc.interiorDoors.Doors)
+                {
+                    var p = door.Position;
+                    var tile = door.Tile ?? (p.X >= 0 && p.Y >= 0 && p.X < layer.LayerWidth && p.Y < layer.LayerHeight ? layer.Tiles[p.X, p.Y] : null);
+                    if (tile != null && tile.Properties.TryGetValue("Action", out var value) && value != null && value.ToString().StartsWith("Door") && !list.Any(a => a.Item1 == p.X && a.Item2 == p.Y))
+                        list.Add((p.X, p.Y, value.ToString()));
+                }
+            }
+            catch (Exception)
+            {
+                // (a door half set up: left out)
             }
             return list;
         }
@@ -362,6 +415,19 @@ namespace SdvBotBridge
                     var door = new JObject { ["x"] = x, ["y"] = y, ["to"] = w[3], ["tx"] = tx, ["ty"] = ty, ["door"] = true, ["open"] = 0, ["close"] = 2600 };
                     if (w[0] == "LockedDoorWarp" && w.Length >= 6 && int.TryParse(w[4], out int open) && int.TryParse(w[5], out int close))
                     {
+                        // (the game's own rules for today, as GameLocation.lockedDoorWarp has them: Willy opens at
+                        // eight once he has said so; the town's key opens every door in the valley; Pierre's is shut on
+                        // Wednesdays until the community centre is mended. "Closed on Wednesdays." was read three times
+                        // over by a round of deliveries that thought the shop open)
+                        if (w[3] == "FishShop" && Game1.player.mailReceived.Contains("willyHours"))
+                            open = 800;
+                        if (Game1.player.HasTownKey && loc.InValleyContext())
+                        {
+                            open = 0;
+                            close = 2600;
+                        }
+                        else if (w[3] == "SeedShop" && Game1.shortDayNameFromDayOfSeason(Game1.dayOfMonth) == "Wed" && !Utility.HasAnyPlayerSeenEvent("191393"))
+                            open = close = 2600;
                         door["open"] = open;
                         door["close"] = close;
                     }

@@ -416,7 +416,9 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
         // (the west after all: its six hundred weeds are of the island's own kind too, and stood uncut but for
         // those by the way in, the look round being some twenty tiles)
         let _ = fiber;
-        for place in ["IslandWest", "IslandEast", "IslandNorth"] {
+        // (only where the parrots have opened the way: the west's weeds were walked for behind the unpaid turtle, and
+        // the farmer jammed against it sixty times over two days)
+        for place in ["IslandWest", "IslandEast", "IslandNorth"].into_iter().filter(|p| crate::tasks::isle::open_by(built, p)) {
             jobs.push((Box::new(crate::tasks::forage::Lumber::weeds(place, WEEDS_UNTIL, 0.3)), WEEDS_UNTIL));
         }
     }
@@ -473,7 +475,7 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     // the island's ginger (for the shipping collection, the dwarf's ginger ale and the island's totem), while fewer
     // than a handful are by: a round of the west and the north, where it grows wild
     if ginger && w.tool(crate::world::Tool::Hoe).is_some() {
-        jobs.push((Box::new(crate::tasks::forage::Forage::new(vec!["IslandWest".to_string(), "IslandNorth".to_string()], GINGER_UNTIL)), GINGER_UNTIL));
+        jobs.push((Box::new(crate::tasks::forage::Forage::new(["IslandWest", "IslandNorth"].into_iter().filter(|p| crate::tasks::isle::open_by(built, p)).map(String::from).collect(), GINGER_UNTIL)), GINGER_UNTIL));
     }
     // (the counters before the long jobs: with the office, the pan, the weeds, the stones and the dig site ahead of
     // him the trader's hour was up before he was called on)

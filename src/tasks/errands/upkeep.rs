@@ -636,7 +636,7 @@ pub struct Withdraw {
     pub at: Pos,
     pub items: Vec<(String, i64)>,
     goto: Option<GoTo>,
-    sent: bool,
+    pub sent: bool,
     /// the best of each thing is taken (a bundle's gold-starred crops), not the plainest
     pub best: bool,
 }
@@ -708,11 +708,14 @@ pub struct Fetch {
     at_home: bool,
     /// the best quality of each thing is taken
     best: bool,
+    /// room being made in a full pack before the fetch (once): the least wanted things go into the chests
+    tidy: Option<Box<Tidy>>,
+    tidied: bool,
 }
 
 impl Fetch {
     pub fn new(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: false, passes: 0, at_home: false, best: false }
+        Fetch { needs, inner: None, optional: false, passes: 0, at_home: false, best: false, tidy: None, tidied: false }
     }
 
     /// The best of each thing, not the plainest (for a bundle that asks for gold-starred crops).
@@ -723,14 +726,14 @@ impl Fetch {
 
     /// A fetch the errand can do without.
     pub fn optional(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: true, passes: 0, at_home: false, best: false }
+        Fetch { needs, inner: None, optional: true, passes: 0, at_home: false, best: false, tidy: None, tidied: false }
     }
 
     /// An optional fetch made only from home: begun anywhere else it is passed over. (An afternoon's round of
     /// deliveries walked from the museum back to the farm for one more quest's item, an hour, and then found the one
     /// villager it had come out for behind a shut door.)
     pub fn at_home(needs: Vec<(String, i64)>) -> Fetch {
-        Fetch { needs, inner: None, optional: true, passes: 0, at_home: true, best: false }
+        Fetch { needs, inner: None, optional: true, passes: 0, at_home: true, best: false, tidy: None, tidied: false }
     }
 }
 
@@ -747,13 +750,29 @@ impl Task for Fetch {
         self.needs.clone()
     }
 
+    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        self.tidy.as_mut().and_then(|t| t.on_menu(ctx))
+    }
+
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if self.at_home && self.inner.is_none() && self.passes == 0 && !crate::world::at_home(&ctx.world.player.location) {
             return Step::Done;
         }
+        if let Some(tidy) = self.tidy.as_mut() {
+            match tidy.step(ctx) {
+                Step::Done | Step::Fail(_) => {
+                    crate::log_info!(crate::logging::Logger::new("sdvbot.fetch"), "room made: {} slots free", ctx.world.free_slots());
+                    self.tidy = None;
+                }
+                other => return other,
+            }
+        }
         if self.inner.is_none() {
             let storage = ctx.game.chests().ok().and_then(|v| Storage::parse(&v));
-            let Some(storage) = storage else { return Step::Done };
+            let Some(storage) = storage else {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.fetch"), "the chests could not be read: the fetch of {:?} ends (pass {})", self.needs, self.passes);
+                return Step::Done;
+            };
             let take = shortfall(ctx.world, &storage, &self.needs);
             if take.is_empty() {
                 if self.passes == 0 {
@@ -767,6 +786,15 @@ impl Task for Fetch {
             // (filled by an earlier chest's share: the errand goes on with what it has)
             if ctx.world.free_slots() == 0 && !stacks && (self.optional || self.passes > 0) {
                 return Step::Done;
+            }
+            // (the chest is walked to anyway: the least wanted things carried go into it first, once. A full pack
+            // gave up the museum's donations, the axe's ore and a quest's item where it stood, day after day)
+            if ctx.world.free_slots() == 0 && !stacks && !self.tidied {
+                crate::log_info!(crate::logging::Logger::new("sdvbot.fetch"), "the pack is full for {:?}: room is made first", take);
+                self.tidied = true;
+                let keep = crate::plan::keep::Keep::build(ctx.world, ctx.data, ctx.progress, true);
+                self.tidy = Some(Box::new(Tidy::with_room(keep, (take.len() as i64).clamp(1, 6))));
+                return Step::Wait(0.0);
             }
             if ctx.world.free_slots() == 0 && !stacks {
                 // remembered by id: the planner sets such a thing aside for a few days rather than fetch it every morning
@@ -792,8 +820,23 @@ impl Task for Fetch {
         }
         match self.inner.as_mut().map_or(Step::Done, |w| w.step(ctx)) {
             Step::Done if self.passes < FETCH_PASSES => {
+                if let Some(w) = self.inner.as_ref().filter(|w| !w.sent) {
+                    crate::log_info!(crate::logging::Logger::new("sdvbot.fetch"), "pass {} ended without reaching the chest at {:?} (now at {} {:?})", self.passes, w.at, ctx.world.player.location, ctx.world.player.pos());
+                }
                 self.inner = None;
                 Step::Wait(0.0)
+            }
+            // (a fetch the errand cannot do without, still short when it ends, stops the errand: the steel
+            // pickaxe's trip set off from Pierre's, was talked out of its walk home, and walked to Clint's without
+            // the bars, an hour each way for "could not buy")
+            Step::Done if !self.optional => {
+                let storage = ctx.game.chests().ok().and_then(|v| Storage::parse(&v));
+                let short = storage.map(|s| shortfall(ctx.world, &s, &self.needs)).unwrap_or_default();
+                if short.is_empty() {
+                    Step::Done
+                } else {
+                    Step::Fail(format!("fetched too little: still short {short:?}"))
+                }
             }
             other => other,
         }

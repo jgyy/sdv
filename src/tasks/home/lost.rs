@@ -15,7 +15,7 @@ const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.lost");
 pub const MANOR: &str = "ManorHouse";
 pub const BOX: Pos = (4, 5);
 /// The hours the mayor's door is open (`LockedDoorWarp ... 830 2200`).
-const OPENS: i64 = 830;
+pub const OPENS: i64 = 830;
 /// As many of a thing as the box holds.
 const ALL: i64 = 999;
 /// Presses of the box that open nothing before the errand is given up.

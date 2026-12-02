@@ -193,11 +193,13 @@ pub struct Fishing {
     open: Option<std::collections::HashSet<Pos>>,
     /// the shortest casts only, for what lies by the shore
     shallow: bool,
+    /// done once so many more of this fish are carried than at the first look: (bare id, how many, carried then)
+    quota: Option<(String, i64, Option<i64>)>,
 }
 
 impl Fishing {
     pub fn new(location: &str, until: i64) -> Fishing {
-        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), chasing: false, tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0, on_line: None, progress: 0.0, landed: 0, lost: 0, wanted: Vec::new(), zone: None, haunt: None, span: None, stood: None, off: 0, open: None, shallow: false }
+        Fishing { location: location.to_string(), until, spot: None, goto: None, controller: Controller::new(0), chasing: false, tried: Vec::new(), casts_here: 0, casts: 0, minigames: 0, on_line: None, progress: 0.0, landed: 0, lost: 0, wanted: Vec::new(), zone: None, haunt: None, span: None, stood: None, off: 0, open: None, shallow: false, quota: None }
     }
 }
 
@@ -205,6 +207,12 @@ impl Fishing {
     /// Out for these fish: the rod is put up once one of each is carried.
     pub fn wanting(mut self, fish: Vec<String>) -> Fishing {
         self.wanted = fish;
+        self
+    }
+
+    /// Out for so many of one fish (bare id) more than are carried when it begins: the SquidFest's squid.
+    pub fn counting(mut self, fish: &str, n: i64) -> Fishing {
+        self.quota = Some((fish.to_string(), n, None));
         self
     }
 
@@ -255,7 +263,7 @@ impl Drop for Fishing {
 
 impl Task for Fishing {
     fn place(&self) -> Option<String> {
-        (!self.wanted.is_empty()).then(|| self.location.clone())
+        (!self.wanted.is_empty() || self.quota.is_some()).then(|| self.location.clone())
     }
 
     fn name(&self) -> String {
@@ -357,6 +365,14 @@ impl Task for Fishing {
         if !self.wanted.is_empty() && self.wanted.iter().all(|id| w.count(id) > 0) {
             crate::log_info!(LOG, "what the rod was out for is caught ({:?}): put up after {} casts", self.wanted, self.casts);
             return Step::Done;
+        }
+        if let Some((id, n, base)) = self.quota.as_mut() {
+            let now = w.count(id);
+            let from = *base.get_or_insert(now);
+            if now - from >= *n {
+                crate::log_info!(LOG, "{} more of {id} caught at {}: put up after {} casts", now - from, self.location, self.casts);
+                return Step::Done;
+            }
         }
         let Some(rod) = w.tool(Tool::FishingRod) else { return Step::Fail("no fishing rod".to_string()) };
         // bait about halves the wait for a bite

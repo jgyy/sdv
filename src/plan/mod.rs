@@ -279,6 +279,7 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
             taken.extend(crate::tasks::tapper::lay_grove(mem, farm, (sx / plot.len() as i64, sy / plot.len() as i64), &taken));
             // the orchard's row, laid out once (by the house)
             goals::orchard::lay_row(mem, farm, farm.spot("house_door").unwrap_or((farm.w / 2, farm.h / 2)), &taken);
+            goals::orchard::move_shut(mem, farm, &taken);
         }
     }
     // a day planned anew part way through (the bot was restarted) with the farm's morning round done already: the
@@ -796,6 +797,12 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
     let caps = i.world.with_stored(i.storage).count("851");
     if !mem.recall("dehydrator").is_null() && i.progress.shipped.is_missing("DriedMushrooms") && caps >= 5 && i.world.count("851") < 5 {
         tasks.push(Box::new(Fetch::optional(vec![("851".to_string(), 5)])));
+    }
+    // (and ancient fruit for the seed makers, one each)
+    let makers = (3..=economy::MOST).filter(|n| !mem.recall(&format!("seedmaker_extra{n}")).is_null()).count() as i64;
+    let fruit = crate::plan::keep::ANCIENT_FRUIT;
+    if makers > 0 && i.world.with_stored(i.storage).count(fruit) > i.world.count(fruit) && i.world.count(fruit) < makers {
+        tasks.push(Box::new(Fetch::optional(vec![(fruit.to_string(), makers)])));
     }
     // (and five grapes, for raisins)
     if !mem.recall("dehydrator").is_null() && i.progress.shipped.is_missing("Raisins") && i.world.with_stored(i.storage).count("398") >= 5 && i.world.count("398") < 5 {

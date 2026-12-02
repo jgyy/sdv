@@ -2,6 +2,7 @@
 //! question answered (the broken bridge on the beach, the old mariner with his pendant), and the travelling cart
 //! that stands in the forest two days a week.
 
+pub mod gifts;
 pub mod glass;
 pub mod hunt;
 pub mod soil;
@@ -523,6 +524,10 @@ impl Pressing {
 }
 
 impl Task for Pressing {
+    fn skip_one(&mut self) -> bool {
+        self.task.skip_one()
+    }
+
     fn name(&self) -> String {
         self.task.name()
     }
@@ -601,7 +606,7 @@ impl Cart {
         Cart { wants, goto: None, tries: 0, finished: false, bought: Vec::new() }
     }
 
-    fn shop_menu(&mut self, menu: &crate::world::Menu, money: i64) -> Step {
+    fn shop_menu(&mut self, menu: &crate::world::Menu, money: i64, w: &crate::world::World, progress: &crate::data::perfection::Progress) -> Step {
         let stock = menu.raw["stock"].list();
         for entry in stock.iter() {
             let id = entry["id"].text();
@@ -610,6 +615,12 @@ impl Cart {
             }
             let Some(want) = self.wants.iter().find(|w| w.id.as_deref().is_some_and(|w| crate::world::item::same(&id, w))) else { continue };
             let n = affordable(want, entry, money);
+            // (room made first: a full pack refuses the purchase)
+            if n > 0 {
+                if let Some(way) = crate::tasks::make_way(w, progress, &id) {
+                    return way;
+                }
+            }
             self.bought.push(id.clone());
             if n > 0 {
                 crate::log_info!(LOG, "the cart has {} ({}): buying {n} at {} each", entry["name"].s(), id, entry["price"].int());
@@ -649,7 +660,7 @@ impl Task for Cart {
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let menu = ctx.world.menu.as_ref()?;
-        (menu.kind == "ShopMenu" && !self.finished).then(|| self.shop_menu(menu, ctx.world.player.money))
+        (menu.kind == "ShopMenu" && !self.finished).then(|| self.shop_menu(menu, ctx.world.player.money, ctx.world, ctx.progress))
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
@@ -792,11 +803,13 @@ pub struct Dig {
     target: Option<(Pos, i64)>,
     /// dug for as many as the morning gives, not for the first one (winter's packets of seed take a yam each)
     many: bool,
+    /// the tile a walk was last sent beside: a walk that ended without getting there gives that tile up
+    walked_to: Option<Pos>,
 }
 
 impl Dig {
     pub fn new(place: &str, wanted: &str, until: i64) -> Dig {
-        Dig { place: place.to_string(), wanted: wanted.to_string(), until, goto: None, dug: HashSet::new(), swings: 0, target: None, many: false }
+        Dig { place: place.to_string(), wanted: wanted.to_string(), until, goto: None, dug: HashSet::new(), swings: 0, target: None, many: false, walked_to: None }
     }
 
     /// For as many as come up before the hour, the swings or the strength run out.
@@ -881,7 +894,15 @@ impl Task for Dig {
                 self.target = Some((at, tries + 1));
                 self.swings += 1;
                 return crate::tasks::use_tool(hoe, at);
+            } else if w.player.pos() == at || self.walked_to == Some(at) {
+                // (standing on it, or a walk beside it already ended short: another tile. The farmer stood frozen at
+                // the forest's (89, 19) on four winter mornings, each walk there "done" at once)
+                self.dug.insert(at);
+                self.target = None;
+                self.walked_to = None;
+                return Step::Wait(0.0);
             } else {
+                self.walked_to = Some(at);
                 self.goto = Some(GoTo::next_to(&self.place, at));
                 return Step::Wait(0.0);
             }

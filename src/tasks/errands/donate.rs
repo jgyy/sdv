@@ -140,6 +140,21 @@ impl Task for FirstNote {
 /// (And artifact troves and golden coconuts: five troves lay in a chest unopened while the museum waited for nine
 /// things only they and the ground give.)
 pub const GEODES: [&str; 8] = ["535", "536", "537", "749", "MysteryBox", "GoldenMysteryBox", "275", "791"];
+/// The omni geode: five buy an artifact trove of the desert's trader.
+pub const OMNI_GEODE: &str = "749";
+
+/// Are omni geodes kept for the desert trader's troves (the bus runs and "Treasure Appraisal Guide", which a trove
+/// holds one time in twenty-eight, is unread)? Then Clint does not break them.
+pub fn troves_wanted(progress: &crate::data::perfection::Progress) -> bool {
+    progress.has("ccVault") && !progress.has("read:Book_Artifact")
+}
+
+/// The geodes (of every kind, carried or stored) for Clint to break: (bare id, how many). Not the omni geodes the
+/// desert's trader takes for troves, while those are wanted.
+pub fn to_crack(all: &crate::world::World, progress: &crate::data::perfection::Progress) -> Vec<(String, i64)> {
+    let spared = troves_wanted(progress);
+    GEODES.iter().filter(|id| !(spared && **id == OMNI_GEODE)).map(|id| (id.to_string(), all.count(id))).filter(|(_, n)| *n > 0).collect()
+}
 /// What Clint charges to break one.
 pub const GEODE_PRICE: i64 = 25;
 
@@ -167,7 +182,8 @@ impl Geodes {
         let held = menu.raw["held"].int() > 0;
         // (the golden coconuts first: one of them in a while holds the fossilized skull the field office waits
         // for, and behind thirty mystery boxes, with the pack filling up, their turn never came)
-        let slot = w.items().find(|i| i.bare_id() == "791").or_else(|| w.items().find(|i| GEODES.contains(&i.bare_id()))).map(|i| i.slot);
+        let spared = troves_wanted(ctx.progress);
+        let slot = w.items().find(|i| i.bare_id() == "791").or_else(|| w.items().find(|i| GEODES.contains(&i.bare_id()) && !(spared && i.bare_id() == OMNI_GEODE))).map(|i| i.slot);
         // (Clint breaks nothing into a pack with fewer than two slots free: asked all the same, he refused six
         // times and the errand was dropped with the geodes unbroken)
         if (!held && slot.is_none()) || w.player.money < GEODE_PRICE || w.free_slots() < 2 {

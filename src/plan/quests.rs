@@ -168,7 +168,10 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             }
         }
     }
-    if log.orders.is_empty() {
+    // (the town's board takes orders from the 58th day only, the second of the first fall: before it the game lists
+    // orders all the same, and the walk to the board was made for nothing)
+    let board_open = world.clock.day_number() >= BOARD_OPENS;
+    if log.orders.is_empty() && board_open {
         for (key, target, items) in DELIVER_ORDERS {
             if log.available_orders.iter().any(|k| k == key) && items.iter().all(|id| all.count(id) >= 1) {
                 crate::log_info!(crate::logging::Logger::new("sdvbot.quests"), "the board's {key} order can be done with what is at hand: taken");
@@ -201,7 +204,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     // an order from the board whenever none is under way: several of them pay in recipes the crafting collection
     // asks for (the geode crusher, the mini-obelisk, the farm computer, the stone chest ...), and one taken and not
     // finished costs nothing. (Two were on offer for a week and went unread: only Emily's was ever looked for.)
-    if log.orders.is_empty() && take_order.is_none() && !crate::data::calendar::festival_at(&world.clock, "Town") {
+    if log.orders.is_empty() && take_order.is_none() && board_open && !crate::data::calendar::festival_at(&world.clock, "Town") {
         // (those that pay in a recipe not yet earned before any other: the board offers two a week, and "Wizard",
         // first on the list, was taken again and again while Willy's bobber and Gunther's bone mill waited)
         // (Caroline's, for the solar panel, once the greenhouse stands full of ripe taro: before any other)
@@ -563,6 +566,9 @@ const RECIPE_ORDERS: [&str; 6] = ["Robin2", "Willy", "Gunther", "Wizard2", "Linu
 /// What an order asks to be gathered that a monster of the Mines leaves behind: (the thing, the monster). Willy's
 /// hundred pieces of bug meat, Gunther's hundred bone fragments.
 const ORDER_DROPS: [(&str, &str); 2] = [("684", "Bug"), ("881", "Skeleton")];
+/// The day (counted from the first of the first spring) the town's special orders board opens
+/// (`SpecialOrder.IsSpecialOrdersBoardUnlocked`: 58 days played).
+const BOARD_OPENS: i64 = 58;
 const ORDER_CHOICE: [&str; 17] = ["Wizard", "Clint", "Robin2", "Demetrius2", "Demetrius", "Lewis", "Emily", "Linus", "Willy", "Gunther", "Robin", "Pierre", "Gus", "Pam", "Evelyn", "Wizard2", "Willy2"];
 /// What a ghost of the Mines leaves behind while the Wizard's order is open.
 const ECTOPLASM: &str = "875";

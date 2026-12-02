@@ -60,11 +60,13 @@ pub struct Social {
     sorted: bool,
     pub talks: i64,
     pub gifts: i64,
+    /// a quest's item and how many were carried at the last try of handing it over
+    handing: Option<(String, i64)>,
 }
 
 impl Social {
     pub fn new(visits: Vec<Visit>, until: i64) -> Social {
-        Social { visits, until, goto: None, tries: 0, sorted: false, talks: 0, gifts: 0 }
+        Social { visits, until, goto: None, tries: 0, sorted: false, talks: 0, gifts: 0, handing: None }
     }
 
     fn next_visit(&mut self, why: &str, world: &World) {
@@ -75,6 +77,7 @@ impl Social {
         self.goto = None;
         self.tries = 0;
         self.sorted = false;
+        self.handing = None;
     }
 
     /// The visits in the order that walks least, by the steps the tiles really take, each villager met where their
@@ -111,6 +114,20 @@ impl Social {
 }
 
 impl Task for Social {
+    /// (the villager in hand is passed over: the round goes on with the rest)
+    fn skip_one(&mut self) -> bool {
+        if self.visits.len() <= 1 {
+            return false;
+        }
+        let v = self.visits.remove(0);
+        crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "{}: passed over (the same notice kept coming back)", v.npc);
+        self.goto = None;
+        self.tries = 0;
+        self.sorted = false;
+        self.handing = None;
+        true
+    }
+
     fn name(&self) -> String {
         let names: Vec<&str> = self.visits.iter().map(|v| v.npc.as_str()).collect();
         format!("visit {}", names.join(", "))
@@ -156,6 +173,16 @@ impl Task for Social {
             if self.goto.is_none() && !quest_open(ctx, &id) {
                 self.next_visit("quest done", ctx.world);
                 return Step::Wait(0.0);
+            }
+            // (the item left the pack at the last try: handed over. A Help Wanted delivery has no quest id to look up,
+            // and the visit went on handing Pam her algae: "You've already given Pam a gift today", three times)
+            if let Some(item) = &visit.gift {
+                let now = ctx.world.count(item);
+                if self.handing.as_ref().is_some_and(|(it, before)| it == item && now < *before) {
+                    self.next_visit("handed over", ctx.world);
+                    return Step::Wait(0.0);
+                }
+                self.handing = Some((item.clone(), now));
             }
             // a delivery wants the whole count carried (it may have been sold or eaten since the morning)
             let need = ctx.progress.quests.quests.iter().find(|q| q.id == id).and_then(|q| q.wants()).map_or(1, |(_, n)| n);
@@ -255,6 +282,10 @@ pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfect
     near.sort_by_key(|b| (dear.as_deref() != Some(b.name.as_str()), distance((b.x, b.y), pos)));
     for b in near {
         if !progress.friends_to_max().any(|f| f.name == b.name && f.met) || b.name == "Dwarf" {
+            continue;
+        }
+        // (Robin on the farm is at a building site: a click on her is a click on the site, "Under construction.")
+        if b.name == "Robin" && world.here.farm {
             continue;
         }
         let Some(me) = npcs["npcs"].list().iter().find(|n| n["name"].s() == b.name).cloned() else { continue };

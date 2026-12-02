@@ -6,6 +6,7 @@ pub mod arcade;
 pub mod joja;
 pub mod raccoon;
 pub mod lost;
+pub mod prize;
 pub mod huts;
 
 use crate::base::JsonExt;

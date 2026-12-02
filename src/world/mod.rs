@@ -616,6 +616,8 @@ pub struct World {
     pub player: Player,
     pub inventory: Vec<Option<Item>>,
     pub menu: Option<Menu>,
+    /// the bridge's two short lists, numbered: the game's red messages, and the clock's slow ten-minute steps
+    pub watch: Value,
     pub event: Option<EventInfo>,
     pub festival: Option<Fest>,
     pub fishing: Fishing,
@@ -709,6 +711,7 @@ impl World {
             },
             inventory: v["inventory"].list().iter().map(Item::parse).collect(),
             menu,
+            watch: v["watch"].clone(),
             event: (!v["event"].is_null()).then(|| {
                 let e = &v["event"];
                 EventInfo { id: e["id"].text(), skippable: e["skippable"].flag(), ending: e["ending"].flag() }

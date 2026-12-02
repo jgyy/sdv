@@ -509,7 +509,12 @@ impl Bot {
         let pos = world.player.pos();
         let key = |at: Pos| format!("wayside:{here}:{}:{}", at.0, at.1);
         let lying = crate::tasks::forage::wayside(world);
-        let Some((at, what)) = lying.into_iter().filter(|(at, _)| distance(*at, pos) <= WAYSIDE && !self.mem.given_up(&key(*at))).min_by_key(|(at, _)| distance(*at, pos)) else { return };
+        // (not, indoors, what a quest waits for: Lewis's lost shorts lie in Marnie's bedroom, shut to the farmer below
+        // two hearts, and the walk "on the way" to them went into her door until the day's call on her was dropped)
+        let mut quest: Vec<String> = self.progress.quests.kept().into_iter().map(|(id, _)| id).collect();
+        quest.extend(self.progress.quests.open().filter(|q| q.ask == crate::data::quests::Ask::Lost).filter_map(|q| q.item.clone()));
+        let lost = |at: &Pos| !world.here.outdoors && world.here.objects.iter().any(|o| (o.x, o.y) == *at && quest.iter().any(|q| q == crate::world::item::bare(&o.id)));
+        let Some((at, what)) = lying.into_iter().filter(|(at, _)| distance(*at, pos) <= WAYSIDE && !self.mem.given_up(&key(*at)) && !lost(at)).min_by_key(|(at, _)| distance(*at, pos)) else { return };
         // (once each a day, and only what the ground walked really brings near: not a shell across the river)
         self.mem.failed(&key(at), 1);
         let Ok(grid) = self.maps.grid(&mut *self.game.borrow_mut(), &here) else { return };

@@ -35,6 +35,7 @@ mod guard;
 mod journal;
 mod meals;
 mod pack;
+mod reports;
 mod stuck;
 
 static LOG: Logger = Logger::new("sdvbot");
@@ -251,6 +252,12 @@ pub struct Bot {
     menu_since: Option<(String, f64)>,
     /// the last box that had to be closed, under which errand, and how many times running
     closed: Option<(String, u32)>,
+    /// the dialogue box up at the last look, and how many times each (errand, text) appeared today (the day)
+    last_box: Option<String>,
+    boxes: (i64, std::collections::HashMap<(String, String), u32>),
+    /// the last of the bridge's red messages and slow ten-minute steps logged (-1: none read yet)
+    red_seen: i64,
+    slow_seen: i64,
     /// quiet looks seen since the date changed
     new_day_looks: i64,
     /// looks at a dialogue box still opening
@@ -302,6 +309,10 @@ impl Bot {
             walk_at: None,
             menu_since: None,
             closed: None,
+            red_seen: -1,
+            slow_seen: -1,
+            last_box: None,
+            boxes: (0, std::collections::HashMap::new()),
             new_day_looks: 0,
             opening_looks: 0,
             clock: base::clock,
@@ -385,6 +396,7 @@ impl Bot {
     pub fn step(&mut self, mut world: World) -> Result<f64, BotError> {
         loop {
             self.watch(&world)?;
+            self.reports(&world);
             let task = self.current.as_ref().map_or_else(String::new, |t| t.name());
             self.stalls.look(self.now(), &world, &task);
             self.stalls.watch_items(&world, &self.progress.quests.kept().into_iter().map(|(id, _)| id).collect::<Vec<_>>());
@@ -397,6 +409,8 @@ impl Bot {
             } else if self.still_opening(&world) {
                 // a dialogue box takes no answer until it has opened
                 return Ok(self.scaled(0.3));
+            } else if let Some(step) = self.repeated_box(&world) {
+                step
             } else if world.menu.is_some() || world.event.is_some() {
                 self.new_day_looks = 0;
                 self.frozen_since = None;
@@ -578,6 +592,13 @@ impl Bot {
         self.chatted.clear();
         self.gap_tried.clear();
         log_info!(LOG, "=== {} ({}), {}g, Perfection {}", world.clock, weather_word(world), world.player.money, b.summary());
+        // grandpa's judging, from the autumn before it (the third year's first morning) until his statue is taken
+        let judging = world.clock.year >= 3 || world.clock.year == 2 && matches!(world.clock.season, crate::world::Season::Fall | crate::world::Season::Winter);
+        if judging && !self.progress.statue {
+            let p = self.progress.grandpa_points;
+            let candles = if p >= 12 { 4 } else if p >= 8 { 3 } else if p >= 4 { 2 } else { 1 };
+            log_info!(LOG, "grandpa: {p} points today ({candles} candles if judged now; four from 12), his verdict {} candles", self.progress.grandpa);
+        }
         let farm = match self.maps.grid(&mut *self.game.borrow_mut(), "Farm") {
             Ok(g) => Some(g),
             Err(e) => {
@@ -795,6 +816,9 @@ impl Bot {
             "actions": self.actions,
             "blocks": self.daylog.blocks,
             "knobs": self.learner.knobs.to_json(),
+            // (grandpa's verdict in candles, 0 before the third year's, and the points he would count that day: no
+            // run kept them, and the last two each spent a year of diamonds on re-judgings)
+            "grandpa": {"candles": self.progress.grandpa, "points": self.progress.grandpa_points},
         });
         let _ = std::fs::create_dir_all(dir);
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("days.jsonl")) {

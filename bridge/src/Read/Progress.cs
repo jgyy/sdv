@@ -221,9 +221,9 @@ namespace SdvBotBridge
                     ["claimed"] = new JArray(Enumerable.Range(0, 5).Select(skill => Game1.player.stats.Get(StardewValley.Constants.StatKeys.Mastery(skill)) > 0)),
                 },
                 // every building standing on the farm, by its type; and grandpa's verdict (candles lit at his shrine),
-                // with whether his statue has been taken from it
+                // with whether his statue has been taken from it, and the points he would count today (four candles from 12)
                 ["built"] = new JArray(Game1.getFarm().buildings.Where(b => b.daysOfConstructionLeft.Value <= 0).Select(b => b.buildingType.Value)),
-                ["grandpa"] = new JObject { ["score"] = Game1.getFarm().grandpaScore.Value, ["note"] = Game1.getFarm().hasSeenGrandpaNote, ["statue"] = Utility.doesItemExistAnywhere("(BC)160") },
+                ["grandpa"] = new JObject { ["score"] = Game1.getFarm().grandpaScore.Value, ["note"] = Game1.getFarm().hasSeenGrandpaNote, ["statue"] = Utility.doesItemExistAnywhere("(BC)160"), ["points"] = Utility.getGrandpaScore() },
                 ["monsters"] = monsters,
                 ["monsters_done"] = p.hasCompletedAllMonsterSlayerQuests.Value,
                 ["cc"] = new JObject

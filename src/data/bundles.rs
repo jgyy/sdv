@@ -99,12 +99,29 @@ impl BundleState<'_> {
 /// ("Local Legend", the other one, was already earned on this account).
 pub const HELD_AREAS: [&str; 1] = ["Bulletin Board"];
 
+/// Joja's route alone: when the account already has both routes' achievements ("Local Legend" and "Joja Co. Member
+/// Of The Year"), nothing is gained by bundles, and gold buys every unlock sooner. Joja's greenhouse (35,000) also
+/// marks the Pantry done ("ccPantry"), after which the raccoons' tree may fall any night (10%): "Good Neighbors" can
+/// then begin in the first year instead of after the Pantry's animal and artisan bundles. Every area is held.
+pub fn joja_route() -> bool {
+    static ROUTE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ROUTE.get_or_init(|| {
+        use crate::host::achievements::on_account;
+        on_account("Local Legend") && on_account("Joja Co. Member Of The Year")
+    })
+}
+
+/// Is the area's bundles left unfilled (nothing gathered or kept for them)?
+pub fn held(area: &str) -> bool {
+    joja_route() || HELD_AREAS.contains(&area)
+}
+
 /// Every incomplete bundle and what it still wants, from the filled slots `/progress` reports (bundle index -> slots).
-/// (Bundles of [`HELD_AREAS`] are left out: nothing is gathered or kept for them.)
+/// (Bundles of held areas ([`held`]) are left out: nothing is gathered or kept for them.)
 pub fn states<'a>(set: &'a BundleSet, filled: &HashMap<i64, Vec<bool>>) -> Vec<BundleState<'a>> {
     set.0
         .iter()
-        .filter(|b| !HELD_AREAS.contains(&b.area.as_str()))
+        .filter(|b| !held(&b.area))
         .map(|b| BundleState { bundle: b, done: filled.get(&b.index).cloned().unwrap_or_else(|| vec![false; b.items.len()]) })
         .collect()
 }

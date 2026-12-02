@@ -383,6 +383,7 @@ impl Mining {
 
 /// Real seconds the farmer stands by a reward chest just opened.
 const CHEST_SECONDS: f64 = 6.0;
+const CHEST_SECONDS_PLAIN: f64 = 1.0;
 /// Real seconds between two steps off a monster's tile, and swings begun at a monster still two tiles off.
 const STEP_OFF_EVERY: f64 = 0.8;
 const PRE_SWINGS: i64 = 2;
@@ -601,7 +602,10 @@ impl Task for Mining {
         }
         // what the chest gives comes a moment after the click (a stardrop is eaten there and then): the farmer stands
         // still for it. Walked on to the ladder meanwhile, the stardrop of floor 100 was never finished, three times
-        if crate::base::clock() - self.chest_opened < CHEST_SECONDS {
+        // (the long wait on the stardrop's floor only: stood out after every chest, it was twenty minutes of the
+        // game's doing nothing on floor 60)
+        let wait = if w.here.mine_level == 100 { CHEST_SECONDS } else { CHEST_SECONDS_PLAIN };
+        if crate::base::clock() - self.chest_opened < wait {
             return Step::Wait(0.3);
         }
         // quartz, crystals and mushrooms lying on the floor are picked up in passing

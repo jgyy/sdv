@@ -34,6 +34,8 @@ pub const HOUSE_WOOD: i64 = 450;
 /// While the Mines are shallower than this, every other dry morning is worth a long dive: the elevator remembers only
 /// every fifth floor, so short late visits never get any deeper.
 pub const DIVE_FLOORS: i64 = 80;
+/// The floor iron ore begins on.
+pub const IRON_FLOORS: i64 = 40;
 pub const DIVE_VALUE: f64 = 1.6;
 pub const DIVE_HOURS: f64 = 10.0;
 /// How far down a trip for earth crystals walks.
@@ -211,8 +213,9 @@ pub fn mines_open(world: &World, progress: &Progress) -> bool {
 /// The deepest floor worth going for today.
 pub fn mine_target(world: &World) -> i64 {
     let deepest = world.player.deepest_mine.min(120);
-    // ten floors past the deepest on a good day, five on an unlucky one
-    let step = if world.clock.luck > 0.0 { 10 } else { 5 };
+    // fifteen floors past the deepest on a good day, ten on an unlucky one (the trip ends anyway when tired, hurt or
+    // late, and the elevator keeps every fifth floor: aimed five floors on, a trip from 29 stopped at 30 at noon)
+    let step = if world.clock.luck > 0.0 { 15 } else { 10 };
     ((deepest + step) / 5 * 5).clamp(5, 120)
 }
 
@@ -317,9 +320,12 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // a cave jelly for the fish smoker (its recipe known and never made: the smoker's fish is one of the bin's last
     // things): out of the pool on the Mines' hundredth floor, where one bite in a dozen is the jelly. Once every pool's
     // fish was caught nothing ever fished there again
-    let smoker = progress.crafting.missing.iter().any(|r| r == "Fish Smoker") && progress.known_crafting.iter().any(|r| r == "Fish Smoker");
-    if smoker && world.count("CaveJelly") == 0 && world.tool(Tool::FishingRod).is_some() && world.player.deepest_mine >= 100 && world.clock.time <= 1800 {
-        out.push(Activity { kind: Kind::Fish("UndergroundMine100".to_string()), value: JELLY_VALUE, hours: 3.0, from: 600, to: 2400 });
+    // (any pool of the Mines gives it, a tenth of the bites: the twentieth floor's is the nearest. And the raccoons'
+    // smoked fish wants a smoker too: their first request waited on one)
+    let smoked = crate::tasks::home::raccoon::wants(&progress.extra).iter().any(|(id, _)| id.starts_with("SmokedFish"));
+    let smoker = (progress.crafting.missing.iter().any(|r| r == "Fish Smoker") || smoked) && progress.known_crafting.iter().any(|r| r == "Fish Smoker");
+    if smoker && world.count("CaveJelly") == 0 && world.tool(Tool::FishingRod).is_some() && world.player.deepest_mine >= 20 && world.clock.time <= 1800 {
+        out.push(Activity { kind: Kind::Fish("UndergroundMine20".to_string()), value: JELLY_VALUE, hours: 3.0, from: 600, to: 2400 });
     }
     // mining: deeper floors (the stardrop on 100, the Skull Key on 120), ore, monsters, two skills
     let fit = world.player.health * 10 >= world.player.max_health * 6;
@@ -339,7 +345,8 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         let skills = (if level.mining < 10 { 1.0 } else { 0.0 } + if level.combat < 10 { 1.0 } else { 0.0 }) * per("farmer_level") * 0.5;
         let museum = (progress.museum.missing.len() as f64).min(10.0) * 0.002;
         let v = (deep + monsters + skills + museum + gold(250.0 + 60.0 * level.mining as f64, knobs)) * knobs.get("mine_bias");
-        let dive = world.player.deepest_mine < DIVE_FLOORS && world.clock.time <= 1300 && world.clock.day % 2 == 0 && !world.clock.weather.wet();
+        // (every dry day until the iron floors: iron is the sprinklers', the steel tools' and the furnaces' bar)
+        let dive = world.player.deepest_mine < DIVE_FLOORS && world.clock.time <= 1300 && (world.clock.day % 2 == 0 || world.player.deepest_mine < IRON_FLOORS) && !world.clock.weather.wet();
         let (v, hours) = if dive { (v.max(DIVE_VALUE), DIVE_HOURS) } else { (v, 4.0) };
         // the Mines all walked: a trip is a hunt on the floors of the slayer goal nearest done
         // (each slayer goal finished is a twelfth of a tenth of Perfection, and the fights level combat, whose levels
@@ -408,7 +415,10 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // while the museum lacks things that lie in the ground (its last sixteen all do: bones, dolls, a rusty cog),
     // a long round a day of the places their spots come up in, every worm dug
     let digging = !progress.museum.missing.is_empty() && world.tool(Tool::Hoe).is_some();
-    let v = if digging { v.max(MUSEUM_FORAGE) } else { v };
+    // (only once the museum is down to its last things: with ninety-odd missing, minerals and geodes from the Mines fill
+    // it far sooner, and a dig round worth 3.0 every day of the first year left the Mines at floor 29 into fall)
+    let late = progress.museum.missing.len() <= MUSEUM_LATE;
+    let v = if digging { v.max(if late { MUSEUM_FORAGE } else { MUSEUM_EARLY }) } else { v };
     let mut round: Vec<String> = FORAGE_ROUND.iter().filter(|l| !calendar::festival_at(&world.clock, l)).map(|s| s.to_string()).collect();
     // the Secret Woods' mushrooms and ferns, once the way is open
     if progress.has("beenToWoods") {
@@ -599,6 +609,9 @@ fn bundle_forage(world: &World, data: &GameData, progress: &Progress) -> bool {
 /// What a round of foraging is worth while the museum still lacks what artifact spots give: under a hunt for the
 /// Guild's lists, over a day's fishing.
 const MUSEUM_FORAGE: f64 = 3.0;
+/// The museum's missing things at or below which the dig round is worth [`MUSEUM_FORAGE`]; above it, this much.
+const MUSEUM_LATE: usize = 20;
+const MUSEUM_EARLY: f64 = 0.9;
 
 /// Villagers to visit today and the friendship points each visit would give, best first.
 pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &Keep, most: usize) -> Vec<(Visit, f64)> {
@@ -692,7 +705,7 @@ mod tests {
         let acts = candidates(&world(), &data, &progress, &Knobs::default(), &keep);
         let kinds: Vec<String> = acts.iter().map(|a| a.label()).collect();
         assert!(kinds.iter().any(|k| k.starts_with("fish at Beach")));
-        assert!(kinds.iter().any(|k| k == "mine to floor 15"));
+        assert!(kinds.iter().any(|k| k == "mine to floor 20"));
         assert!(kinds.iter().any(|k| k.starts_with("visit 1")));
         assert!(acts.windows(2).all(|w| w[0].value >= w[1].value));
         // her birthday and a loved gift: the visit gives 20 + 80 x 8
@@ -708,7 +721,7 @@ mod tests {
         assert!(!mines_open(&w, &Progress::default()));
         w.clock.days_played = 5;
         assert!(mines_open(&w, &Progress::default()));
-        assert_eq!(mine_target(&w), 15);
+        assert_eq!(mine_target(&w), 20);
     }
 
     #[test]

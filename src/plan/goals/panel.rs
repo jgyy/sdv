@@ -92,6 +92,33 @@ pub fn berries(w: &World, all: &World, progress: &Progress, keep: &Keep) -> Vec<
     out
 }
 
+/// The greenhouse's ancient fruit: tended every day there is a seed to sow or a plant under the glass (sown, watered
+/// by hand until iridium sprinklers stand on the bed, and picked). The museum's ancient seed gives the first plant; the
+/// seed makers make more of its fruit.
+pub fn ancient(w: &World, all: &World, progress: &Progress, keep: &Keep, mem: &crate::tasks::Memory) -> Vec<Box<dyn Task>> {
+    use crate::tasks::town::glass::{FillCan, ANCIENT_BED, ANCIENT_KEY};
+    let mut out: Vec<Box<dyn Task>> = Vec::new();
+    if !progress.built.iter().any(|b| b == "Greenhouse") || w.clock.time >= 1800 {
+        return out;
+    }
+    let seed = crate::world::item::bare(ANCIENT_BED.seed);
+    let seeds = all.count(seed);
+    let planted = mem.recall(ANCIENT_KEY).as_i64().unwrap_or(0);
+    if seeds == 0 && planted == 0 {
+        return out;
+    }
+    let (x0, y0, x1, y1) = ANCIENT_BED.rect;
+    let room = ((x1 - x0 + 1) * (y1 - y0 + 1) - ANCIENT_BED.sprinklers.len() as i64 - planted).max(0);
+    let take = seeds.min(room);
+    let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(keep.clone(), 2)), Box::new(FillCan::new())];
+    if take > w.count(seed) {
+        tasks.push(Box::new(Fetch::optional(vec![(seed.to_string(), take)])));
+    }
+    tasks.push(Box::new(Glass::tend(ANCIENT_BED).noting(ANCIENT_KEY)));
+    out.push(Box::new(Sequence { label: "tend the greenhouse's ancient fruit".to_string(), tasks }));
+    out
+}
+
 /// Pineapple plants wanted on the island's field: all the two sprinklers water. (They bear every week, but the
 /// order ends with its month whenever it was taken: twenty plants picked on the eleventh gave twenty, and two more
 /// pickings before the month was out. Forty-eight fill it in three.)

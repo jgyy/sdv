@@ -51,6 +51,13 @@ pub const BERRY_SPRINKLERS: [Pos; 3] = [(6, 17), (11, 17), (15, 17)];
 pub const BERRY_SEED: &str = "(O)745";
 pub const STRAWBERRY: &str = "400";
 pub const BERRY_BED: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 15, 15, 19), sprinklers: &BERRY_SPRINKLERS, seed: BERRY_SEED, crop: STRAWBERRY, what: "the greenhouse with strawberries" };
+/// The greenhouse bed's upper five rows (its three upper sprinklers water them, once iridium ones stand), of ancient
+/// fruit: the farm's best crop (550 gold a week a plant, planted once), and under the glass it bears all year. One
+/// seed comes with the museum's ancient seed; the seed makers make more of the fruit.
+pub const ANCIENT_SPRINKLERS: [Pos; 3] = [(6, 12), (11, 12), (15, 12)];
+pub const ANCIENT_BED: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 10, 15, 14), sprinklers: &ANCIENT_SPRINKLERS, seed: "(O)499", crop: "454", what: "the greenhouse's ancient fruit" };
+/// Where the ancient fruit plants standing under the glass are counted (as the last tending found them).
+pub const ANCIENT_KEY: &str = "ancient_glass";
 /// Tries at one tile before it is left.
 const TRIES: i64 = 4;
 
@@ -58,6 +65,8 @@ const TRIES: i64 = 4;
 enum Mode {
     Sow,
     Reap,
+    /// sow what is carried, water what is dry, pick what is ripe
+    Tend,
 }
 
 pub struct Glass {
@@ -93,6 +102,11 @@ impl Glass {
     pub fn reap(bed: Bed) -> Glass {
         Glass { mode: Mode::Reap, ..Glass::sow(bed) }
     }
+
+    /// Sow, water and pick: a bed with no sprinklers yet, looked after every day.
+    pub fn tend(bed: Bed) -> Glass {
+        Glass { mode: Mode::Tend, ..Glass::sow(bed) }
+    }
 }
 
 fn tiles(bed: Bed) -> impl Iterator<Item = Pos> {
@@ -101,7 +115,11 @@ fn tiles(bed: Bed) -> impl Iterator<Item = Pos> {
 
 impl Task for Glass {
     fn name(&self) -> String {
-        if self.mode == Mode::Sow { format!("sow {}", self.bed.what) } else { format!("reap {}", self.bed.what) }
+        match self.mode {
+            Mode::Sow => format!("sow {}", self.bed.what),
+            Mode::Reap => format!("reap {}", self.bed.what),
+            Mode::Tend => format!("tend {}", self.bed.what),
+        }
     }
 
     fn place(&self) -> Option<String> {
@@ -140,7 +158,7 @@ impl Task for Glass {
         let dirt = |p: Pos| w.here.dirt.iter().find(|d| (d.x, d.y) == p);
         // what there is to do, tile by tile: (the tile, the tool or thing used on it; none: by hand)
         let mut jobs: Vec<(Pos, Option<i64>)> = Vec::new();
-        if self.mode == Mode::Sow {
+        if matches!(self.mode, Mode::Sow | Mode::Tend) {
             let hoe = w.tool(Tool::Hoe).map(|t| t.slot);
             let (sprinkler, tuber) = (w.slot_of(SPRINKLER), w.slot_of(seed));
             for at in sprinklers.iter().copied() {
@@ -157,12 +175,20 @@ impl Task for Glass {
                     Some(_) => {}
                 }
             }
-        } else {
+        }
+        if matches!(self.mode, Mode::Reap | Mode::Tend) {
             if self.most.is_some_and(|m| self.done >= m) {
                 return Step::Done;
             }
-            jobs.extend(w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.ready && !c.dead && c.harvest == crop)).map(|d| ((d.x, d.y), None)));
-            if w.free_slots() == 0 && w.count(crop) == 0 {
+            let inside = |d: &&crate::world::Dirt| d.x >= bed.rect.0 && d.x <= bed.rect.2 && d.y >= bed.rect.1 && d.y <= bed.rect.3;
+            jobs.extend(w.here.dirt.iter().filter(inside).filter(|d| d.crop.as_ref().is_some_and(|c| c.ready && !c.dead && c.harvest == crop)).map(|d| ((d.x, d.y), None)));
+            // (no sprinklers yet: what is dry gets the can, while it holds water)
+            if self.mode == Mode::Tend {
+                if let Some(can) = w.tool(Tool::WateringCan).filter(|c| c.water > 0) {
+                    jobs.extend(w.here.dirt.iter().filter(inside).filter(|d| !d.watered && d.crop.as_ref().is_some_and(|c| !c.dead)).map(|d| ((d.x, d.y), Some(can.slot))));
+                }
+            }
+            if self.mode == Mode::Reap && w.free_slots() == 0 && w.count(crop) == 0 {
                 return Step::Fail("no room in the backpack for the crop".to_string());
             }
         }
@@ -180,6 +206,10 @@ impl Task for Glass {
             if let (Mode::Sow, Some(key), true) = (self.mode, self.note, self.done > 0) {
                 ctx.mem.note(key, serde_json::json!(ctx.world.clock.days_played));
             }
+            // (a tended bed's plants are counted, so the morning knows there is something under the glass to see to)
+            if let (Mode::Tend, Some(key)) = (self.mode, self.note) {
+                ctx.mem.note(key, serde_json::json!(sown));
+            }
             return Step::Done;
         };
         if d > 0 && (me.0 - at.0).abs() + (me.1 - at.1).abs() != 1 {
@@ -194,10 +224,74 @@ impl Task for Glass {
         }
         self.done += i64::from(*n == 1);
         ctx.maps.touch(place);
+        let tool = |t: Tool| ctx.world.tool(t).is_some_and(|i| Some(i.slot) == with);
         match with {
             None => interact(at, None),
-            Some(slot) if ctx.world.tool(Tool::Hoe).is_some_and(|h| h.slot == slot) => use_tool(slot, at),
+            Some(slot) if tool(Tool::Hoe) || tool(Tool::WateringCan) => use_tool(slot, at),
             Some(slot) => crate::tasks::place(slot, at),
         }
+    }
+}
+
+/// Fill the watering can at the farm's nearest water, when it is under half full (a bed under the glass with no
+/// sprinklers is watered by hand, and in winter nothing else on the farm needs the can: it stood empty).
+pub struct FillCan {
+    goto: Option<GoTo>,
+    tries: i64,
+}
+
+impl FillCan {
+    pub fn new() -> FillCan {
+        FillCan { goto: None, tries: 0 }
+    }
+}
+
+impl Default for FillCan {
+    fn default() -> Self {
+        FillCan::new()
+    }
+}
+
+impl Task for FillCan {
+    fn name(&self) -> String {
+        "fill the watering can".to_string()
+    }
+
+    fn place(&self) -> Option<String> {
+        Some("Farm".to_string())
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        let w = ctx.world;
+        let Some(can) = w.tool(Tool::WateringCan) else { return Step::Done };
+        if can.water_max <= 0 || can.water * 2 >= can.water_max || self.tries >= 3 {
+            return Step::Done;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done | Step::Fail(_) => self.goto = None,
+                other => return other,
+            }
+        }
+        let w = ctx.world;
+        if w.player.location != "Farm" {
+            self.goto = Some(GoTo::location("Farm"));
+            return Step::Wait(0.0);
+        }
+        let grid = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
+        let Some(water) = crate::tasks::farm::nearest_water(&grid, &dist) else { return Step::Done };
+        if dist.next_to(water) == Some(0) {
+            self.tries += 1;
+            return use_tool(can.slot, water);
+        }
+        self.goto = Some(GoTo::next_to("Farm", water));
+        Step::Wait(0.0)
     }
 }

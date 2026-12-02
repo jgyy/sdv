@@ -62,7 +62,9 @@ pub fn hardwood_wanted(progress: &crate::data::perfection::Progress) -> i64 {
     // enlargement; with thirty in the chest the Woods' stumps were left standing for three seasons)
     let boat = if progress.has("willyBackRoomInvitation") && !progress.has("willyBoatFixed") { crate::plan::goals::BOAT_HARDWOOD } else { 0 };
     let house = if progress.house == 1 { crate::plan::goals::honours::NURSERY_HARDWOOD } else { 0 };
-    let stump = if progress.has("raccoonTreeFallen") && !progress.has("raccoonMovedIn") { crate::plan::goals::STUMP_HARDWOOD } else { 0 };
+    // (the raccoons' stump's hundred are put by before their tree falls: "Good Neighbors" is nine weekly requests from
+    // the day they move in, and the day waits on nothing else)
+    let stump = if !progress.has("raccoonMovedIn") { crate::plan::goals::STUMP_HARDWOOD } else { 0 };
     // (and the ostrich incubator's fifty, while it is unmade: the field office hands its recipe out last)
     let incubator = if progress.crafting.is_missing("Ostrich Incubator") { 60 } else { 0 };
     (boat + stump + house + if progress.stable.is_none() { STABLE_HARDWOOD + 10 } else { 30 }).max(incubator)
@@ -73,7 +75,9 @@ pub fn hardwood_wanted(progress: &crate::data::perfection::Progress) -> i64 {
 pub fn errands(world: &World, progress: &crate::data::perfection::Progress, storage: Option<&Storage>, keep: crate::plan::keep::Keep) -> Vec<Box<dyn Task>> {
     let all = world.with_stored(storage);
     let mut out: Vec<Box<dyn Task>> = Vec::new();
-    if progress.stable.is_none() && world.player.money >= STABLE_GOLD + CUSHION && world.player.house_upgrade_days < 0 {
+    // (not out of the raccoons' stump's hundred hardwood: the stable is a convenience, the stump an achievement)
+    let reserve = if !progress.has("raccoonMovedIn") { crate::plan::goals::STUMP_HARDWOOD } else { 0 };
+    if progress.stable.is_none() && world.player.money >= STABLE_GOLD + CUSHION && world.player.house_upgrade_days < 0 && all.count("709") >= STABLE_HARDWOOD + reserve {
         let needs = vec![("709".to_string(), STABLE_HARDWOOD), ("335".to_string(), STABLE_BARS)];
         if crate::plan::milestones::from_chest(world, storage, &needs).is_some() {
             if let Some(order) = crate::tasks::livestock::AtCounter::new("Carpenter", "have Robin build a stable", "build", serde_json::json!({"building": "Stable"}), 1) {

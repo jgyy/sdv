@@ -78,6 +78,12 @@ impl Stall {
         }
         match next.filter(|_| self.bought.len() < MOST) {
             Some((id, n, recipe)) => {
+                // (room made first: a full pack refuses the purchase)
+                if !recipe && !id.starts_with("name:") {
+                    if let Some(way) = crate::tasks::make_way(ctx.world, ctx.progress, &id) {
+                        return Some(way);
+                    }
+                }
                 self.bought.push(format!("{id}:{recipe}"));
                 crate::log_info!(LOG, "{}: buying {n} {id}{}", self.label, if recipe { " (the recipe)" } else { "" });
                 match id.strip_prefix("name:") {

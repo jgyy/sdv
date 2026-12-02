@@ -169,6 +169,7 @@ impl Task for Place {
             };
             let mut avoid: std::collections::HashSet<Pos> = crate::tasks::plot::from_json(ctx.mem.recall("plot")).into_iter().collect();
             avoid.extend(crate::tasks::plot::from_json(ctx.mem.recall(BAD_SPOTS)));
+            avoid.extend(crate::plan::goals::orchard::grounds(ctx.mem));
             avoid.insert(self.at);
             let Some(at) = crate::plan::milestones::free_spot(&grid, self.at, &avoid) else { return Step::Fail(format!("{:?} is taken and no free spot is near", self.at)) };
             crate::log_info!(crate::logging::Logger::new("sdvbot"), "{:?} is taken: the {} goes to {at:?}", self.at, self.id);
@@ -248,6 +249,8 @@ pub fn takes(machine: &str, item: &Item) -> bool {
         "Crystalarium" => item.category == category::GEM && id != "74",
         "Fish Smoker" | "Bait Maker" => item.category == category::FISH,
         "Dehydrator" => (item.category == category::FRUIT || matches!(id, "404" | "257" | "281" | "420" | "422" | "851")) && item.stack >= 5,
+        // (ancient fruit only: one makes one to three ancient seeds, the farm's best crop, found nowhere for sale)
+        "Seed Maker" => id == crate::plan::keep::ANCIENT_FRUIT,
         _ => false,
     }
 }
@@ -273,6 +276,8 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
                 // (the volcano's magma caps are kept by for this: five of them dried are the bin's "dried mushrooms")
                 // (and the five grapes kept by for raisins)
                 "Dehydrator" => takes(&m.name, i) && (!keep(i) || matches!(i.bare_id(), "851" | "398")),
+                // (the ancient fruit is kept for it)
+                "Seed Maker" => takes(&m.name, i),
                 _ => !keep(i) && takes(&m.name, i),
             };
             // (a furnace smelts ore before it refines quartz: quartz is the dearer of the two, and a pack that picked

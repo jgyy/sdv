@@ -18,9 +18,11 @@ use crate::world::{Pos, Storage, Tool, World};
 
 /// The machines made beyond the first ones: (remembered as, recipe, item, at most). The dehydrator and the fish
 /// smoker make the shipping collection's dried and smoked goods and what the raccoons ask for; a few of each do.
-const MORE: [(&str, &str, &str, usize); 4] = [("jar", "Preserves Jar", "(BC)15", MOST), ("keg", "Keg", "(BC)12", MOST), ("dehydrator", "Dehydrator", "(BC)Dehydrator", 3), ("smoker", "Fish Smoker", "(BC)FishSmoker", 2)];
+const MORE: [(&str, &str, &str, usize); 5] = [("jar", "Preserves Jar", "(BC)15", MOST), ("keg", "Keg", "(BC)12", MOST), ("dehydrator", "Dehydrator", "(BC)Dehydrator", 3), ("smoker", "Fish Smoker", "(BC)FishSmoker", 2), ("seedmaker", "Seed Maker", "(BC)25", 2)];
 /// Of each, at most.
-pub const MOST: usize = 12;
+/// (Thirty: at twelve, a field of 260 tiles sent its melons and starfruit raw to the bin, a jar turning a melon's 250
+/// gold into 550 and a starfruit's 750 into 1,550.)
+pub const MOST: usize = 30;
 
 /// The names extra machines are remembered under: `jar_extra3`, `keg_extra3` ... (the first two of each are the
 /// milestones' own).
@@ -109,6 +111,7 @@ fn rarecrow(world: &World, storage: Option<&Storage>, mem: &Memory, farm: Option
     let mut taken: HashSet<Pos> = plot::from_json(mem.recall("plot")).into_iter().collect();
     taken.extend(plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)));
     taken.extend(extra_machines(mem).into_iter().map(|(_, p)| p));
+    taken.extend(crate::plan::goals::orchard::grounds(mem));
     for make in crate::plan::irrigation::MAKES {
         for b in make.placed(mem) {
             taken.extend(make.watered(b));
@@ -169,6 +172,7 @@ fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: O
     let mut taken: HashSet<Pos> = plot::from_json(mem.recall("plot")).into_iter().collect();
     taken.extend(plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)));
     taken.extend(extra_machines(mem).into_iter().map(|(_, p)| p));
+    taken.extend(crate::plan::goals::orchard::grounds(mem));
     // (and the blocks the sprinklers water)
     for make in crate::plan::irrigation::MAKES {
         for b in make.placed(mem) {

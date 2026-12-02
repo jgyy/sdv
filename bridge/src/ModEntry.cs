@@ -89,6 +89,7 @@ namespace SdvBotBridge
             Fishing.Patch(harmony);
             Arcade.Patch(harmony);
             Speed.Patch(harmony);
+            Watch.Patch(harmony);
             Speed.Set(Config.Speed);
             helper.Events.GameLoop.UpdateTicking += OnUpdateTicking;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
@@ -146,6 +147,7 @@ namespace SdvBotBridge
             if (!Speed.Patched)
                 After();
             InTick = false;
+            Watch.Frame();
             // after the frame's own updates, so this has the last word on what is heard
             Settings.Follow(!Config.MuteWhenUnfocused || Game1.game1.IsActive);
         }

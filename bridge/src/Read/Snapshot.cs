@@ -51,6 +51,7 @@ namespace SdvBotBridge
             o["game_id"] = Game1.uniqueIDForThisGame.ToString();
             o["time"] = Time();
             o["player"] = Player();
+            o["watch"] = Watch.Json();
             o["inventory"] = Inventory();
             o["event"] = Event();
             o["festival"] = Festival.State();

@@ -456,6 +456,7 @@ impl Task for SetDown {
         let near = grid.spot("bin").unwrap_or((grid.w / 2, grid.h / 2));
         let mut taken: std::collections::HashSet<Pos> = crate::tasks::plot::from_json(ctx.mem.recall("plot")).into_iter().collect();
         taken.extend(crate::tasks::plot::from_json(ctx.mem.recall(crate::tasks::craft::BAD_SPOTS)));
+        taken.extend(crate::plan::goals::orchard::grounds(ctx.mem));
         let Some(at) = crate::plan::milestones::free_spot(&grid, near, &taken) else { return Step::Fail("no free spot on the farm".to_string()) };
         let mut place = crate::tasks::craft::Place::new(self.id, "Farm", at);
         place.remember = Some(self.key.to_string());

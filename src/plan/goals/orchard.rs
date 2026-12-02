@@ -66,6 +66,47 @@ pub fn lay_row(mem: &mut Memory, farm: &Grid, near: Pos, taken: &HashSet<Pos>) -
     tiles
 }
 
+/// The row's tiles and the eight round each: nothing is set down there (a tree does not grow, nor is a sapling taken,
+/// with a machine beside it: a seed maker set next to the sixth tile had the peach sapling refused every morning).
+pub fn grounds(mem: &Memory) -> HashSet<Pos> {
+    row(mem).into_iter().flat_map(|p| (-1..=1).flat_map(move |dx| (-1..=1).map(move |dy| (p.0 + dx, p.1 + dy)))).collect()
+}
+
+/// The row's next tile with no tree on it, when something has been set down beside it since (or the game refused a
+/// sapling there): moved to the nearest open tile in line with the row, one step of three past either end, else to
+/// any open corner. The tile moved to.
+pub fn move_shut(mem: &mut Memory, farm: &Grid, taken: &HashSet<Pos>) -> Option<Pos> {
+    let from = next_spot(mem)?;
+    let bad: HashSet<Pos> = crate::tasks::plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)).into_iter().collect();
+    let shut = bad.contains(&from) || (-1..=1).any(|dx| (-1..=1).any(|dy| (dx, dy) != (0, 0) && farm.at(from.0 + dx, from.1 + dy) == Tile::Object));
+    if !shut {
+        return None;
+    }
+    let mut tiles = row(mem);
+    let clear = crate::tasks::plot::keep_clear(farm);
+    let mut avoid = taken.clone();
+    avoid.extend(bad);
+    let open = |p: Pos| {
+        !tiles.contains(&p)
+            && (-1..=1).all(|dx| (-1..=1).all(|dy| {
+                let q = (p.0 + dx, p.1 + dy);
+                farm.diggable(q.0, q.1) && matches!(farm.at(q.0, q.1), Tile::Soil | Tile::Grass | Tile::Weed) && !avoid.contains(&q) && !clear.contains(&q)
+            }))
+    };
+    let first = tiles.iter().map(|p| p.0).min()?;
+    let last = tiles.iter().map(|p| p.0).max()?;
+    let to = (1..=TREES)
+        .flat_map(|k| [(first - APART * k, from.1), (last + APART * k, from.1)])
+        .find(|p| p.0 >= 2 && p.0 < farm.w - 2 && open(*p))
+        .or_else(|| orchard_spot(farm, from, &avoid).filter(|p| !tiles.contains(p)))?;
+    tiles.retain(|p| *p != from);
+    tiles.push(to);
+    tiles.sort();
+    mem.note(ROW, crate::tasks::plot::to_json(&tiles));
+    crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "the orchard's tile {from:?} is shut in (something set down beside it): moved to {to:?}");
+    Some(to)
+}
+
 /// The row's next free tile (no tree remembered on it).
 pub fn next_spot(mem: &Memory) -> Option<Pos> {
     let used: Vec<Pos> = planted(mem).into_iter().map(|(_, p)| p).collect();

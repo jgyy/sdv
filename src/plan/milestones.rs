@@ -11,7 +11,7 @@ use crate::data::recipes::Recipe;
 use crate::data::GameData;
 use crate::tasks::crabpot::{self, SetPot, TendPots, SITES};
 use crate::tasks::craft::{Craft, Place};
-use crate::tasks::donate::{area_number, Bundles, FirstNote, Geodes, Museum, GEODES, GEODE_PRICE};
+use crate::tasks::donate::{area_number, Bundles, FirstNote, Geodes, Museum, GEODE_PRICE};
 use crate::tasks::shop::{Collect, Service, Shopping, Want};
 use crate::tasks::tapper::{SetTapper, TAPPER};
 use crate::tasks::forage::{Lumber, OpenWoods};
@@ -313,7 +313,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     };
     let fund = kitchen.max(vault.map_or(0, |gold| gold + CUSHION)).max(real - crate::plan::life::spendable(progress, real));
     if fund > kitchen && clock.time <= 700 {
-        crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "saving {} gold for the Vault's next bundle ({real} on hand)", fund - CUSHION);
+        crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "saving {fund} gold for {} ({real} on hand)", if vault.is_some() { "the Vault's next bundle" } else { "Joja's next purchase or the theater" });
     }
     let money = (real - fund).max(0);
     let mut thrifty = world.clone();
@@ -338,7 +338,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     }
     // donations
     // a few geodes in stock: Clint breaks them, and the museum takes what is inside
-    let geodes: Vec<(String, i64)> = GEODES.iter().map(|id| (id.to_string(), all.count(id))).filter(|(_, n)| *n > 0).collect();
+    let geodes = crate::tasks::donate::to_crack(&all, progress);
     let count: i64 = geodes.iter().map(|(_, n)| n).sum();
     if (count >= GEODE_TRIP && !progress.museum.missing.is_empty() || all.count("791") > 0 && (progress.has("fossilWanted820") || crate::plan::goals::panel::pines_short(&all, progress) > 0)) && money >= count * GEODE_PRICE + CUSHION {
         out.extend(Geodes::new().map(|g| {
@@ -395,7 +395,8 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         let want = if fishing >= 6 && !rod.name.contains("Iridium") && money >= 7500 + if sowing { 20_000 } else { 5000 } {
             Some(("Iridium Rod", 7500))
         // the Fiberglass Rod takes bait, which about doubles the catch: it pays for itself in days
-        } else if fishing >= 2 && (rod.name.contains("Bamboo") || rod.name.contains("Training")) && money - backpack_due(world).unwrap_or(0) >= 1800 + BACKPACK_CUSHION {
+        // (out of the whole purse, like seeds and bait: Joja's fund kept a level-ten fisher on the bamboo pole)
+        } else if fishing >= 2 && (rod.name.contains("Bamboo") || rod.name.contains("Training")) && real - backpack_due(world).unwrap_or(0) >= 1800 + BACKPACK_CUSHION {
             Some(("Fiberglass Rod", 1800))
         } else {
             None
@@ -462,14 +463,14 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     if progress.crafting.missing.iter().any(|n| progress.known_crafting.contains(n) && wants_fiber(n)) {
         out.push(Box::new(Lumber::fiber("Farm", 1100, 0.5)));
     }
-    // an upgraded tool waits at Clint's until it is asked for
+    // an upgraded tool waits at Clint's until it is asked for (with a slot free to take it in)
     if world.player.upgrading.as_ref().is_some_and(|(_, days)| *days <= 0) {
-        // (with a slot free to take it in)
         let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
         out.extend(Collect::new().map(|c| Box::new(Sequence { label: c.name(), tasks: vec![tidy, Box::new(c)] }) as Box<dyn Task>));
     }
-    // short of bars: ore (and coal) from Clint, smelted at home
-    let wants = ore_to_buy(&all, crate::plan::irrigation::bars_wanted(&all, progress, mem));
+    // short of bars: ore (and coal) from Clint, smelted at home (out of what is not put by, but in the growing months)
+    let buying = if crate::plan::life::ore_past_fund(progress, clock, real) || fund == 0 { all.clone() } else { thrifty.with_stored(storage) };
+    let wants = ore_to_buy(&buying, crate::plan::irrigation::bars_wanted(&buying, progress, mem));
     if !wants.is_empty() {
         // (no tidying first: from Clint's door that is a walk home and back, an hour and fifty minutes of it seen)
         out.extend(Shopping::new("Blacksmith", wants).map(|s| Box::new(s) as Box<dyn Task>));
@@ -572,7 +573,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         let plot_tiles: HashSet<Pos> = plot::from_json(mem.recall("plot")).into_iter().collect();
         let home = farm.spot("bin").unwrap_or((farm.w / 2, farm.h / 2));
         let mut taken = plot_tiles.clone();
-        taken.extend(plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)));
+        taken.extend(plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)).into_iter().chain(crate::plan::goals::orchard::grounds(mem)));
         for key in built_keys() {
             if let Some(p) = plot::from_json(&serde_json::json!([mem.recall(key)])).first() {
                 taken.insert(*p);
@@ -692,7 +693,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     crab_pots(thrifty, data, progress, storage, mem, &mut spoken, &mut out);
     // (the ore for sprinklers out of what is not being saved, once what is saved is nearly together: sixteen thousand
     // gold of ore were bought on the morning the Vault's twenty-five thousand were at hand)
-    let buyer = if real * 10 >= fund * 7 { thrifty } else { world };
+    let buyer = if real * 10 >= fund * 7 && !crate::plan::life::ore_past_fund(progress, clock, real) { thrifty } else { world };
     out.extend(crate::plan::economy::errands(buyer, data, progress, storage, mem, farm, &mut spoken));
     // (what is made needs somewhere to go)
     let with_room = |task: Box<dyn Task>| -> Box<dyn Task> {

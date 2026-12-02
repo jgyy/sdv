@@ -172,6 +172,8 @@ pub struct Progress {
     /// the candles lit at grandpa's shrine (0: not judged yet), and whether his statue exists anywhere
     pub grandpa: i64,
     pub statue: bool,
+    /// the points grandpa would count today (his candles: 4 from 12 points, 3 from 8, 2 from 4)
+    pub grandpa_points: i64,
     pub monsters: Vec<MonsterProgress>,
     pub monsters_done: bool,
     pub center: Center,
@@ -303,12 +305,21 @@ impl Progress {
             walnuts: v["walnuts"].int(),
             obelisks: v["obelisks"].int(),
             gold_clock: v["gold_clock"].flag(),
-            built: v["built"].strings(),
+            // (the greenhouse stands on every farm from the first day, a ruin until the Pantry is done or Joja mends
+            // it: counted as built only then. Before, the strawberry bed was walked to daily: "no route to Greenhouse")
+            built: {
+                let mut b = v["built"].strings();
+                if !v["flags"].strings().iter().any(|f| f == "ccPantry") {
+                    b.retain(|x| x != "Greenhouse");
+                }
+                b
+            },
             island: Island::parse(&v["island"]),
             mastery: (v["mastery"]["level"].int(), v["mastery"]["spent"].int()),
             mastered: v["mastery"]["claimed"].list().iter().map(|b| b.flag()).collect(),
             grandpa: v["grandpa"]["score"].int(),
             statue: v["grandpa"]["statue"].flag(),
+            grandpa_points: v["grandpa"]["points"].int(),
             monsters: v["monsters"].list().iter().map(|m| MonsterProgress { key: m["key"].text(), killed: m["killed"].int(), count: m["count"].int() }).collect(),
             monsters_done: v["monsters_done"].flag(),
             center: Center {
@@ -337,7 +348,19 @@ impl Progress {
             junimo_huts: v["livestock"]["huts"].list().iter().map(|h| (h["x"].int(), h["y"].int(), h["items"].int())).collect(),
             hay_room: v["livestock"]["hay_room"].int(),
             qi_gems: v["qi_gems"].int(),
-            achievements: v["achievements"].list().iter().map(|a| Achievement { id: a["id"].int_or(-1), name: a["name"].text(), what: a["what"].text(), earned: a["earned"].flag() }).collect(),
+            // (what the Steam account already has counts as earned: a new farm does not chase it again)
+            achievements: {
+                let account = crate::host::achievements::unlocked();
+                v["achievements"]
+                    .list()
+                    .iter()
+                    .map(|a| {
+                        let name = a["name"].text();
+                        let earned = a["earned"].flag() || account.contains(&crate::host::achievements::key(&name));
+                        Achievement { id: a["id"].int_or(-1), name, what: a["what"].text(), earned }
+                    })
+                    .collect()
+            },
             house: v["house"].int(),
             children: v["children"].int(),
             male: v["male"].as_bool(),

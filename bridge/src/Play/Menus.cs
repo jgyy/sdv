@@ -62,6 +62,11 @@ namespace SdvBotBridge
                     o["area"] = jm.whichArea;
                     o["page"] = jm.specificBundlePage;
                     break;
+                case PrizeTicketMenu pt:
+                    // the mayor's prize machine: a prize being handed out or the track still moving, and tickets left
+                    o["busy"] = pt.gettingReward || pt.movingRewardTrack || pt.pressedButtonTimer > 0;
+                    o["tickets"] = Game1.player.Items.CountId("PrizeTicket");
+                    break;
             }
             return o;
         }
@@ -143,6 +148,14 @@ namespace SdvBotBridge
             {
                 var t = Game1.player.TilePoint;
                 Game1.CurrentEvent.receiveActionPress(t.X, t.Y);
+                return Util.Ok();
+            }
+            // (the prize machine's lever: one ticket, one prize)
+            if (menu is PrizeTicketMenu pt)
+            {
+                if (pt.gettingReward || pt.movingRewardTrack || pt.pressedButtonTimer > 0)
+                    return Util.Ok("busy");
+                pt.receiveLeftClick(pt.mainButton.bounds.Center.X, pt.mainButton.bounds.Center.Y, true);
                 return Util.Ok();
             }
             if (menu != null)
@@ -312,9 +325,16 @@ namespace SdvBotBridge
             bool knew = item.IsRecipe && KnowsRecipe(item.Name);
             var purchase = ModEntry.Instance.Helper.Reflection.GetMethod(sm, "tryToPurchaseItem");
             int bought = 0;
-            while (bought < count && sm.itemPriceAndStock.ContainsKey(item))
+            while (bought < count && sm.itemPriceAndStock.TryGetValue(item, out var stock))
             {
                 int stack = Math.Min(count - bought, Math.Max(1, item.maximumStackSize()));
+                // (never more than the shop has: the game's purchase does not check the stock itself, its menu does.
+                // Asked for 999 of each thing in the Lost and Found, which held one of each, it handed over 999 of
+                // each, and the night's shipping paid two million gold for them)
+                if (stock.Stock != int.MaxValue)
+                    stack = Math.Min(stack, stock.Stock);
+                if (stack <= 0)
+                    break;
                 int money = p.Money;
                 purchase.Invoke<bool>(item, sm.heldItem, stack, 0, 0);
                 // a thing that acts when it is bought (a stardrop is eaten at the counter) shuts the shop itself: what

@@ -172,7 +172,11 @@ const ROUND: [&str; 6] = ["IslandEast", "IslandShrine", "IslandSouth", "IslandNo
 
 /// Can `place` be walked to yet, by the parrots the island's report shows as paid?
 fn reachable(isle: &serde_json::Value, place: &str) -> bool {
-    let built = |name: &str| isle["places"].entries().any(|(_, v)| v["perches"].list().iter().any(|p| p["name"].s() == name && p["state"].s() != "Idle"));
+    open_by(|name| isle["places"].entries().any(|(_, v)| v["perches"].list().iter().any(|p| p["name"].s() == name && p["state"].s() != "Idle")), place)
+}
+
+/// Can `place` be walked to, given which of the parrots' works are done (`built`)?
+pub fn open_by(built: impl Fn(&str) -> bool, place: &str) -> bool {
     if NORTH.contains(&place) {
         return built("Hut");
     }
@@ -194,6 +198,9 @@ fn report(ctx: &mut Ctx) -> Option<serde_json::Value> {
 const PRESSES: i64 = 3;
 /// Looks waited after a bush is shaken or a spot dug, for the walnut to fly into the farmer's hands.
 const PICK_UP: i64 = 6;
+/// Blows at a rock over a buried walnut before it is left for the day, and the strength below which none are struck.
+const CLUMP_SWINGS: i64 = 40;
+const CLUMP_TIRED: f64 = 0.12;
 
 /// The walnuts to be had for the walking: every bush that still holds one is shaken, every spot where one lies
 /// buried is dug up, in the island's places that can be reached, the nearest first.
@@ -204,6 +211,8 @@ pub struct Gather {
     left: Option<Vec<(String, Pos, bool)>>,
     target: Option<(String, Pos, bool)>,
     tries: i64,
+    /// blows at a rock (or a stump) over a buried walnut
+    swings: i64,
     settle: i64,
     got: i64,
     began: Option<i64>,
@@ -212,7 +221,7 @@ pub struct Gather {
 
 impl Gather {
     pub fn new(until: i64) -> Gather {
-        Gather { until, goto: None, left: None, target: None, tries: 0, settle: 0, got: 0, began: None, given_up: HashSet::new() }
+        Gather { until, goto: None, left: None, target: None, tries: 0, swings: 0, settle: 0, got: 0, began: None, given_up: HashSet::new() }
     }
 }
 
@@ -288,16 +297,47 @@ impl Task for Gather {
             left.retain(|t| *t != next);
             self.target = Some(next);
             self.tries = 0;
+            self.swings = 0;
         }
         let (place, at, buried) = self.target.clone().expect("set above");
         if here != place || distance(w.player.pos(), at) > 1 || w.player.pos() == at {
             self.goto = Some(GoTo::next_to(&place, at));
             return Step::Wait(0.0);
         }
+        // a boulder, a stump or a log over a buried walnut is broken first, with the tool its kind takes (the west's
+        // last walnut lies under a boulder: the hoe was swung at the rock, three blows and a look round, again and
+        // again until the day's gathering ran out)
+        if buried {
+            if let Some(c) = w.here.clumps.iter().find(|c| at.0 >= c.x && at.0 < c.x + c.w && at.1 >= c.y && at.1 < c.y + c.h) {
+                let (tool, level) = crate::tasks::town::gifts::tool_for(&c.kind);
+                let slot = w.tool(tool).filter(|t| t.level >= level).map(|t| t.slot);
+                self.swings += 1;
+                let why = if slot.is_none() {
+                    Some(format!("the {} over it takes a better {tool:?}", c.kind))
+                } else if self.swings > CLUMP_SWINGS {
+                    Some(format!("the {} over it would not break", c.kind))
+                } else if w.player.energy() < CLUMP_TIRED {
+                    Some(format!("too tired to break the {} over it", c.kind))
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    crate::log_info!(LOG, "the walnut at {place} {at:?} is left: {why}");
+                    self.given_up.insert((place, at));
+                    self.target = None;
+                    return Step::Wait(0.0);
+                }
+                self.tries = 0;
+                ctx.maps.touch(&place);
+                return use_tool(slot.expect("checked above"), at);
+            }
+        }
         self.tries += 1;
         if self.tries > PRESSES {
+            // (given up for the day: a walnut that did not come of three presses or blows does not come of three more.
+            // Looked at afresh, what was taken is gone from the game's own list anyway)
+            self.given_up.insert((place, at));
             self.target = None;
-            // (looked at afresh: what was taken is gone from the game's own list)
             self.left = None;
             self.settle = PICK_UP;
             return Step::Wait(0.3);

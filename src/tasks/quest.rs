@@ -369,6 +369,10 @@ pub struct Between {
 }
 
 impl Task for Between {
+    fn skip_one(&mut self) -> bool {
+        self.task.skip_one()
+    }
+
     fn place(&self) -> Option<String> {
         self.task.place()
     }
@@ -676,6 +680,10 @@ impl Task for AcceptOrder {
 pub struct QuestErrand(pub Box<dyn Task>);
 
 impl Task for QuestErrand {
+    fn skip_one(&mut self) -> bool {
+        self.0.skip_one()
+    }
+
     fn for_quest(&self) -> bool {
         true
     }

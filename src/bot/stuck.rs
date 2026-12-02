@@ -8,15 +8,25 @@ use super::*;
 
 /// The bot's own seconds a standstill lasts at least before it counts, whatever the wall clock says: at a slow game
 /// speed a second of real time is a moment of the game's, and a pause of a few of the game's seconds is no standstill.
-const STILL_GAME: f64 = 8.0;
+/// (Five of the bot's seconds are some seven of the game's minutes: the user's rule is never more than ten on one
+/// tile doing nothing.)
+const STILL_GAME: f64 = 5.0;
 /// Standstills written down for a task that stands by on purpose, before the log is left alone.
 const STILL_LINES: i64 = 3;
+/// Times the same dialogue may come up under one errand in a day before the errand counts as going round in circles.
+const SAME_BOX_TODAY: u32 = 2;
 
 impl Bot {
     /// The rule: a farmer free to act who has stood on one tile for more than a second with nothing done is stuck.
     /// The errand in hand is given up (the next one is begun from here); one that stands by on purpose (a line in
     /// the water, a bus waited for) is only written down, to be planned better.
     pub(super) fn standstill(&mut self, world: &World) -> Option<Step> {
+        // (the user's rule: never ten of the game's minutes on one tile with nothing done; said, to be planned out)
+        if let Some((loc, at, minutes)) = self.stalls.lingering(world) {
+            let task = self.current.as_ref().map_or_else(String::new, |t| t.name());
+            let waits = self.current.as_ref().is_some_and(|t| t.stands_by());
+            log_warning!(LOG, "idle: {minutes} game minutes on one tile at {loc} {at:?} during \"{task}\" (stands by: {waits}; block {:?})", self.block.as_ref().map(|b| &b.0));
+        }
         let (real, game) = self.stalls.standing(base::monotonic(), self.now(), world, STILL_GAME)?;
         let (p, at) = (&world.player, world.player.pos());
         let waiting: Vec<String> = self.queue.iter().take(4).map(|t| t.name().chars().take(24).collect()).collect();
@@ -37,6 +47,40 @@ impl Bot {
                 None
             }
         }
+    }
+
+    /// The user's rule (2026-12-02): the same dialogue more than twice means the farmer is going round in circles.
+    /// Each box that comes up (not a cutscene's lines) is counted for the errand in hand; the third time the same one
+    /// comes up today under the same errand, the errand is dropped (and the box closed), and it is written down.
+    pub(super) fn repeated_box(&mut self, world: &World) -> Option<Step> {
+        let text = world.menu.as_ref().filter(|m| m.kind == "DialogueBox" && world.event.is_none() && !m.text.is_empty()).map(|m| m.text.clone());
+        if text == self.last_box {
+            return None;
+        }
+        self.last_box = text.clone();
+        let text = text?;
+        if self.boxes.0 != world.clock.days_played {
+            self.boxes = (world.clock.days_played, std::collections::HashMap::new());
+        }
+        let task = self.current.as_ref().map(|t| t.name()).unwrap_or_default();
+        let n = self.boxes.1.entry((task.clone(), text.clone())).or_insert(0);
+        *n += 1;
+        if *n <= SAME_BOX_TODAY {
+            return None;
+        }
+        log_warning!(LOG, "loop: the same dialogue {} times today during \"{task}\" at {} {:?}: {:?}", n, world.player.location, world.player.pos(), text.chars().take(100).collect::<String>());
+        // (what was taken up on the way goes, the errand stays: a word with Robin at her building site brought
+        // "Under construction." three times, and the whole morning's chores were dropped for it)
+        if self.current.as_mut().is_some_and(|t| t.drop_aside()) {
+            log_warning!(LOG, "dropping what \"{task}\" took up on the way: the same dialogue keeps coming back");
+        } else if self.current.as_mut().is_some_and(|t| t.skip_one()) {
+            // (a round of visits keeps its other villagers: one locked door dropped a round of fifteen)
+            log_warning!(LOG, "\"{task}\" passes over what it was at: the same dialogue keeps coming back");
+        } else if let Some(t) = self.current.take() {
+            self.last_achieved = t.achieved();
+            log_warning!(LOG, "dropping \"{}\": the same dialogue keeps coming back", t.name());
+        }
+        Some(Step::act("menu_close", json!({})))
     }
 
     /// Is a dialogue box still opening? (Only so long: a locked door's notice can say it is for ever, and clicks.)
@@ -112,7 +156,9 @@ impl Bot {
         self.closed = Some((under, times));
         if times >= SAME_BOX_LIMIT {
             self.closed = None;
-            if let Some(task) = self.current.take() {
+            if self.current.as_mut().is_some_and(|t| t.drop_aside()) {
+                log_warning!(LOG, "dropping what was taken up on the way: the same box keeps coming back");
+            } else if let Some(task) = self.current.take() {
                 log_warning!(LOG, "dropping \"{}\": the same box keeps coming back", task.name());
             }
         }

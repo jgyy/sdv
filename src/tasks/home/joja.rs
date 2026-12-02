@@ -12,6 +12,8 @@ const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.joja");
 /// Morris's counter: the tile that asks about membership, the form and the theater.
 pub const COUNTER: Pos = (21, 25);
 pub const STORE: &str = "JojaMart";
+/// The hour the store's door is unlocked.
+const OPENS: i64 = 900;
 /// Presses of the counter that open nothing before the errand is given up.
 const PRESSES: i64 = 4;
 /// Looks waited for the form to take the purchase and shut.
@@ -47,7 +49,7 @@ impl Task for JojaForm {
     }
 
     fn not_before(&self) -> Option<i64> {
-        Some(900)
+        Some(OPENS)
     }
 
     fn deadline(&self) -> Option<i64> {
@@ -88,6 +90,11 @@ impl Task for JojaForm {
                 return Step::Fail("Morris's counter opened no form".to_string());
             }
             return interact(COUNTER, None);
+        }
+        // (the store is locked before nine: begun early for the walk, the errand waits at its door. Walked to, the
+        // locked door gave "no route" and the day's project was given up at twenty past seven)
+        if w.player.location != STORE && w.clock.time < OPENS {
+            return crate::tasks::wait_at_door(ctx, &mut self.goto, STORE);
         }
         let goto = self.goto.get_or_insert_with(|| GoTo::next_to(STORE, COUNTER));
         match goto.step(ctx) {

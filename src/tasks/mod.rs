@@ -77,6 +77,18 @@ pub trait Task {
     fn achieved(&self) -> Option<i64> {
         None
     }
+
+    /// Drop what was taken up on the way (a word with a passer-by, a thing picked up), keeping the errand itself:
+    /// whether there was such a thing to drop.
+    fn drop_aside(&mut self) -> bool {
+        false
+    }
+
+    /// Give up the one thing in hand of several (a round of visits: the villager behind a locked door) and go on
+    /// with the rest: whether there was such a thing.
+    fn skip_one(&mut self) -> bool {
+        false
+    }
     /// Is this task the one working the fishing rod?
     fn fishes(&self) -> bool {
         false
@@ -180,7 +192,13 @@ impl Maps {
             return None;
         }
         let menu = world.menu.as_ref().filter(|m| m.kind == "DialogueBox")?;
-        let key = menu.responses.iter().find(|r| r.key == stop).map(|r| r.key.clone())?;
+        let Some(key) = menu.responses.iter().find(|r| r.key == stop).map(|r| r.key.clone()) else {
+            // (said, to be fixed: the Mines' cart asked "Choose destination:" three times over)
+            if !menu.responses.is_empty() {
+                crate::log_warning!(crate::logging::Logger::new("sdvbot.goto"), "the cart's question has no answer {stop:?} among {:?}", menu.responses.iter().map(|r| r.key.as_str()).collect::<Vec<_>>());
+            }
+            return None;
+        };
         self.cart = None;
         Some(Step::act("answer", json!({ "key": key })))
     }
@@ -517,6 +535,31 @@ pub fn busy(world: &World) -> Option<Step> {
 /// The wait for a swing or a walk to end, with nothing about to hurry it (the bridge wakes the look when it ends).
 const BUSY: f64 = 0.5;
 
+/// The most a stack may be worth (price x count) to be thrown away to make way for a purchase.
+const WAY_WORTH: i64 = 400;
+
+/// A slot freed on the spot for a thing about to be bought (`id`, qualified) into a full pack: the cheapest stack
+/// carried that nothing waits for is thrown away. Never a tool, a seed, bait or tackle, nor what a quest, the raccoons,
+/// the museum or the shipping collection still lacks. (A full pack refuses every purchase: the cart's rare seed, the
+/// stardrop's first step, and a quest's cola were both refused to a pack of small stacks of fish and dandelions.)
+pub fn make_way(w: &World, progress: &Progress, id: &str) -> Option<Step> {
+    if w.free_slots() > 0 || w.items().any(|i| i.id == id && i.quality == 0 && i.stack < 999) {
+        return None;
+    }
+    use crate::world::item::category;
+    let quest = progress.quests.kept();
+    let raccoons = crate::tasks::home::raccoon::wants(&progress.extra);
+    let cheap = w
+        .items()
+        .filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && !i.is_seed() && !matches!(i.category, category::BAIT | category::TACKLE))
+        .filter(|i| i.price > 0 && i.price * i.stack <= WAY_WORTH && !crate::plan::keep::CANNOT_TRASH.contains(&i.id.as_str()))
+        .filter(|i| !progress.museum.is_missing(&i.id) && !progress.shipped.is_missing(&i.id))
+        .filter(|i| !quest.iter().any(|(q, _)| q == i.bare_id()) && !raccoons.iter().any(|(r, _)| r == i.bare_id() || i.matches_want(r)))
+        .min_by_key(|i| i.price * i.stack)?;
+    crate::log_info!(crate::logging::Logger::new("sdvbot"), "the pack is full: the {} x{} makes way for {id}", cheap.name, cheap.stack);
+    Some(Step::act("trash", json!({"slots": [cheap.slot]})))
+}
+
 /// Before a place opens: the wait is spent walking up to its door, not standing where the errand found the farmer
 /// (an errand begun an hour early stood that hour out on the farm, then walked an hour more). `goto` is the errand's
 /// own walk; it is left empty once the farmer stands at the door.
@@ -548,6 +591,10 @@ pub struct Sequence {
 }
 
 impl Task for Sequence {
+    fn skip_one(&mut self) -> bool {
+        self.tasks.first_mut().is_some_and(|t| t.skip_one())
+    }
+
     fn shut_today(&self, clock: &crate::world::Clock) -> bool {
         self.tasks.iter().any(|t| t.shut_today(clock))
     }
@@ -651,6 +698,14 @@ impl Task for Interrupt {
 
     fn achieved(&self) -> Option<i64> {
         self.then.achieved()
+    }
+
+    fn drop_aside(&mut self) -> bool {
+        self.first.take().is_some() || self.then.drop_aside()
+    }
+
+    fn skip_one(&mut self) -> bool {
+        self.then.skip_one()
     }
 
     fn fishes(&self) -> bool {

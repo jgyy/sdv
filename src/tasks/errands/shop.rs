@@ -107,7 +107,13 @@ impl Shopping {
         at.or_else(|| keeper.and_then(|k| ctx.npc_at(k).ok().flatten().filter(|(place, _)| place == self.shop.location).map(|(_, at)| at).or_else(|| near(k))))
     }
 
+    #[cfg(test)]
     fn shop_menu(&mut self, menu: &Menu, money: i64) -> Step {
+        self.shop_menu_in(menu, money, None)
+    }
+
+    /// The menu's next step; with the farmer's world and progress, room is made in a full pack before a purchase.
+    fn shop_menu_in(&mut self, menu: &Menu, money: i64, here: Option<(&crate::world::World, &crate::data::perfection::Progress)>) -> Step {
         // unknown recipes first, one at a time (each buy changes the stock)
         if let Some(i) = self.wants.iter().position(|w| w.name.as_deref() == Some(RECIPES)) {
             let budget = self.wants[i].budget;
@@ -134,6 +140,11 @@ impl Shopping {
             };
             let n = affordable(&want, &entry, money);
             if n > 0 {
+                // (room made first: a full pack refuses the purchase; the want is asked again on the next look)
+                if let Some(way) = here.and_then(|(w, p)| crate::tasks::make_way(w, p, entry["id"].s())) {
+                    self.wants.insert(0, want);
+                    return way;
+                }
                 crate::log_info!(crate::logging::Logger::new("sdvbot"), "buying {n} {what} at {} ({} each)", self.shop.id, entry["price"].int());
                 self.bought.push((entry["id"].text(), n));
                 return Step::act("buy", json!({"id": entry["id"], "count": n}));
@@ -170,7 +181,7 @@ impl Task for Shopping {
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let menu = ctx.world.menu.as_ref()?;
         match menu.kind.as_str() {
-            "ShopMenu" if !self.finished => Some(self.shop_menu(menu, ctx.world.player.money)),
+            "ShopMenu" if !self.finished => Some(self.shop_menu_in(menu, ctx.world.player.money, Some((ctx.world, ctx.progress)))),
             "DialogueBox" if !menu.responses.is_empty() && !self.shop.answer.is_empty() && !self.finished => {
                 let key = menu.responses.iter().find(|r| r.key.starts_with(self.shop.answer)).map(|r| r.key.clone())?;
                 Some(Step::act("answer", json!({ "key": key })))
@@ -189,6 +200,19 @@ impl Task for Shopping {
         }
         if let Some(wait) = busy(ctx.world) {
             return wait;
+        }
+        // (the Adventurer's Guild lets in only its members: from the quest after the first ten slimes. Before it, its
+        // door "stays shut" whatever the hour, and a sword's errand knocked at it two afternoons running)
+        if self.shop.id == "AdventureShop" && !ctx.progress.has("guildMember") && !ctx.progress.quests.open().any(|q| q.id == "16") {
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "\"{}\": the Guild lets in only its members (ten slimes first): not walked to", self.name());
+            return Step::Done;
+        }
+        // (the purse first: a shop not yet open was waited for at its door, twenty minutes, and only then found to
+        // ask for more gold than was carried)
+        let least = self.wants.iter().filter(|x| x.count > 0).map(|x| x.budget / x.count).min().unwrap_or(0);
+        if ctx.world.player.location != self.shop.location && least > ctx.world.player.money {
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "\"{}\" takes {least} gold and {} are left: not walked to", self.name(), ctx.world.player.money);
+            return Step::Done;
         }
         if !self.shop.open_at(&ctx.world.clock) {
             // not open yet today: wait for it at its door

@@ -10,8 +10,9 @@ use crate::tasks::fish::Fishing;
 use crate::tasks::forage::Lumber;
 use crate::world::{minutes_of, time_of};
 
-/// A wait shorter than this (game minutes) is stood out at the door.
-const GAP_WORTH: i64 = 20;
+/// A wait shorter than this (game minutes) is stood out at the door. (The user's rule: never more than ten game
+/// minutes on one tile doing nothing.)
+const GAP_WORTH: i64 = 10;
 /// Minutes before its hour the farmer means to be at the door.
 const ARRIVE_EARLY: i64 = 5;
 /// Fishing fills a wait of this many minutes and more, and ends this long before the hour (the walk from the water).
@@ -76,12 +77,18 @@ impl Bot {
         let home = matches!(here.as_str(), "Farm" | "FarmHouse");
         // water on the way: where the farmer stands, or outside the door the errand goes in by
         let outside = way.as_ref().and_then(|w| w.links.last()).map(|l| l.from.clone());
+        let outside_door = outside.clone();
         let water = std::iter::once(here.clone()).chain(outside).find(|l| FISHING_PLACES.contains(&l.as_str()) && !crate::data::calendar::festival_at(&world.clock, l));
         let rod = world.tool(Tool::FishingRod).is_some() && world.player.energy() > 0.3 && world.free_slots() >= 2;
         let (kind, task): (&'static str, Box<dyn Task>) = if home && self.daylog.cluttered() && !self.gap_tried.contains("clear") {
             ("clear", Box::new(Lumber::clean("Farm", time_of(now + spare), plan::CLEAN_MORNING_RESERVE)))
         } else if let Some(place) = water.filter(|_| rod && spare >= FISH_WORTH && !self.gap_tried.contains("fish")) {
             ("fish", Box::new(Fishing::new(&place, time_of(now + spare + ARRIVE_EARLY - FISH_WALK))))
+        } else if let Some(place) = std::iter::once(here.clone()).filter(|_| world.here.outdoors).chain(outside_door).find(|l| !crate::data::calendar::festival_at(&world.clock, l)).filter(|_| !self.gap_tried.contains("forage") && world.free_slots() >= 1) {
+            // (anywhere else: what lies about outdoors where the farmer is, or outside the door the errand goes in by,
+            // and its dig spots, rather than ten minutes and more stood at a shut door. Indoors there is nothing:
+            // "forage in SeedShop" was over at once, and the Saloon's door was stood at for twenty minutes)
+            ("forage", Box::new(crate::tasks::forage::Forage::new(vec![place], time_of(now + spare))))
         } else {
             return None;
         };

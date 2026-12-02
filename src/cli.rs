@@ -157,7 +157,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--log-dir" => a.log_dir = PathBuf::from(value("--log-dir")?),
             "-v" | "--verbose" => a.verbose = true,
             f if f.starts_with('-') && !command_seen => return Err(format!("unknown option {f}\n\n{HELP}")),
-            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep" | "gifts" | "agenda" | "achievements" | "seeds") => {
+            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep" | "gifts" | "agenda" | "achievements" | "seeds" | "blocks") => {
                 a.command = word.to_string();
                 command_seen = true;
                 if word == "service" || word == "route" || word == "seeds" || word == "agenda" {
@@ -265,6 +265,36 @@ fn gifts(a: &Args) -> i32 {
             let f = progress.friend(&visit.npc);
             let gift = visit.gift.as_ref().map(|g| format!("{} ({:?})", data.objects.name(g), data.social.taste(&visit.npc, g, &data.objects)));
             println!("  {:10} {:>5}/{:<5} gifts this week {} -> {:>4.0} points with {}", visit.npc, f.map_or(0, |f| f.points), f.map_or(0, |f| f.max), f.map_or(0, |f| f.gifts_week), points, gift.unwrap_or_else(|| "a word".to_string()));
+        }
+        Ok(())
+    };
+    match run(&mut game) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("the bridge is not answering: {e}");
+            1
+        }
+    }
+}
+
+/// The activity blocks the planner would weigh now, from the running game: each with its value an hour, hours and
+/// window, best first (with the season's settings from `season.json` when the log directory holds one).
+fn blocks(a: &Args) -> i32 {
+    let mut game = Client::new(&a.host, a.port, 15.0);
+    let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
+        let world = crate::world::World::parse(&game.state()?);
+        let storage = crate::world::Storage::parse(&game.chests()?);
+        let progress = Progress::parse(&game.progress()?);
+        let data = crate::data::GameData::load(game, None)?;
+        let all = world.with_stored(storage.as_ref());
+        let keep = crate::plan::keep::Keep::build(&all, &data, &progress, storage.is_some());
+        let dir = a.log_dir.clone();
+        let knobs = std::fs::read_to_string(dir.join("season.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| crate::learn::Knobs::from_json(&v["knobs"])).unwrap_or_default();
+        let mut offered = crate::plan::activities::candidates(&all, &data, &progress, &knobs, &keep);
+        offered.sort_by(|x, y| y.value.partial_cmp(&x.value).unwrap_or(std::cmp::Ordering::Equal));
+        println!("{} {}, {}g (poor: {})", world.clock, world.player.location, world.player.money, crate::plan::activities::poor(&all));
+        for act in offered {
+            println!("  {:6.2} {:4.1}h {:04}-{:04}  {}", act.value, act.hours, act.from, act.to, act.label());
         }
         Ok(())
     };
@@ -418,6 +448,9 @@ pub fn main(argv: Vec<String>) -> i32 {
             return 2;
         }
     };
+    // (what the Steam account has already unlocked is not chased again: read by the real bot and its tools only, so
+    // tests play the same whatever account the machine has)
+    crate::host::achievements::use_account();
     match a.command.as_str() {
         "status" => status(&a),
         "install-mod" => install_mod(&a),
@@ -430,6 +463,7 @@ pub fn main(argv: Vec<String>) -> i32 {
         "gifts" => gifts(&a),
         "agenda" => agenda(&a),
         "achievements" => achievements(&a),
+        "blocks" => blocks(&a),
         "seeds" => seeds(&a),
         _ => play(&a),
     }

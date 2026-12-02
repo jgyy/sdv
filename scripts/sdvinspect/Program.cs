@@ -70,6 +70,27 @@ class P
                 }
             return 0;
         }
+        // the values a static array was initialised with (`ldtoken <PrivateImplementationDetails>.HASH` in a body):
+        // initarray HASH COUNT [int|byte]
+        if (cmd == "initarray")
+        {
+            var pid = types.First(t => t.Name == "<PrivateImplementationDetails>");
+            var f = pid.GetField(args[1], BindingFlags.NonPublic | BindingFlags.Static);
+            int n = int.Parse(args[2]);
+            if (args.Length > 3 && args[3] == "byte")
+            {
+                var b = new byte[n];
+                System.Runtime.CompilerServices.RuntimeHelpers.InitializeArray(b, f.FieldHandle);
+                Console.WriteLine(string.Join(", ", b));
+            }
+            else
+            {
+                var a = new int[n];
+                System.Runtime.CompilerServices.RuntimeHelpers.InitializeArray(a, f.FieldHandle);
+                Console.WriteLine(string.Join(", ", a));
+            }
+            return 0;
+        }
         if (cmd == "types")
         {
             foreach (var t in types.Where(t => t.FullName.Contains(args[1]))) Console.WriteLine(t.FullName);

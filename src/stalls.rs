@@ -51,7 +51,15 @@ pub struct Stalls {
     /// while deciding, those requests), and when the last tally was written
     think: std::collections::HashMap<String, (f64, i64, f64, i64)>,
     tallied: f64,
+    /// the rule the user set (2026-12-02): never ten of the game's minutes on one tile doing nothing. Where, since
+    /// which game minute, and whether it was said
+    lingering: Option<(String, Pos, i64, bool)>,
 }
+
+/// Game minutes on one tile with nothing done (no tool swung, no line out, nothing on screen) that break the rule.
+pub const IDLE_GAME_MINUTES: i64 = 10;
+/// Where the bus from the desert sets the farmer down.
+const BUS_DOOR: Pos = (22, 10);
 
 /// Real seconds between two tallies of where the looks' time went.
 const TALLY_SECS: f64 = 60.0;
@@ -140,6 +148,36 @@ impl Stalls {
         (*since_real, *since) = (real, now);
         self.stalls += 1;
         Some(stood)
+    }
+
+    /// Has the farmer stood on one tile doing nothing for [`IDLE_GAME_MINUTES`] of the game's clock? (Said once a
+    /// spot: where, and for how many minutes.) Pressing a shut door over and over is nothing done: only moving, a tool
+    /// swung, a line out, a meal, a menu or a cutscene count.
+    pub fn lingering(&mut self, world: &World) -> Option<(String, Pos, i64)> {
+        let p = &world.player;
+        // (nor held by the game: the bus home sets the farmer down at the stop with the clock run on; a farmer frozen
+        // for real has a watch of its own)
+        let busy = !world.ready || world.title || !world.fishing.phase.is_empty() || p.eating || p.using_tool || p.walking || !p.can_move || world.menu.is_some() || world.event.is_some() || world.clock.time >= 2400 || world.clock.festival.is_some();
+        // (the bus home's own ride: the farmer sits at its door while the drive runs the clock on, free to move as far
+        // as the game says)
+        let busy = busy || p.location == "BusStop" && p.pos() == BUS_DOOR;
+        let here = (p.location.clone(), p.pos());
+        let now = crate::world::minutes_of(world.clock.time);
+        match self.lingering.as_mut() {
+            Some((l, pos, since, said)) if !busy && *l == here.0 && *pos == here.1 => {
+                // (the clock moves ten minutes at a time: two of its steps are more than ten minutes for sure; one can
+                // be a moment, and a farmer just in at the door was "idle ten minutes" 30 ms after arriving)
+                if now - *since > IDLE_GAME_MINUTES && !*said {
+                    *said = true;
+                    return Some((l.clone(), *pos, now - *since));
+                }
+                None
+            }
+            _ => {
+                self.lingering = (!busy).then(|| (here.0, here.1, now, false));
+                None
+            }
+        }
     }
 
     /// A standstill was said or dealt with (`given_up`: the errand dropped, so the count for this spot begins again):

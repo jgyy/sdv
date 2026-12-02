@@ -69,7 +69,8 @@ pub const CLEAR_SWINGS: i64 = 40;
 pub const CUT_COST: i64 = 5;
 pub const CUT_MARGIN: i64 = 4;
 /// Tries at a door that changes nothing before it counts as shut, and the seconds each is given to let one through.
-const DOOR_TRIES: i64 = 3;
+/// (Twice: a third knock is the same "It's locked" a third time, which is going round in circles.)
+const DOOR_TRIES: i64 = 2;
 const DOOR_PATIENCE: f64 = 0.7;
 
 pub struct GoTo {
