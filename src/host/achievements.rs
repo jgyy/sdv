@@ -15,12 +15,16 @@ use crate::supervisor::STEAM_APP_ID;
 /// One node of a binary key-value tree.
 #[derive(Debug, Clone, PartialEq)]
 enum Kv {
+    /// a node holding more nodes, by key
     Map(Vec<(String, Kv)>),
+    /// a string
     Text(String),
+    /// a number
     Int(i64),
 }
 
 impl Kv {
+    /// The node under this key of a map.
     fn get(&self, key: &str) -> Option<&Kv> {
         match self {
             Kv::Map(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
@@ -29,6 +33,7 @@ impl Kv {
     }
 }
 
+/// A zero-terminated string read from `b` at `i`, moving `i` past it.
 fn cstring(b: &[u8], i: &mut usize) -> Option<String> {
     let end = b[*i..].iter().position(|c| *c == 0)? + *i;
     let s = String::from_utf8_lossy(&b[*i..end]).into_owned();
@@ -128,6 +133,7 @@ fn unlocked_from(schema: &[u8], user: &[u8]) -> HashSet<String> {
     bits.iter().filter_map(|k| names.get(k)).map(|n| key(n)).collect()
 }
 
+/// Where Steam keeps its stats files.
 fn stats_dir() -> PathBuf {
     crate::base::home().join(".local/share/Steam/appcache/stats")
 }
@@ -143,7 +149,9 @@ fn user_file(dir: &Path) -> Option<PathBuf> {
         .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH))
 }
 
+/// The unlocked achievements as last read, with the time the user's file was changed.
 static CACHE: Mutex<Option<(Option<SystemTime>, HashSet<String>)>> = Mutex::new(None);
+/// Whether the account's achievements are read at all (see `use_account`).
 static IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Read the account's achievements from now on (the program does at its start; tests never do, so they play alike

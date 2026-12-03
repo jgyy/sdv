@@ -3,21 +3,27 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::{lenient, JsonExt};
 use crate::world::item::bare;
 use crate::world::World;
 
-#[derive(Clone, Debug, PartialEq)]
+/// A cooking or crafting recipe.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
+    /// its name (the game's key for it)
     pub name: String,
+    /// a cooking recipe (else a crafting one)
     pub cooking: bool,
     /// (bare id or negative category, count)
     pub ingredients: Vec<(String, i64)>,
     /// the bare id it makes (`(BC)` items are flagged by `big`)
     pub yields: String,
+    /// how many it makes
     pub count: i64,
+    /// it makes a big craftable
     pub big: bool,
     /// how it is learned: "default", "Farming 3", "f Robin 3" (friendship), "s" (bought) ...
     pub unlock: String,
@@ -43,10 +49,13 @@ impl Recipe {
 
     /// Ingredients still short: (ingredient, how many more).
     pub fn missing(&self, world: &World) -> Vec<(String, i64)> {
-        self.ingredients.iter().filter_map(|(id, n)| {
-            let short = n - Recipe::have(world, id);
-            (short > 0).then(|| (id.clone(), short))
-        }).collect()
+        self.ingredients
+            .iter()
+            .filter_map(|(id, n)| {
+                let short = n - Recipe::have(world, id);
+                (short > 0).then(|| (id.clone(), short))
+            })
+            .collect()
     }
 
     /// Can it be made from what the player carries?
@@ -69,42 +78,73 @@ fn item_id_is_wild_seed(id: &str) -> bool {
     matches!(bare(id), "495" | "496" | "497" | "498")
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Every recipe, by name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Recipes {
+    /// the cooking recipes
     pub cooking: HashMap<String, Recipe>,
+    /// the crafting recipes
     pub crafting: HashMap<String, Recipe>,
 }
 
+/// A recipe as the bridge sends it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawRecipe {
+    /// `[[id, count], ...]`
+    #[serde(deserialize_with = "ingredients")]
+    ingredients: Vec<(String, i64)>,
+    /// what it makes (an id)
+    #[serde(deserialize_with = "lenient::text")]
+    yields: String,
+    /// how many it makes
+    #[serde(default = "lenient::n::<1>", deserialize_with = "lenient::int")]
+    count: i64,
+    /// it makes a big craftable
+    #[serde(deserialize_with = "lenient::flag")]
+    big: bool,
+    /// how it is learned
+    #[serde(deserialize_with = "lenient::text")]
+    unlock: String,
+}
+
+/// Ingredients sent as `[[id, count], ...]`: bare ids, but for a machine, which keeps its prefix (`(BC)154` the Worm
+/// Bin is no `154` Sea Cucumber).
+fn ingredients<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, i64)>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.list()
+        .iter()
+        .filter_map(|i| match i.list() {
+            [id, n, ..] => {
+                let text = id.text();
+                let id = if text.starts_with("(BC)") { text } else { bare(&text).to_string() };
+                Some((id, n.int_or(1)))
+            }
+            _ => None,
+        })
+        .collect())
+}
+
+/// One set of recipes (cooking or crafting) as the bridge sends it, by name.
 fn parse_set(v: &Value, cooking: bool) -> HashMap<String, Recipe> {
-    v.entries()
+    let table: lenient::Table<RawRecipe> = lenient::model(v);
+    table
+        .0
+        .into_iter()
         .map(|(name, r)| {
-            let recipe = Recipe {
-                name: name.clone(),
-                cooking,
-                ingredients: r["ingredients"].list().iter().filter_map(|i| match i.list() {
-                    [id, n, ..] => {
-                        // (a machine as an ingredient keeps its prefix: `(BC)154` the Worm Bin is no `154` Sea Cucumber)
-                        let text = id.text();
-                        let id = if text.starts_with("(BC)") { text } else { bare(&text).to_string() };
-                        Some((id, n.int_or(1)))
-                    }
-                    _ => None,
-                }).collect(),
-                yields: bare(&r["yields"].text()).to_string(),
-                count: r["count"].int_or(1),
-                big: r["big"].flag(),
-                unlock: r["unlock"].text(),
-            };
-            (name.clone(), recipe)
+            let recipe = Recipe { name: name.clone(), cooking, ingredients: r.ingredients, yields: bare(&r.yields).to_string(), count: r.count, big: r.big, unlock: r.unlock };
+            (name, recipe)
         })
         .collect()
 }
 
 impl Recipes {
+    /// The cooking and crafting recipes as the bridge sends them.
     pub fn parse(cooking: &Value, crafting: &Value) -> Recipes {
         Recipes { cooking: parse_set(cooking, true), crafting: parse_set(crafting, false) }
     }
 
+    /// A recipe by its name.
     pub fn get(&self, name: &str, cooking: bool) -> Option<&Recipe> {
         if cooking {
             self.cooking.get(name)

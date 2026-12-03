@@ -13,19 +13,26 @@ use crate::world::{Item, Pos, Thing, World};
 
 /// Make `count` of a recipe.
 pub struct Craft {
+    /// the recipe's name
     pub recipe: String,
+    /// a cooking recipe (made in the farmhouse kitchen), not a crafting one
     pub cooking: bool,
+    /// how many to make
     pub count: i64,
+    /// the walk to the kitchen, while it lasts
     goto: Option<GoTo>,
+    /// the craft was sent and its result is waited for
     sent: bool,
     /// what was carried of the product when the craft was sent, and the looks since
     before: Option<(String, i64)>,
     /// what was carried of its first ingredient then
     spent: Option<(String, i64)>,
+    /// looks at the pack since the craft was sent
     looks: i64,
 }
 
 impl Craft {
+    /// Make `count` of a recipe, cooked when `cooking` is set.
     pub fn new(recipe: &str, cooking: bool, count: i64) -> Craft {
         Craft { recipe: recipe.to_string(), cooking, count, goto: None, sent: false, before: None, spent: None, looks: 0 }
     }
@@ -86,9 +93,11 @@ impl Task for Craft {
             }
         }
         // room for what it makes: a free slot, or one the recipe will empty
-        let empties = ctx.data.recipes.get(&self.recipe, self.cooking).is_some_and(|r| {
-            r.ingredients.iter().any(|(id, n)| ctx.world.items().any(|i| crate::data::recipes::Recipe::matches(id, &i.id, i.category) && i.stack <= *n))
-        });
+        let empties = ctx
+            .data
+            .recipes
+            .get(&self.recipe, self.cooking)
+            .is_some_and(|r| r.ingredients.iter().any(|(id, n)| ctx.world.items().any(|i| crate::data::recipes::Recipe::matches(id, &i.id, i.category) && i.stack <= *n)));
         if ctx.world.free_slots() == 0 && !empties {
             // remembered by recipe: the planner leaves it alone for a while rather than plan it again every morning
             let mut full = ctx.mem.recall("no_room_recipes").as_object().cloned().unwrap_or_default();
@@ -100,7 +109,14 @@ impl Task for Craft {
         self.spent = ctx.data.recipes.get(&self.recipe, self.cooking).and_then(|r| r.ingredients.first().map(|(id, _)| (id.clone(), crate::data::recipes::Recipe::have(ctx.world, id))));
         self.before = ctx.data.recipes.get(&self.recipe, self.cooking).map(|r| (r.product(), ctx.world.count(&r.product())));
         // (what the journal's quests wait for is held aside: a recipe for "any fish" would take the quest's fish)
-        let protect: Vec<String> = ctx.progress.quests.kept().into_iter().map(|(id, _)| id).filter(|id| !ctx.data.recipes.get(&self.recipe, self.cooking).is_some_and(|r| r.ingredients.iter().any(|(i, _)| crate::world::item::bare(i) == id))).collect();
+        let protect: Vec<String> = ctx
+            .progress
+            .quests
+            .kept()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| !ctx.data.recipes.get(&self.recipe, self.cooking).is_some_and(|r| r.ingredients.iter().any(|(i, _)| crate::world::item::bare(i) == id)))
+            .collect();
         Step::act("craft", json!({"name": self.recipe, "cooking": self.cooking, "count": self.count, "protect": protect}))
     }
 }
@@ -113,19 +129,26 @@ pub const BAD_SPOTS: &str = "bad_spots";
 
 /// Place the first item matching `id` on a tile of a location.
 pub struct Place {
+    /// the id of the item to set down
     pub id: String,
+    /// the location it goes in
     pub location: String,
+    /// the tile it goes on
     pub at: Pos,
     /// the name the bot remembers this place by, once the thing is there
     pub remember: Option<String>,
     /// what is set down grows into a fruit tree
     pub sapling: bool,
+    /// scythe swings spent on the grass about the tile so far
     cuts: i64,
+    /// the walk to the tile, while it lasts
     goto: Option<GoTo>,
+    /// times the placing was sent
     tries: i64,
 }
 
 impl Place {
+    /// Place the first item matching `id` on the tile `at` of `location`.
     pub fn new(id: &str, location: &str, at: Pos) -> Place {
         Place { id: id.to_string(), location: location.to_string(), at, remember: None, sapling: false, cuts: 0, goto: None, tries: 0 }
     }
@@ -186,9 +209,7 @@ impl Task for Place {
             };
             let (x, y) = self.at;
             let reach = if self.sapling { 1 } else { 0 };
-            let grass = (-reach..=reach)
-                .flat_map(|dx| (-reach..=reach).map(move |dy| (x + dx, y + dy)))
-                .find(|p| grid.at(p.0, p.1) == crate::world::map::Tile::Grass);
+            let grass = (-reach..=reach).flat_map(|dx| (-reach..=reach).map(move |dy| (x + dx, y + dy))).find(|p| grid.at(p.0, p.1) == crate::world::map::Tile::Grass);
             if let (Some(tuft), Some(blade)) = (grass, crate::tasks::farm::scythe(w).map(|s| s.slot)) {
                 if distance(w.player.pos(), tuft) == 1 {
                     self.cuts += 1;
@@ -301,16 +322,63 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
 
 /// Tend every machine in a location.
 pub struct Machines {
+    /// the location whose machines are tended
     pub location: String,
+    /// the walk to the machine, while it lasts
     goto: Option<GoTo>,
+    /// machines already served or given up
     done: HashSet<Pos>,
+    /// the machine being walked to
     target: Option<Pos>,
+    /// whether an item is kept for something else and so not fed to a machine
     keep: Box<dyn Fn(&Item) -> bool>,
+    /// how many of a stored thing are spare for the jars and kegs (beyond what is kept by for something else); the
+    /// fetch of them, once a round
+    spare: Option<Box<dyn Fn(&Item) -> i64>>,
+    /// the fetch of spare produce from the chests, while it runs
+    refill: Option<crate::tasks::upkeep::Fetch>,
+    /// the chests have been tried for produce this round
+    refilled: bool,
 }
 
 impl Machines {
+    /// Tend the machines in `location`, feeding them nothing that `keep` holds back.
     pub fn new(location: &str, keep: Box<dyn Fn(&Item) -> bool>) -> Machines {
-        Machines { location: location.to_string(), goto: None, done: HashSet::new(), target: None, keep }
+        Machines { location: location.to_string(), goto: None, done: HashSet::new(), target: None, keep, spare: None, refill: None, refilled: false }
+    }
+
+    /// The jars and kegs left empty are filled from the chests too, with what is spare of their produce.
+    pub fn refilling(mut self, spare: Box<dyn Fn(&Item) -> i64>) -> Machines {
+        self.spare = Some(spare);
+        self
+    }
+
+    /// Fruit and vegetables spare in the chests for the jars and kegs standing empty here, the dearest first: (bare
+    /// id, count), as many as there are empty machines and free slots.
+    fn refill_wants(&self, w: &World, storage: &crate::world::Storage) -> Vec<(String, i64)> {
+        let Some(spare) = self.spare.as_ref() else { return Vec::new() };
+        let empty = w.here.objects.iter().filter(|o| matches!(o.name.as_str(), "Preserves Jar" | "Keg") && o.held.is_none() && o.minutes == 0 && !o.ready).count() as i64;
+        let mut left = empty.min(w.free_slots().saturating_sub(1) * 999);
+        if left <= 0 {
+            return Vec::new();
+        }
+        let mut slots = w.free_slots().saturating_sub(1);
+        let mut produce: Vec<&Item> = storage.items.iter().filter(|i| matches!(i.category, category::FRUIT | category::VEGETABLE)).collect();
+        produce.sort_by_key(|i| -i.price);
+        let mut out: Vec<(String, i64)> = Vec::new();
+        for i in produce {
+            if left <= 0 || slots <= 0 {
+                break;
+            }
+            let n = spare(i).min(i.stack).min(left);
+            if n <= 0 || out.iter().any(|(id, _)| id == i.bare_id()) {
+                continue;
+            }
+            out.push((i.bare_id().to_string(), n));
+            left -= n;
+            slots -= 1;
+        }
+        out
     }
 }
 
@@ -346,8 +414,31 @@ impl Task for Machines {
             self.goto = Some(GoTo::location(&self.location));
             return Step::Wait(0.0);
         }
+        // (the jars and kegs still empty, once a round: what the chests hold of fruit and vegetables that nothing
+        // else waits for comes out for them. Twenty-six of thirty jars stood empty with the chests full of produce)
+        if let Some(fetch) = self.refill.as_mut() {
+            match fetch.step(ctx) {
+                Step::Done | Step::Fail(_) => {
+                    self.refill = None;
+                    self.done.clear();
+                    return Step::Wait(0.0);
+                }
+                other => return other,
+            }
+        }
         let jobs: Vec<_> = machine_jobs(w, &*self.keep).into_iter().filter(|(m, _)| !self.done.contains(&(m.x, m.y))).collect();
         if jobs.is_empty() {
+            if !self.refilled && self.spare.is_some() && self.location == "Farm" {
+                self.refilled = true;
+                if let Some(storage) = ctx.game.chests().ok().and_then(|v| crate::world::Storage::parse(&v)) {
+                    let wants = self.refill_wants(w, &storage);
+                    if !wants.is_empty() {
+                        crate::log_info!(crate::logging::Logger::new("sdvbot.machines"), "empty jars and kegs: fetching {wants:?} from the chests");
+                        self.refill = Some(crate::tasks::upkeep::Fetch::optional(wants));
+                        return Step::Wait(0.0);
+                    }
+                }
+            }
             return Step::Done;
         }
         let grid = match ctx.here() {

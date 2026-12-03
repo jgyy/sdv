@@ -12,7 +12,7 @@ pub mod luau;
 use serde_json::json;
 
 use crate::nav::Avoid;
-use crate::tasks::{GoTo, Step, Task, Ctx};
+use crate::tasks::{Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Fest, Item, ItemKind, Pos, World};
 
@@ -59,40 +59,71 @@ pub fn grange_picks<'a>(items: impl Iterator<Item = &'a Item>, spoken: &dyn Fn(&
     picks
 }
 
+/// What the last click at the Fair was for, so that the question which follows is answered right.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Asked {
+    /// Nothing in particular.
     Nothing,
+    /// Lewis, to judge the grange display.
     Judging,
+    /// Lewis, asked again for the result and the tokens.
     Result,
+    /// The wheel.
     Wheel,
+    /// The prize counter.
     Prizes,
 }
 
 /// A day at the Fair.
 pub struct Fair {
+    /// the walk into town
     goto: Option<GoTo>,
     /// what the last click on a booth or on Lewis was for (the answer to the question that follows)
     asked: Asked,
+    /// whether the grange display has been set up
     shown: bool,
+    /// whether Lewis has been asked to judge
     judging: bool,
+    /// whether the tokens for the display have been collected
     paid: bool,
+    /// spins of the wheel so far
     spins: i64,
+    /// prizes bought
     bought: Vec<String>,
     /// prizes the counter would not sell
     refused: Vec<String>,
+    /// looks at the festival since something last changed
     looks: i64,
+    /// whether the festival has been left
     left: bool,
+    /// star tokens held at the last look
     tokens: i64,
     /// when the wheel was last clicked
     clicked: f64,
     /// the prize being paid for, and the tokens held before
     paying: Option<(&'static str, i64)>,
+    /// star tokens held before the prize being paid for
     before: i64,
 }
 
 impl Default for Fair {
     fn default() -> Fair {
-        Fair { goto: None, asked: Asked::Nothing, shown: false, judging: false, paid: false, spins: 0, bought: Vec::new(), refused: Vec::new(), looks: 0, left: false, tokens: 0, clicked: 0.0, paying: None, before: 0 }
+        Fair {
+            goto: None,
+            asked: Asked::Nothing,
+            shown: false,
+            judging: false,
+            paid: false,
+            spins: 0,
+            bought: Vec::new(),
+            refused: Vec::new(),
+            looks: 0,
+            left: false,
+            tokens: 0,
+            clicked: 0.0,
+            paying: None,
+            before: 0,
+        }
     }
 }
 
@@ -133,6 +164,7 @@ impl Fair {
         PRIZES.iter().filter(|(id, _)| !self.bought.iter().any(|b| b == id) && !self.refused.iter().any(|b| b == id)).map(|(_, cost)| cost).sum::<i64>() - tokens
     }
 
+    /// One look at the Fair: answer the menu in front of the farmer, or walk to the next thing to click.
     fn festival(&mut self, ctx: &mut Ctx, fest: &Fest) -> Step {
         let w = ctx.world;
         self.looks += 1;
@@ -224,7 +256,11 @@ impl Fair {
             self.shown = true;
             let keep_out = |_: &Item| false;
             let slots: Vec<i64> = grange_picks(w.items(), &keep_out).iter().map(|i| i.slot).collect();
-            crate::log_info!(crate::logging::Logger::new("sdvbot.fair"), "the grange display: {:?}", grange_picks(w.items(), &keep_out).iter().map(|i| format!("{} ({})", i.name, grange_points(i))).collect::<Vec<_>>());
+            crate::log_info!(
+                crate::logging::Logger::new("sdvbot.fair"),
+                "the grange display: {:?}",
+                grange_picks(w.items(), &keep_out).iter().map(|i| format!("{} ({})", i.name, grange_points(i))).collect::<Vec<_>>()
+            );
             return Step::act("festival_grange", json!({ "slots": slots }));
         }
         // Lewis judges it, and pays the tokens when asked again
@@ -245,7 +281,12 @@ impl Fair {
                 return self.at(ctx, fest, counter, Asked::Prizes);
             }
         }
-        if self.short(fest.tokens) > 0 && self.short(fest.tokens) < i64::MAX / 2 && fest.tokens > 0 && self.spins < SPINS && PRIZES.iter().any(|(id, _)| !self.bought.iter().chain(self.refused.iter()).any(|b| b == id)) {
+        if self.short(fest.tokens) > 0
+            && self.short(fest.tokens) < i64::MAX / 2
+            && fest.tokens > 0
+            && self.spins < SPINS
+            && PRIZES.iter().any(|(id, _)| !self.bought.iter().chain(self.refused.iter()).any(|b| b == id))
+        {
             if let Some(wheel) = spot("wheel") {
                 return self.at(ctx, fest, wheel, Asked::Wheel);
             }
@@ -340,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_kind_of_each_before_two_of_one() {
-        let items = vec![item("(O)72", -12, 750, 0), item("(O)64", -12, 250, 0), item("(O)276", -75, 320, 0), item("(O)254", -79, 250, 0), item("(O)128", -4, 200, 0), item("(O)196", -7, 110, 0)];
+        let items = [item("(O)72", -12, 750, 0), item("(O)64", -12, 250, 0), item("(O)276", -75, 320, 0), item("(O)254", -79, 250, 0), item("(O)128", -4, 200, 0), item("(O)196", -7, 110, 0)];
         let picks = grange_picks(items.iter(), &|_| false);
         assert_eq!(picks.len(), 6);
         let kinds: std::collections::HashSet<i64> = picks.iter().map(|i| i.category).collect();

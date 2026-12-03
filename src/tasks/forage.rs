@@ -10,16 +10,22 @@ use crate::world::{Pos, Tool, World};
 
 /// Pick up every forage item in each location of a round.
 pub struct Forage {
+    /// the locations of the round, in order
     pub round: Vec<String>,
+    /// the game time (hhmm) to stop by
     pub until: i64,
+    /// the walk to the next item
     goto: Option<GoTo>,
+    /// items given up on, with their locations
     skip: HashSet<(String, Pos)>,
+    /// items picked up
     pub picked: i64,
     /// the one thing the round is walked for: over once it is carried
     pub seek: Option<String>,
 }
 
 impl Forage {
+    /// A round of foraging through these locations until a game time.
     pub fn new(round: Vec<String>, until: i64) -> Forage {
         Forage { round, until, goto: None, skip: HashSet::new(), picked: 0, seek: None }
     }
@@ -123,13 +129,18 @@ impl Task for Forage {
 
 /// One thing lying near the way (a leek by the path): walked up to and taken, in passing.
 pub struct Grab {
+    /// the location of the item
     location: String,
+    /// the tile of the item
     at: Pos,
+    /// the walk to the item
     goto: Option<GoTo>,
+    /// the pick-up was tried
     tried: bool,
 }
 
 impl Grab {
+    /// A grab of the item at this tile.
     pub fn new(location: &str, at: Pos) -> Grab {
         Grab { location: location.to_string(), at, goto: None, tried: false }
     }
@@ -193,16 +204,23 @@ fn finds(w: &World) -> Vec<Pos> {
 
 /// Clear debris and fell trees on a location (the farm) until the deadline or the stamina reserve.
 pub struct Lumber {
+    /// the location cleared
     pub location: String,
+    /// the game time (hhmm) to stop by
     pub until: i64,
     /// stamina share kept back
     pub reserve: f64,
     /// the wild woods still to cut once `location` has nothing left, last to first
     wild: Vec<String>,
+    /// the walk to the next thing to clear
     goto: Option<GoTo>,
+    /// the thing being struck and the tool for it
     target: Option<(Pos, Tool)>,
+    /// blows struck at it
     hits: i64,
+    /// tiles given up on
     skip: HashSet<Pos>,
+    /// tool swings made in all
     pub swings: i64,
     /// wood is short and there is stone enough: only trees and twigs
     pub wood_only: bool,
@@ -244,10 +262,30 @@ const STUMP_PULL: i64 = 20;
 pub const WILD_WOODS: [&str; 3] = ["Forest", "Mountain", "Backwoods"];
 
 impl Lumber {
+    /// Clearing of a location until a time, keeping this share of stamina back.
     pub fn new(location: &str, until: i64, reserve: f64) -> Lumber {
         // the woods still to cut after this place: the wild ones other than it, last to first
         let wild = WILD_WOODS.iter().rev().filter(|s| **s != location).map(|s| s.to_string()).collect();
-        Lumber { location: location.to_string(), until, reserve, wild, goto: None, target: None, hits: 0, skip: HashSet::new(), swings: 0, wood_only: false, fiber_only: false, clean: false, hardwood_only: false, species: None, far: HashSet::new(), clean_pick: None, stand: None, blunt: false }
+        Lumber {
+            location: location.to_string(),
+            until,
+            reserve,
+            wild,
+            goto: None,
+            target: None,
+            hits: 0,
+            skip: HashSet::new(),
+            swings: 0,
+            wood_only: false,
+            fiber_only: false,
+            clean: false,
+            hardwood_only: false,
+            species: None,
+            far: HashSet::new(),
+            clean_pick: None,
+            stand: None,
+            blunt: false,
+        }
     }
 
     /// Only the big stumps and logs of one place (the Secret Woods' grow back every day), for their hardwood.
@@ -381,7 +419,8 @@ impl Task for Lumber {
         };
         // the target in hand: keep hitting it while it stands
         if let Some((at, tool)) = self.target {
-            let standing = matches!(grid.at(at.0, at.1), Tile::Tree | Tile::Weed | Tile::Stone | Tile::Twig | Tile::Clump) || w.here.trees.iter().any(|t| (t.x, t.y) == at) || w.here.grass.contains(&at);
+            let standing =
+                matches!(grid.at(at.0, at.1), Tile::Tree | Tile::Weed | Tile::Stone | Tile::Twig | Tile::Clump) || w.here.trees.iter().any(|t| (t.x, t.y) == at) || w.here.grass.contains(&at);
             let free = tool == Tool::Weapon;
             // (a sprout the scythe's second swing leaves standing is not for the scythe)
             let sprout = free && w.here.trees.iter().any(|t| (t.x, t.y) == at);
@@ -456,7 +495,15 @@ impl Task for Lumber {
                     // (and the grown trees before the half-grown: only they drop seed, a score of it a night from two
                     // hundred and forty of them, more than a morning of the copper axe fells. A sprout the scythe takes
                     // costs nothing and goes as it is passed)
-                    let rank = if t.kind == "stump" { -2 } else if t.stage == 0 { SEED_LAST } else if t.stage >= 5 || with == Tool::Weapon { 0 } else { YOUNG_LATER };
+                    let rank = if t.kind == "stump" {
+                        -2
+                    } else if t.stage == 0 {
+                        SEED_LAST
+                    } else if t.stage >= 5 || with == Tool::Weapon {
+                        0
+                    } else {
+                        YOUNG_LATER
+                    };
                     offer(d + rank, (t.x, t.y), with);
                 }
             }
@@ -472,7 +519,9 @@ impl Task for Lumber {
                 }
                 let tool = match grid.at(x, y) {
                     // (clearing the farm, the trees are chosen above)
-                    Tile::Tree if !self.clean && w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5 && !t.tapped && self.species.is_none_or(|s| t.species == s)) => Tool::Axe,
+                    Tile::Tree if !self.clean && w.here.trees.iter().any(|t| t.x == x && t.y == y && t.kind == "tree" && t.stage >= 5 && !t.tapped && self.species.is_none_or(|s| t.species == s)) => {
+                        Tool::Axe
+                    }
                     _ if self.species.is_some() => continue,
                     Tile::Twig => Tool::Axe,
                     Tile::Stone => Tool::Pickaxe,
@@ -534,7 +583,8 @@ impl Task for Lumber {
             if self.clean && !tired {
                 let left = crate::plan::farm_junk(&grid);
                 let level = |t: Tool| w.tool(t).map_or(-1, |i| i.level);
-                ctx.mem.note(crate::plan::FARM_REST, serde_json::json!({"left": left, "axe": level(Tool::Axe), "pick": level(Tool::Pickaxe), "day": ctx.mem.day}));
+                let rest = crate::plan::FarmRest { left, axe: level(Tool::Axe), pick: level(Tool::Pickaxe), day: ctx.mem.day };
+                ctx.mem.note_as(crate::plan::FARM_REST, &rest);
                 ctx.mem.save();
                 crate::log_info!(crate::logging::Logger::new("sdvbot"), "the farm is clear but for {left} that cannot be cleared now ({} given up)", self.skip.len());
             }
@@ -543,7 +593,13 @@ impl Task for Lumber {
             // walked to, once; a weed still not to be reached after that is passed over)
             if self.fiber_only && self.wild.is_empty() && !tired {
                 let me = w.player.pos();
-                let weed = (0..grid.h).flat_map(|y| (0..grid.w).map(move |x| (x, y))).filter(|p| grid.at(p.0, p.1) == Tile::Weed && !self.skip.contains(p)).min_by_key(|p| distance(me, *p));
+                // (only those in the farmer's own part of the map: the jungle's weeds behind its cliffs and streams
+                // were walked for one by one, each found out of reach, twenty minutes on one tile)
+                let areas = crate::nav::areas::Areas::new(&grid);
+                let weed = (0..grid.h)
+                    .flat_map(|y| (0..grid.w).map(move |x| (x, y)))
+                    .filter(|p| grid.at(p.0, p.1) == Tile::Weed && !self.skip.contains(p) && areas.connects(me, *p))
+                    .min_by_key(|p| distance(me, *p));
                 if let Some(at) = weed {
                     if self.far.insert(at) {
                         self.goto = Some(GoTo::next_to(&self.location, at));
@@ -571,7 +627,9 @@ impl Task for Lumber {
 /// The big log across the way into the Secret Woods (a steel axe breaks it), then a first look inside.
 #[derive(Default)]
 pub struct OpenWoods {
+    /// the walk to the log
     goto: Option<GoTo>,
+    /// blows struck at the log
     hits: i64,
 }
 
@@ -629,6 +687,7 @@ fn clump_side(c: &crate::world::Clump, dist: &Distances, skip: &HashSet<Pos>) ->
     (0..c.w).flat_map(|dx| (0..c.h).map(move |dy| (c.x + dx, c.y + dy))).filter(|p| !skip.contains(p)).filter_map(|p| dist.next_to(p).map(|d| (d, p))).min()
 }
 
+/// The inventory slot of the tool the work uses (the scythe for the weapon), if one is carried.
 fn tool_slot(w: &crate::world::World, tool: Tool) -> Option<i64> {
     match tool {
         Tool::Weapon => crate::tasks::farm::scythe(w).map(|s| s.slot),

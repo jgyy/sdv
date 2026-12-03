@@ -30,7 +30,7 @@ namespace SdvBotBridge
             "willyBackRoomInvitation", "beenToWoods", "guildMember", "museumComplete", "Beat_PK", "seenBoatJourney", "gotGoldenScythe",
             "hasPickedUpMagicInk", "galaxySword", "leoMoved", "willyBoatHull", "willyBoatAnchor", "willyBoatTicketMachine", "raccoonTreeFallen", "raccoonMovedIn",
             "TH_Tunnel", "TH_Railroad", "TH_MayorFridge", "TH_SandDragon", "TH_LumberPile", "OpenedSewer", "krobusUnseal",
-            "witchStatueGone", "henchmanGone", "birdieQuestBegun", "birdieQuestFinished",
+            "witchStatueGone", "henchmanGone", "birdieQuestBegun", "birdieQuestFinished", "willyHours",
         };
 
         public static JObject State()
@@ -352,6 +352,12 @@ namespace SdvBotBridge
         // for it.
         private static long stamp = DateTime.UtcNow.Ticks, objectsStamp, dirtStamp;
         public static long HeldObjects, HeldDirt;
+        /// <summary>The tiles of tilled ground changed at each recent stamp (stamp, changed, gone): a look that holds one
+        /// of those stamps is sent only what changed since. (Each watering stroke wrote the farm's 941 tiles out again,
+        /// two hundred thousand characters a look, three and a half milliseconds of the game's thread and as many of
+        /// the bot's.)</summary>
+        private static readonly List<(long stamp, HashSet<Vector2> changed, HashSet<Vector2> gone)> dirtHistory = new List<(long, HashSet<Vector2>, HashSet<Vector2>)>();
+        private const int DirtHistory = 64;
 
         /// <summary>A monster as the bot sees it. One that no blade can hurt says so: a mummy struck down lies
         /// crumbled for ten seconds with its health whole again, and rises unless a blast ends it ("downed"); the
@@ -385,6 +391,7 @@ namespace SdvBotBridge
                 keptPlace = loc;
                 keptObjects.Clear();
                 keptDirt.Clear();
+                dirtHistory.Clear();
                 objectsJson = dirtJson = null;
             }
             var spots = new JArray();
@@ -461,6 +468,7 @@ namespace SdvBotBridge
             long dirtTotal = 0;
             int dirtSeen = 0;
             bool dirtChanged = false;
+            var dirtNow = new HashSet<Vector2>();
             foreach (var pair in loc.terrainFeatures.Pairs)
             {
                 int x = (int)pair.Key.X, y = (int)pair.Key.Y;
@@ -491,6 +499,7 @@ namespace SdvBotBridge
                                 }.ToString(Newtonsoft.Json.Formatting.None));
                                 keptDirt[pair.Key] = was;
                                 dirtChanged = true;
+                                dirtNow.Add(pair.Key);
                             }
                             dirtTotal += sig * (((long)x * 7919) ^ ((long)y * 104729) ^ 0x5bd1e995);
                             dirtSeen++;
@@ -510,9 +519,13 @@ namespace SdvBotBridge
             }
             if (dirtChanged || dirtJson == null || dirtSeen != dirtCount || dirtTotal != dirtSum)
             {
+                var dirtGone = new HashSet<Vector2>();
                 if (keptDirt.Count != dirtSeen)
                     foreach (var gone in keptDirt.Keys.Where(v => !(loc.terrainFeatures.TryGetValue(v, out var tf) && tf is HoeDirt)).ToList())
+                    {
                         keptDirt.Remove(gone);
+                        dirtGone.Add(gone);
+                    }
                 var sb = new System.Text.StringBuilder(dirtSeen * 200 + 2).Append('[');
                 bool first = true;
                 foreach (var pair in loc.terrainFeatures.Pairs)
@@ -528,10 +541,50 @@ namespace SdvBotBridge
                 dirtCount = dirtSeen;
                 dirtSum = dirtTotal;
                 dirtStamp = ++stamp;
+                dirtHistory.Add((dirtStamp, dirtNow, dirtGone));
+                if (dirtHistory.Count > DirtHistory)
+                    dirtHistory.RemoveAt(0);
             }
             o["dirt_v"] = dirtStamp;
             if (HeldDirt != dirtStamp)
-                o["dirt"] = new JRaw(dirtJson);
+            {
+                // (the changes since the stamp the bot holds, when it is a recent one and they are few; else the whole)
+                int from = dirtHistory.FindIndex(h => h.stamp == HeldDirt);
+                var changed = new HashSet<Vector2>();
+                var gone = new HashSet<Vector2>();
+                for (int j = from + 1; from >= 0 && j < dirtHistory.Count; j++)
+                {
+                    foreach (var c in dirtHistory[j].changed)
+                    {
+                        changed.Add(c);
+                        gone.Remove(c);
+                    }
+                    foreach (var g in dirtHistory[j].gone)
+                    {
+                        gone.Add(g);
+                        changed.Remove(g);
+                    }
+                }
+                if (from >= 0 && changed.Count + gone.Count < Math.Max(8, dirtCount / 2))
+                {
+                    var delta = new System.Text.StringBuilder(changed.Count * 200 + 2).Append('[');
+                    bool next = false;
+                    foreach (var c in changed)
+                    {
+                        if (!keptDirt.TryGetValue(c, out var line))
+                            continue;
+                        if (next)
+                            delta.Append(',');
+                        delta.Append(line.json);
+                        next = true;
+                    }
+                    o["dirt_base"] = HeldDirt;
+                    o["dirt_delta"] = new JRaw(delta.Append(']').ToString());
+                    o["dirt_gone"] = new JArray(gone.Select(g => new JArray((int)g.X, (int)g.Y)));
+                }
+                else
+                    o["dirt"] = new JRaw(dirtJson);
+            }
             o["trees"] = trees;
             o["grass"] = grass;
             // bushes with berries to shake off

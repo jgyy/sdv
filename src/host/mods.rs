@@ -27,7 +27,9 @@ pub const CONFLICT_DIRS: &[&str] = &["StardewBot"];
 /// A mod SMAPI would load: its folder and its manifest's id.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
+    /// The mod's folder.
     pub dir: PathBuf,
+    /// The `UniqueID` its manifest gives.
     pub id: String,
 }
 
@@ -60,6 +62,7 @@ pub fn installed(mods: &Path) -> Vec<Installed> {
     out
 }
 
+/// Search `dir` for mod folders, down to a few levels, adding each to `out`.
 fn search(dir: &Path, depth: usize, out: &mut Vec<Installed>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -128,6 +131,7 @@ pub fn source_fingerprint(bridge: &Path) -> String {
     format!("{:016x}", base::fnv1a(&all))
 }
 
+/// Add the relative paths of the bridge's source files below `dir` to `out`.
 fn collect_sources(root: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {

@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use serde_json::{json, Value};
 
-use crate::base::{self, Interrupted, JsonExt};
+use crate::base::{self, Interrupted};
 use crate::client::{failed, Action, Game, GameUnavailable};
 use crate::data::perfection::Progress;
 use crate::data::GameData;
@@ -27,7 +27,7 @@ use crate::tasks::goto::WALK_PATIENCE;
 use crate::tasks::mine::MEAL_ROOM;
 use crate::tasks::{menus, upkeep::Sleep, Ctx, Maps, Memory, Step, Task};
 use crate::world::map::distance;
-use crate::world::{Fishing, Item, ItemKind, Pos, Storage, Tool, World};
+use crate::world::{Item, ItemKind, Pos, Storage, Tool, World};
 use crate::{log_debug, log_info, log_warning};
 
 mod gap;
@@ -38,13 +38,16 @@ mod pack;
 mod reports;
 mod stuck;
 
+/// The logger of this module.
 static LOG: Logger = Logger::new("sdvbot");
 
 /// Eat below this share of energy or health, anything worth no more than [`SNACK_PRICE`].
 const EAT_ENERGY: f64 = 0.15;
 /// The speed the bot's waits were tuned at: a wait is so many of its seconds, 120 of the game's pulse units each.
 const PACE: f64 = 2.0;
+/// Eat below this share of health.
 const EAT_HEALTH: f64 = 0.4;
+/// Gold a food may cost to be eaten as a snack (more with a full purse).
 const SNACK_PRICE: i64 = 90;
 /// How early an errand sets off for a shop not yet open (hhmm): waiting at the door beats a long block started just
 /// before, which the errand would then cut short.
@@ -75,35 +78,20 @@ const EATING_PATIENCE: f64 = 45.0;
 pub type SharedGame = Rc<RefCell<dyn Game>>;
 
 /// What ends the loop early; the supervisor tells them apart.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum BotError {
     /// The bridge stopped answering.
-    Unavailable(GameUnavailable),
+    #[error("the game is not answering: {0}")]
+    Unavailable(#[from] GameUnavailable),
     /// The game's frame counter stopped: it is hung.
+    #[error("the game froze: {0}")]
     Frozen(String),
     /// Nothing the bot tried changed anything for too long.
+    #[error("stuck: {0}")]
     Stuck(String),
     /// Ctrl+C or SIGTERM.
+    #[error("interrupted")]
     Interrupted,
-}
-
-impl std::fmt::Display for BotError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BotError::Unavailable(e) => write!(f, "the game is not answering: {e}"),
-            BotError::Frozen(why) => write!(f, "the game froze: {why}"),
-            BotError::Stuck(why) => write!(f, "stuck: {why}"),
-            BotError::Interrupted => f.write_str("interrupted"),
-        }
-    }
-}
-
-impl std::error::Error for BotError {}
-
-impl From<GameUnavailable> for BotError {
-    fn from(e: GameUnavailable) -> Self {
-        BotError::Unavailable(e)
-    }
 }
 
 impl From<Interrupted> for BotError {
@@ -115,6 +103,7 @@ impl From<Interrupted> for BotError {
 /// How the bot plays.
 #[derive(Clone, Debug)]
 pub struct BotArgs {
+    /// where the logs and what is learned are kept (`None`: nowhere, as in tests)
     pub log_dir: Option<PathBuf>,
     /// draw the planner's settings by Thompson sampling (else the defaults)
     pub tune: bool,
@@ -129,12 +118,15 @@ pub struct BotArgs {
     /// how many times faster than normal the game may run (the bridge runs extra updates between two pictures, in
     /// step with the bot), and the pictures drawn a second (0: the screen's own rate)
     pub speed: f64,
+    /// the same on the farm itself (the heaviest place to draw)
     pub farm_speed: f64,
+    /// pictures drawn a second (0: the screen's own rate)
     pub fps: i64,
     /// the save to load (default: the first the title screen lists)
     pub save: Option<String>,
     /// names for a new farm when there is no save (no farmer's name: a random one of the farmer's sex)
     pub farmer: String,
+    /// the new farm's name
     pub farm: String,
     /// a new farm's farmer is a woman (the default is a man)
     pub female: bool,
@@ -163,10 +155,15 @@ impl Default for BotArgs {
 /// Watches for a game or a bot that has stopped moving.
 #[derive(Clone, Debug, Default)]
 struct Watchdog {
+    /// the last frame counter seen
     tick: i64,
+    /// when it last changed (the bot's clock; 0: not yet seen)
     tick_since: f64,
+    /// a fingerprint of what the bot sees that should change as it plays
     print: u64,
+    /// when that fingerprint last changed (the bot's clock; 0: not yet seen)
     print_since: f64,
+    /// how many times in a row nothing changed for the stuck timeout
     strikes: i64,
 }
 
@@ -176,11 +173,9 @@ impl Watchdog {
     fn fingerprint(world: &World) -> u64 {
         let items: String = world.items().map(|i| format!("{}:{}", i.id, i.stack)).collect::<Vec<_>>().join(",");
         // (an arcade game is progress of its own: its waves, monsters and coins, while the farmer stands still)
-        let arcade = if world.minigame.is_null() {
-            String::new()
-        } else {
-            let g = &world.minigame;
-            format!("{}:{}:{}:{}:{}:{}:{}:{}", g["world"], g["wave"], g["monsters"], g["coins"], g["lives"], g["x"], g["y"], g["frame"])
+        let arcade = match &world.minigame {
+            None => String::new(),
+            Some(g) => format!("{}:{}:{}:{}:{}:{}:{}:{}", g.world, g.wave, g.monsters, g.coins, g.lives, g.x, g.y, g.frame),
         };
         let key = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}",
@@ -203,19 +198,29 @@ const URGENT_MINUTES: i64 = 120;
 /// Steps a quest's errand counts as nearer than it is.
 const QUEST_AHEAD: i64 = 90;
 
+/// The bot: what it knows of the game, the day's plan, and the task in hand, played one look at a time.
 pub struct Bot {
+    /// the game it plays (the bridge's client, or a test's fake)
     pub game: SharedGame,
+    /// how it plays
     pub args: BotArgs,
+    /// the game's own data tables, read once a save is loaded
     pub data: Option<GameData>,
+    /// Perfection and the collections, as last read
     pub progress: Progress,
     /// the farm's chest, read each morning and before the evening
     pub storage: Option<Storage>,
+    /// the planner's tuned settings
     pub learner: Learner,
+    /// what is remembered across days and restarts
     pub mem: Memory,
+    /// the locations' tile maps and routes, as read
     pub maps: Maps,
+    /// the day's errands still to do, in order
     pub queue: VecDeque<Box<dyn Task>>,
     /// tasks waiting for their start time (a shop's opening)
     pub later: Vec<Box<dyn Task>>,
+    /// the task in hand
     pub current: Option<Box<dyn Task>>,
     /// the activity block running: its label and the time it started
     block: Option<(String, i64)>,
@@ -223,6 +228,7 @@ pub struct Bot {
     reload_data: bool,
     /// what the task that just ended got done (`Task::achieved`)
     last_achieved: Option<i64>,
+    /// what happened today (blocks tried, walks, the evening begun)
     pub daylog: DayLog,
     /// the day the plan is for
     pub day: i64,
@@ -230,19 +236,25 @@ pub struct Bot {
     chatted: std::collections::HashSet<String>,
     /// what fills the wait for a door to open: (its kind, when it began), and the kinds that found nothing to do today
     gap: Option<(&'static str, i64)>,
+    /// the kinds of filler that found nothing to do today
     gap_tried: std::collections::HashSet<&'static str>,
     /// steps to the errand `nearest_errand` last put first
     front_steps: i64,
     /// days started since the bot started (for `--days`)
     pub days_started: i64,
+    /// actions sent to the game so far
     pub actions: i64,
+    /// actions in a row the game did not take
     failures_in_a_row: i64,
+    /// the watchdog for a frozen game or a bot that gets nowhere
     watchdog: Watchdog,
     /// since when (by the bot's clock) the player has looked frozen
     frozen_since: Option<f64>,
+    /// when the journal was last read and polled
     journal: journal::Journal,
     /// when the farmer last ate (the bot's clock)
     ate_at: f64,
+    /// watches for monsters near the farmer
     guard: guard::Guard,
     /// dead time and repeated actions, for the log
     stalls: crate::stalls::Stalls,
@@ -254,9 +266,11 @@ pub struct Bot {
     closed: Option<(String, u32)>,
     /// the dialogue box up at the last look, and how many times each (errand, text) appeared today (the day)
     last_box: Option<String>,
+    /// the day, and how many times each (errand, text) dialogue box appeared on it
     boxes: (i64, std::collections::HashMap<(String, String), u32>),
     /// the last of the bridge's red messages and slow ten-minute steps logged (-1: none read yet)
     red_seen: i64,
+    /// the last of the bridge's slow ten-minute steps logged (-1: none read yet)
     slow_seen: i64,
     /// quiet looks seen since the date changed
     new_day_looks: i64,
@@ -268,10 +282,12 @@ pub struct Bot {
     pub sleeper: fn(f64) -> Result<(), Interrupted>,
     /// stop with `Stuck` after this many looks (tests: a bug must not hang the suite)
     pub step_limit: Option<u64>,
+    /// looks taken so far
     pub steps: u64,
 }
 
 impl Bot {
+    /// A bot for this game, with nothing planned yet: the first look reads the game and plans the day.
     pub fn new(game: SharedGame, args: BotArgs) -> Bot {
         let dir = args.log_dir.clone();
         let mem = Memory::load(dir.as_ref().map(|d| d.join("memory.json")).as_deref());
@@ -322,6 +338,7 @@ impl Bot {
         }
     }
 
+    /// The bot's clock, in real seconds.
     fn now(&self) -> f64 {
         (self.clock)()
     }
@@ -335,6 +352,7 @@ impl Bot {
         (seconds / PACE).max(0.02)
     }
 
+    /// Send this action to the game and return its answer, counting it and the failures in a row.
     fn act(&mut self, action: &Action) -> Result<Value, BotError> {
         self.actions += 1;
         log_debug!(LOG, "-> {action}");
@@ -346,9 +364,9 @@ impl Bot {
             // a one-off order refused is worth a line: its task goes on as if done
             let said = action.to_string();
             if ["build", "upgrade_building", "place", "move_building", "buy ", "buy_animal", "craft", "bundle_deposit", "feed", "animal_doors"].iter().any(|a| said.starts_with(a)) {
-                log_info!(LOG, "refused: {said} -> {}", answer["error"].text());
+                log_info!(LOG, "refused: {said} -> {}", crate::client::refusal(&answer));
             } else {
-                log_debug!(LOG, "   refused: {}", answer["error"].text());
+                log_debug!(LOG, "   refused: {}", crate::client::refusal(&answer));
             }
         } else {
             self.failures_in_a_row = 0;
@@ -485,20 +503,21 @@ impl Bot {
                 // by a monster, or still sliding, when it was sent. Not a refusal to give the trip up for: six of
                 // them in a second dropped two days in the desert and Mr. Qi's floor of the Mines, three from its
                 // end. The next look is taken a moment later, from where the farmer has come to rest)
-                if answer["error"].text().contains("out of reach") && self.current.as_ref().is_some_and(|t| t.stands_by()) {
+                if crate::client::refusal(&answer).contains("out of reach") && self.current.as_ref().is_some_and(|t| t.stands_by()) {
                     self.failures_in_a_row = 0;
                     return Ok(Some(0.3));
                 }
                 if self.failures_in_a_row >= 6 {
                     if let Some(task) = self.current.take() {
-                        log_warning!(LOG, "dropping \"{}\": six actions in a row refused (last: {} -> {})", task.name(), action, answer["error"].text());
+                        log_warning!(LOG, "dropping \"{}\": six actions in a row refused (last: {} -> {})", task.name(), action, crate::client::refusal(&answer));
                     }
                     self.failures_in_a_row = 0;
                 }
                 // the minigame answers with its next frame: play it without a full look
-                if answer["fishing"]["phase"].s() == "minigame" && world.menu.as_ref().is_none_or(|m| m.kind == "BobberBar") && self.current.is_some() {
-                    world.fishing = parse_fishing(&answer["fishing"]);
-                    world.tick = answer["tick"].int_or(world.tick);
+                let said = crate::client::Answer::of(&answer);
+                if let Some(fishing) = said.fishing.filter(|f| f.phase == "minigame" && world.menu.as_ref().is_none_or(|m| m.kind == "BobberBar") && self.current.is_some()) {
+                    world.fishing = fishing;
+                    world.tick = said.tick.unwrap_or(world.tick);
                     return Ok(None);
                 }
                 Ok(Some(0.0))
@@ -522,6 +541,7 @@ impl Bot {
         }
     }
 
+    /// Load the game's data files once (from the cache in the log directory when it has them).
     fn ensure_data(&mut self) -> Result<(), BotError> {
         if self.data.is_none() {
             let cache = self.args.log_dir.as_ref().map(|d| d.join("data"));
@@ -550,11 +570,12 @@ impl Bot {
         log_info!(LOG, "title screen: {action}");
         let answer = self.act(&action)?;
         if failed(&answer) {
-            log_warning!(LOG, "the title screen refused {}: {}", action.name, answer["error"].text());
+            log_warning!(LOG, "the title screen refused {}: {}", action.name, crate::client::refusal(&answer));
         }
         Ok(3.0)
     }
 
+    /// The action that starts a new farm with the chosen farmer and farm.
     fn new_farm(&self) -> Action {
         Action::new("new_game", json!({"name": self.args.farmer, "farm": self.args.farm, "male": !self.args.female, "favorite": "Perfection", "farm_type": 0, "skip_intro": true}))
     }
@@ -596,7 +617,15 @@ impl Bot {
         let judging = world.clock.year >= 3 || world.clock.year == 2 && matches!(world.clock.season, crate::world::Season::Fall | crate::world::Season::Winter);
         if judging && !self.progress.statue {
             let p = self.progress.grandpa_points;
-            let candles = if p >= 12 { 4 } else if p >= 8 { 3 } else if p >= 4 { 2 } else { 1 };
+            let candles = if p >= 12 {
+                4
+            } else if p >= 8 {
+                3
+            } else if p >= 4 {
+                2
+            } else {
+                1
+            };
             log_info!(LOG, "grandpa: {p} points today ({candles} candles if judged now; four from 12), his verdict {} candles", self.progress.grandpa);
         }
         let farm = match self.maps.grid(&mut *self.game.borrow_mut(), "Farm") {
@@ -607,7 +636,10 @@ impl Bot {
             }
         };
         self.refresh_unreachable(world);
-        let data = self.data.as_ref().expect("loaded above");
+        let Some(data) = self.data.as_ref() else {
+            log_warning!(LOG, "no game data to plan the day by");
+            return Ok(());
+        };
         let inputs = Inputs { world, storage: self.storage.as_ref(), data, progress: &self.progress, knobs: &self.learner.knobs };
         let tasks = plan::morning(&inputs, &mut self.mem, farm.as_deref());
         self.daylog.want_chest = self.mem.recall("chest").is_null();
@@ -692,7 +724,9 @@ impl Bot {
             // the farm's round done and the journal's own errands walked: a quest off the board that takes a block
             // of the day has its block now, and the town's errands after
             let front = self.queue.front().map(|t| (t.name(), t.for_quest(), t.place()));
-            let farm = front.as_ref().is_some_and(|(name, quest, place)| *quest || pack::FARM_FIRST.iter().any(|f| name.starts_with(f)) || place.as_deref().is_some_and(|p| matches!(p, "Farm" | "FarmHouse")));
+            let farm = front
+                .as_ref()
+                .is_some_and(|(name, quest, place)| *quest || pack::FARM_FIRST.iter().any(|f| name.starts_with(f)) || place.as_deref().is_some_and(|p| matches!(p, "Farm" | "FarmHouse")));
             // (not with a shop about to shut on an errand waiting: the seeds are bought first)
             let pressed = self.queue.iter().any(|t| t.start_by().is_some_and(|by| crate::world::minutes_of(by) - crate::world::minutes_of(now) < PRESSED_MINUTES));
             // (nor with an errand a few steps off: Pierre's door was seven steps away when a block for the board's
@@ -792,6 +826,7 @@ impl Bot {
         Ok(())
     }
 
+    /// The evening begins: look in the chest and queue the evening's errands.
     fn begin_evening(&mut self, world: &World) {
         self.daylog.evening = true;
         if self.look_in_chest().is_err() {
@@ -805,26 +840,61 @@ impl Bot {
     /// One line per day in days.jsonl.
     fn record_day(&self, world: &World, before: f64, after: f64) {
         let Some(dir) = &self.args.log_dir else { return };
-        let line = json!({
-            "at": base::local_timestamp(),
-            "day": self.day,
-            "date": world.clock.to_string(),
-            "money": world.player.money,
-            "perfection": (after * 100.0).round() / 100.0,
-            "gained": ((after - before) * 100.0).round() / 100.0,
-            "game_percent": self.progress.game_percent,
-            "actions": self.actions,
-            "blocks": self.daylog.blocks,
-            "knobs": self.learner.knobs.to_json(),
-            // (grandpa's verdict in candles, 0 before the third year's, and the points he would count that day: no
-            // run kept them, and the last two each spent a year of diamonds on re-judgings)
-            "grandpa": {"candles": self.progress.grandpa, "points": self.progress.grandpa_points},
-        });
+        let record = DayRecord {
+            at: base::local_timestamp(),
+            day: self.day,
+            date: world.clock.to_string(),
+            money: world.player.money,
+            perfection: (after * 100.0).round() / 100.0,
+            gained: ((after - before) * 100.0).round() / 100.0,
+            game_percent: self.progress.game_percent,
+            actions: self.actions,
+            blocks: self.daylog.blocks.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            knobs: self.learner.knobs.clone(),
+            grandpa: Grandpa { candles: self.progress.grandpa, points: self.progress.grandpa_points },
+        };
         let _ = std::fs::create_dir_all(dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("days.jsonl")) {
+        if let (Ok(line), Ok(mut f)) = (serde_json::to_string(&record), std::fs::OpenOptions::new().create(true).append(true).open(dir.join("days.jsonl"))) {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+/// One day as `days.jsonl` keeps it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DayRecord {
+    /// When the line was written (local time).
+    pub at: String,
+    /// The day of the save, counted from its first.
+    pub day: i64,
+    /// The game's date and time (`Y2 spring 3 06:00`).
+    pub date: String,
+    /// Gold in the purse.
+    pub money: i64,
+    /// Perfection, in percent.
+    pub perfection: f64,
+    /// Perfection gained since the day before, in percent.
+    pub gained: f64,
+    /// Perfection as the game itself reckons it (a fraction).
+    pub game_percent: f64,
+    /// Actions sent to the game so far.
+    pub actions: i64,
+    /// The activity blocks played, and how often.
+    pub blocks: std::collections::BTreeMap<String, i64>,
+    /// The planner's settings in force.
+    pub knobs: crate::learn::Knobs,
+    /// Grandpa's verdict and the points he would count today.
+    pub grandpa: Grandpa,
+}
+
+/// Grandpa's evaluation: his verdict in candles (0 before the third year's), and the points he would count today.
+/// (No run kept them, and the last two each spent a year of diamonds on re-judgings.)
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Grandpa {
+    /// Candles lit at his verdict.
+    pub candles: i64,
+    /// Points he would count today.
+    pub points: i64,
 }
 
 /// How a task ended, for the log: the game time, where, and how much it got done.
@@ -854,6 +924,7 @@ fn throw_away(world: &World, asked: &[(String, i64)]) -> Option<Step> {
     (!slots.is_empty()).then(|| Step::act("trash", json!({ "slots": slots })))
 }
 
+/// The weather as a word for the log.
 fn weather_word(world: &World) -> &'static str {
     match world.clock.weather {
         crate::world::Weather::Sun => "sunny",
@@ -863,9 +934,4 @@ fn weather_word(world: &World) -> &'static str {
         crate::world::Weather::Wind => "windy",
         crate::world::Weather::GreenRain => "green rain",
     }
-}
-
-/// The fishing state an action's answer carries.
-pub fn parse_fishing(v: &Value) -> Fishing {
-    World::parse(&json!({ "fishing": v })).fishing
 }

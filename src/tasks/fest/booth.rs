@@ -6,7 +6,6 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
 use crate::data::calendar::Festival;
 use crate::nav::Avoid;
 use crate::tasks::{Ctx, GoTo, Step, Task};
@@ -23,23 +22,32 @@ const PATIENCE: i64 = 300;
 /// The least gold worth the walk (a recipe is two thousand).
 pub const PURSE: i64 = 2000;
 
+/// A visit to a festival's shop: walk in, open the counter, buy what is wanted, leave.
 pub struct Booth {
+    /// the festival being shopped at
     festival: &'static Festival,
     /// things wanted besides every recipe not known: qualified ids (the scarecrows of the set not owned yet)
     wants: Vec<String>,
+    /// the walk onto the festival's ground
     goto: Option<GoTo>,
+    /// looks at the festival since the last purchase
     looks: i64,
     /// counters and keepers clicked already
     tried: Vec<Pos>,
+    /// ids bought so far
     bought: Vec<String>,
+    /// ids asked for and not yet seen bought (the counter may refuse them)
     refused: Vec<String>,
+    /// whether the shop menu has been opened
     shopped: bool,
+    /// whether the festival has been left
     left: bool,
     /// things bought by the dozen (the Egg Festival's strawberry seeds): (qualified id, how many)
     bulk: Vec<(String, i64)>,
 }
 
 impl Booth {
+    /// A shopping visit to `festival` for the recipes not known and the `wants` ids.
     pub fn new(festival: &'static Festival, wants: Vec<String>) -> Booth {
         Booth { festival, wants, goto: None, looks: 0, tried: Vec::new(), bought: Vec::new(), refused: Vec::new(), shopped: false, left: false, bulk: Vec::new() }
     }
@@ -76,6 +84,7 @@ impl Booth {
         }
     }
 
+    /// One look at the festival: answer the menu in front of the farmer, or walk to the next counter or keeper to click.
     fn festival(&mut self, ctx: &mut Ctx, fest: &Fest) -> Step {
         let w = ctx.world;
         self.looks += 1;
@@ -85,26 +94,26 @@ impl Booth {
                 "ShopMenu" => {
                     self.shopped = true;
                     let money = w.player.money;
-                    let stock = menu.raw["stock"].list();
+                    let stock = &menu.stock;
                     // (a recipe and the thing it makes may share an id: each is asked for once, by id and kind)
-                    let key = |e: &serde_json::Value| format!("{}{}", e["id"].s(), if e["recipe"].flag() { " recipe" } else { "" });
-                    let asked = |e: &serde_json::Value| self.bought.iter().chain(self.refused.iter()).any(|b| *b == key(e));
+                    let key = |e: &crate::world::StockEntry| format!("{}{}", e.id.as_str(), if e.recipe { " recipe" } else { "" });
+                    let asked = |e: &crate::world::StockEntry| self.bought.iter().chain(self.refused.iter()).any(|b| *b == key(e));
                     // every recipe not known yet, and the things asked for (themselves, not their recipes)
-                    let many = |e: &serde_json::Value| self.bulk.iter().find(|(id, _)| e["id"].s() == id).map(|(_, n)| *n);
-                    let wanted = |e: &serde_json::Value| if e["recipe"].flag() { !e["known"].flag() } else { self.wants.iter().any(|want| e["id"].s() == want) || many(e).is_some() };
+                    let many = |e: &crate::world::StockEntry| self.bulk.iter().find(|(id, _)| e.id.as_str() == id).map(|(_, n)| *n);
+                    let wanted = |e: &crate::world::StockEntry| if e.recipe { !e.known } else { self.wants.iter().any(|want| e.id.as_str() == want) || many(e).is_some() };
                     // the recipes first (the collections cannot do without them), then the dearest the purse still buys
-                    let next = stock.iter().filter(|e| wanted(e) && !asked(e) && e["price"].int() <= money).max_by_key(|e| (e["recipe"].flag(), e["price"].int()));
+                    let next = stock.iter().filter(|e| wanted(e) && !asked(e) && e.price <= money).max_by_key(|e| (e.recipe, e.price));
                     match next {
                         Some(e) => {
-                            crate::log_info!(log, "buying {} ({}) for {}g at {}", e["name"].s(), e["id"].s(), e["price"].int(), self.festival.name);
+                            crate::log_info!(log, "buying {} ({}) for {}g at {}", e.name.as_str(), e.id.as_str(), e.price, self.festival.name);
                             // (said once: what the counter will not sell is not asked for again)
                             self.refused.push(key(e));
                             self.looks = 0;
-                            let count = if e["recipe"].flag() { 1 } else { many(e).map_or(1, |n| n.min(money / e["price"].int().max(1)).max(1)) };
-                            Step::act("buy", json!({"id": e["id"], "count": count, "recipe": e["recipe"].flag()}))
+                            let count = if e.recipe { 1 } else { many(e).map_or(1, |n| n.min(money / e.price.max(1)).max(1)) };
+                            Step::act("buy", json!({"id": e.id, "count": count, "recipe": e.recipe}))
                         }
                         None => {
-                            let names: Vec<String> = stock.iter().map(|e| format!("{} {}g", e["name"].s(), e["price"].int())).collect();
+                            let names: Vec<String> = stock.iter().map(|e| format!("{} {}g", e.name.as_str(), e.price)).collect();
                             crate::log_info!(log, "done at the booth of {} with {money}g left; it sells: {}", self.festival.name, names.join(", "));
                             Step::act("menu_close", json!({}))
                         }
@@ -131,7 +140,15 @@ impl Booth {
         match next.filter(|_| !self.shopped && self.looks <= PATIENCE) {
             Some(target) => self.at(ctx, fest, target),
             None => {
-                crate::log_info!(log, "leaving {}: shopped {}, clicked {:?}; counters {:?}, people {:?}", self.festival.name, self.shopped, self.tried, fest.spots, fest.actors.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>());
+                crate::log_info!(
+                    log,
+                    "leaving {}: shopped {}, clicked {:?}; counters {:?}, people {:?}",
+                    self.festival.name,
+                    self.shopped,
+                    self.tried,
+                    fest.spots,
+                    fest.actors.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()
+                );
                 self.left = true;
                 Step::act("festival_leave", json!({}))
             }
@@ -150,6 +167,12 @@ impl Task for Booth {
 
     fn place(&self) -> Option<String> {
         Some(self.festival.location.to_string())
+    }
+
+    /// (the festival's own hour: begun at twenty to nine in the evening for the ten o'clock Spirit's Eve, the farmer
+    /// stood on the farm an hour and twenty minutes; the day's other work goes first, the bot's fillers between)
+    fn not_before(&self) -> Option<i64> {
+        Some(self.festival.open)
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
@@ -193,7 +216,9 @@ impl Task for Booth {
             return Some(Step::Wait(0.5));
         }
         // a thing asked for and now carried was bought (the purse says nothing of which)
-        let (bought, refused): (Vec<String>, Vec<String>) = std::mem::take(&mut self.refused).into_iter().partition(|id| ctx.world.count(id) > 0 || ctx.progress.known_crafting.iter().chain(ctx.progress.known_cooking.iter()).any(|r| id.contains(r.as_str())));
+        let (bought, refused): (Vec<String>, Vec<String>) = std::mem::take(&mut self.refused)
+            .into_iter()
+            .partition(|id| ctx.world.count(id) > 0 || ctx.progress.known_crafting.iter().chain(ctx.progress.known_cooking.iter()).any(|r| id.contains(r.as_str())));
         self.bought.extend(bought);
         self.refused = refused;
         Some(self.festival(ctx, &fest))

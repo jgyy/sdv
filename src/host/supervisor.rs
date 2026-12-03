@@ -13,18 +13,21 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::base::{self, Interrupted, JsonExt};
+use crate::base::{self, Interrupted};
 use crate::bot::{Bot, BotError};
 use crate::logging::Logger;
 use crate::mods;
 use crate::steam;
 use crate::{log_error, log_info, log_warning};
 
+/// The logger of this module.
 static LOG: Logger = Logger::new("sdvbot.supervisor");
 
+/// Stardew Valley's app id on Steam.
 pub const STEAM_APP_ID: &str = "413150";
 /// SMAPI's executable (its process name is cut to 15 characters by the kernel).
 pub const SMAPI: &str = "StardewModdingAPI";
+/// The bridge mod's folder name under `Mods`.
 pub const BRIDGE: &str = mods::BRIDGE_DIR;
 
 /// Where Steam installs the game.
@@ -42,8 +45,11 @@ pub fn smapi_log() -> PathBuf {
 
 /// What the supervisor needs from the machine.
 pub trait Host {
+    /// Is the game running?
     fn running(&self) -> bool;
+    /// Start the game (through SMAPI, else Steam).
     fn launch(&self) -> std::io::Result<()>;
+    /// Stop the game.
     fn kill(&self);
     /// The game's files changed since the bridge was built.
     fn mod_stale(&self) -> bool;
@@ -65,15 +71,21 @@ pub trait Host {
 /// What [`Host::clean_mods`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cleanup {
+    /// The mods' folders renamed out of SMAPI's way.
     pub disabled: Vec<String>,
+    /// Those that could not be renamed.
     pub failed: Vec<String>,
 }
 
 /// The real machine.
 pub struct RealHost {
+    /// Where the game is installed.
     pub game_dir: PathBuf,
+    /// How to start the game, when not SMAPI's own executable or Steam.
     pub launch_cmd: Option<String>,
+    /// This checkout (the bridge's sources are built from here).
     pub repo: PathBuf,
+    /// Where the game's output is logged (`None`: not at all).
     pub log_dir: Option<PathBuf>,
 }
 
@@ -165,14 +177,17 @@ pub fn own_session(mut argv: Vec<String>) -> Command {
 }
 
 impl RealHost {
+    /// The file that records which bridge source was last built.
     fn stamp(&self) -> PathBuf {
         self.repo.join(".build").join("bridge.stamp")
     }
 
+    /// The game's `Mods` folder.
     fn mods_dir(&self) -> PathBuf {
         self.game_dir.join("Mods")
     }
 
+    /// The bridge's DLL as installed in the `Mods` folder.
     fn installed_dll(&self) -> PathBuf {
         self.mods_dir().join(BRIDGE).join(mods::BRIDGE_DLL)
     }
@@ -332,6 +347,7 @@ impl Host for RealHost {
     }
 }
 
+/// How the supervisor looks after the game.
 #[derive(Clone, Debug)]
 pub struct SupervisorArgs {
     /// start, stop and restart the game (off: the player starts it)
@@ -350,13 +366,22 @@ impl Default for SupervisorArgs {
     }
 }
 
+/// Keeps the game and the bot running: launches the game, restarts it when it crashes or freezes, rebuilds the
+/// bridge when the game or its code changes, and plays the bot meanwhile.
 pub struct Supervisor {
+    /// the bot it plays
     pub bot: Bot,
+    /// the machine the game runs on
     pub host: Box<dyn Host>,
+    /// how it looks after the game
     pub args: SupervisorArgs,
+    /// restarts so far
     pub restarts: i64,
+    /// real seconds to wait before the next restart of the game
     backoff: f64,
+    /// when to try rebuilding the bridge again (the monotonic clock)
     mod_retry_at: f64,
+    /// real seconds to wait after the next failed rebuild
     mod_backoff: f64,
     /// why the game was last restarted to bring its mods up to date: never twice in a row for the same reason, so a
     /// fix that did not take (a failed build, a mod that cannot be renamed) cannot restart the game over and over
@@ -366,14 +391,17 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
+    /// A supervisor for this bot on this machine.
     pub fn new(bot: Bot, host: Box<dyn Host>, args: SupervisorArgs) -> Supervisor {
         Supervisor { bot, host, args, restarts: 0, backoff: 10.0, mod_retry_at: 0.0, mod_backoff: 300.0, refreshed: None, sleep: base::sleep }
     }
 
+    /// Whether the bridge answers a ping.
     fn ping(&self) -> bool {
         self.ping_answer().is_some()
     }
 
+    /// The bridge's answer to a ping, if it gives one.
     fn ping_answer(&self) -> Option<Value> {
         self.bot.game.borrow_mut().ping().ok()
     }
@@ -396,7 +424,8 @@ impl Supervisor {
         if !cleanup.disabled.is_empty() {
             return Some(format!("disabled {} (it was enabled when the game started)", cleanup.disabled.join(", ")));
         }
-        let loaded: Vec<String> = answer["mods"].list().iter().map(|m| m.text()).filter(|id| mods::conflicting_id(id)).collect();
+        let ping: Ping = base::lenient::model(answer);
+        let loaded: Vec<String> = ping.mods.into_iter().filter(|id| mods::conflicting_id(id)).collect();
         if !loaded.is_empty() && cleanup.failed.is_empty() {
             return Some(format!("{} is loaded beside the bridge", loaded.join(", ")));
         }
@@ -404,7 +433,7 @@ impl Supervisor {
             return Some("the bridge's code or the game changed since the bridge was built".to_string());
         }
         if let Some(installed) = self.host.installed_build() {
-            if answer["build"].text() != installed {
+            if ping.build != installed {
                 return Some("the game is running an older build of the bridge than the one installed".to_string());
             }
         }
@@ -507,6 +536,7 @@ impl Supervisor {
         }
     }
 
+    /// Stop the game and start it again (`why` goes to the log), then wait for the bridge.
     pub fn restart(&mut self, why: &str) -> Result<(), Interrupted> {
         self.restarts += 1;
         log_warning!(LOG, "restart #{}: {}", self.restarts, why);
@@ -546,6 +576,18 @@ impl Supervisor {
             }
         }
     }
+}
+
+/// The bridge's ping, as far as the supervisor reads it.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Ping {
+    /// the mods the game has loaded, by id
+    #[serde(deserialize_with = "base::lenient::strings")]
+    mods: Vec<String>,
+    /// the build of the bridge the game runs
+    #[serde(deserialize_with = "base::lenient::text")]
+    build: String,
 }
 
 #[cfg(test)]

@@ -5,11 +5,11 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::Pos;
 
+/// The log of the island tasks.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.isle");
 
 /// Presses of a counter that bring no shop up before it is left (its keeper is away).
@@ -28,21 +28,30 @@ pub enum At {
     Tile(Pos),
 }
 
+/// A visit to a counter that sells things (a trader's), buying what is wanted of it.
 pub struct Stall {
+    /// what the visit is named in the log
     label: String,
+    /// the location of the counter
     place: String,
+    /// where the counter is pressed
     at: At,
     /// things to buy: (qualified id, how many)
     wants: Vec<(String, i64)>,
     /// and every recipe not yet known
     recipes: bool,
+    /// the walk to the counter
     goto: Option<GoTo>,
+    /// presses made on the counter
     presses: i64,
+    /// what was bought: the id and whether it was a recipe
     bought: Vec<String>,
+    /// the shop was shut with nothing left to buy, so the visit is over
     finished: bool,
 }
 
 impl Stall {
+    /// A visit to a counter of a place, to buy these things (and the recipes when asked).
     pub fn new(label: &str, place: &str, at: At, wants: Vec<(String, i64)>, recipes: bool) -> Stall {
         Stall { label: label.to_string(), place: place.to_string(), at, wants, recipes, goto: None, presses: 0, bought: Vec::new(), finished: false }
     }
@@ -50,28 +59,28 @@ impl Stall {
     /// The step for the shop's menu: the next thing to buy, or the menu shut when there is none.
     pub fn shop(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let menu = ctx.world.menu.as_ref().filter(|m| m.kind == "ShopMenu")?;
-        let stock = menu.raw["stock"].list();
+        let stock = &menu.stock;
         let fresh = |id: &str, recipe: bool, bought: &[String]| !bought.iter().any(|b| *b == format!("{id}:{recipe}"));
         let mut next: Option<(String, i64, bool)> = None;
         if self.recipes {
-            next = stock.iter().find(|e| e["recipe"].flag() && !e["known"].flag() && fresh(e["id"].s(), true, &self.bought)).map(|e| (e["id"].text(), 1, true));
+            next = stock.iter().find(|e| e.recipe && !e.known && fresh(e.id.as_str(), true, &self.bought)).map(|e| (e.id.clone(), 1, true));
         }
         // (a want named "name:<name>" is matched by the thing's name: the key to the town has no id of its own)
-        let is = |e: &serde_json::Value, id: &str| match id.strip_prefix("name:") {
-            Some(name) => e["name"].s() == name || e["display"].s() == name,
-            None => e["id"].s() == id,
+        let is = |e: &crate::world::StockEntry, id: &str| match id.strip_prefix("name:") {
+            Some(name) => e.name.as_str() == name || e.display.as_str() == name,
+            None => e.id.as_str() == id,
         };
         if next.is_none() {
-            next = self.wants.iter().find(|(id, _)| fresh(id, false, &self.bought) && stock.iter().any(|e| is(e, id) && !e["recipe"].flag())).map(|(id, n)| (id.clone(), *n, false));
+            next = self.wants.iter().find(|(id, _)| fresh(id, false, &self.bought) && stock.iter().any(|e| is(e, id) && !e.recipe)).map(|(id, n)| (id.clone(), *n, false));
             // (of a thing paid for in kind, no more than what is carried pays for: eleven troves asked for with the
             // geodes for three were refused altogether)
             if let Some((id, n, _)) = next.as_mut() {
-                if let Some(e) = stock.iter().find(|e| is(e, id) && !e["recipe"].flag() && !e["trade"].s().is_empty()) {
-                    let pay = e["trade"].s();
+                if let Some(e) = stock.iter().find(|e| is(e, id) && !e.recipe && !e.trade.is_empty()) {
+                    let pay = e.trade.as_str();
                     // (Mr. Qi's gems are a count the farmer has, not a thing carried: reckoned as none, three galaxy
                     // souls asked for with 123 gems in hand were not bought)
                     let carried = if pay == "(O)858" { ctx.progress.qi_gems } else { ctx.world.count(pay.rsplit(')').next().unwrap_or(pay)) };
-                    *n = (*n).min(carried / e["trade_count"].int().max(1));
+                    *n = (*n).min(carried / e.trade_count.max(1));
                 }
             }
             next = next.filter(|(_, n, _)| *n > 0);
@@ -112,7 +121,7 @@ impl Task for Stall {
         // (a counter that asks first what is wanted: the bookseller, once any book has been read, asks "buy, trade
         // or leave", and four presses that only ever met the question were "nobody at the counter", every visit)
         if let Some(menu) = ctx.world.menu.as_ref().filter(|m| m.kind != "ShopMenu" && m.responses.iter().any(|r| r.key == "Buy")) {
-            if menu.raw["opening"].flag() {
+            if menu.opening {
                 return Some(Step::Wait(0.2));
             }
             return Some(Step::act("answer", json!({ "key": "Buy" })));

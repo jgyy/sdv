@@ -8,16 +8,19 @@ const NEWS_EVERY: f64 = 3.0;
 /// Seconds between two looks for quests come within reach.
 const REACH_EVERY: f64 = 6.0;
 
+/// When the journal was last read and polled for quests within reach.
 #[derive(Default)]
 pub(super) struct Journal {
     /// when the journal was last read (the bot's clock)
     at: f64,
     /// when the journal was last looked at for quests that have come within reach, and which those were
     polled: f64,
+    /// the quests that were within reach at the last look (`None`: not looked yet)
     within_reach: Option<Vec<String>>,
 }
 
 impl Bot {
+    /// Read the journal's "!" (rewards and news) when it shows, and look for quests that have come within reach.
     pub(super) fn journal_news(&mut self, world: &World) -> Option<Step> {
         if !world.free() || !world.fishing.phase.is_empty() || self.day != world.clock.day_number() {
             return None;
@@ -31,8 +34,8 @@ impl Bot {
             return None;
         }
         self.journal.at = now;
-        let answer = self.act(&Action::bare("quest_rewards")).ok()?;
-        log_info!(LOG, "the journal's \"!\": {} read, {} claimed ({}g)", answer["read"].int(), answer["claimed"].int(), answer["gold"].int());
+        let answer: Rewards = crate::base::lenient::model(&self.act(&Action::bare("quest_rewards")).ok()?);
+        log_info!(LOG, "the journal's \"!\": {} read, {} claimed ({}g)", answer.read, answer.claimed, answer.gold);
         self.replan_quests(world);
         Some(Step::Wait(0.0))
     }
@@ -90,4 +93,19 @@ impl Bot {
             self.queue.push_front(task);
         }
     }
+}
+
+/// What claiming the journal's rewards answers.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Rewards {
+    /// quests read
+    #[serde(deserialize_with = "crate::base::lenient::int")]
+    read: i64,
+    /// rewards claimed
+    #[serde(deserialize_with = "crate::base::lenient::int")]
+    claimed: i64,
+    /// the gold they paid
+    #[serde(deserialize_with = "crate::base::lenient::int")]
+    gold: i64,
 }

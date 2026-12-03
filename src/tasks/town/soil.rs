@@ -15,6 +15,7 @@ use crate::tasks::{busy, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::map::{distance, Tile};
 use crate::world::{Pos, Tool};
 
+/// The log of the soil errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.soil");
 
 /// The elevator's stops gone to in turn (not the tens: a reward chest's room has no soil).
@@ -23,26 +24,35 @@ const FLOORS: [i64; 4] = [5, 15, 25, 35];
 const TIRED: f64 = 0.1;
 /// Stacks thrown out of a full pack in one afternoon, and the most such a stack may be worth.
 const DROPS: i64 = 8;
+/// The most gold a stack thrown out of a full pack may be worth.
 const CHEAP: i64 = 600;
 /// Blows at one tile before it is left.
 const BLOWS: i64 = 2;
 
+/// Hoe the Mines' soil floor after floor for what is buried in it.
 pub struct Soil {
+    /// the hour (hhmm) the hoeing ends
     until: i64,
+    /// the walk in hand
     goto: Option<GoTo>,
     /// tiles hoed (or given up) on the floor stood on, and the floor
     done: HashSet<Pos>,
+    /// the floor stood on
     on: String,
+    /// the tile being hoed and the blows struck at it
     blows: (Pos, i64),
     /// floors turned over, and tiles hoed in all
     floors: i64,
+    /// tiles hoed in all
     pub hoed: i64,
+    /// whether the floor is being left
     leaving: bool,
     /// stacks thrown out to make room
     dropped: i64,
 }
 
 impl Soil {
+    /// The errand until `until` (hhmm).
     pub fn new(until: i64) -> Soil {
         Soil { until, goto: None, done: HashSet::new(), on: String::new(), blows: ((0, 0), 0), floors: 0, hoed: 0, leaving: false, dropped: 0 }
     }
@@ -102,7 +112,11 @@ impl Task for Soil {
         // once), or what is worth more than a handful of gold)
         if w.free_slots() == 0 && !self.leaving && self.dropped < DROPS && w.player.can_move && !w.player.using_tool {
             let lacking = |i: &crate::world::Item| ctx.progress.museum.is_missing(&i.id);
-            if let Some(cheap) = w.items().filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && i.price > 0 && i.price * i.stack <= CHEAP && !lacking(i) && !i.is_seed()).min_by_key(|i| i.price * i.stack) {
+            if let Some(cheap) = w
+                .items()
+                .filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && i.price > 0 && i.price * i.stack <= CHEAP && !lacking(i) && !i.is_seed())
+                .min_by_key(|i| i.price * i.stack)
+            {
                 self.dropped += 1;
                 crate::log_info!(LOG, "the pack is full: the {} x{} makes way", cheap.name, cheap.stack);
                 return Step::act("trash", json!({"slots": [cheap.slot]}));
@@ -111,7 +125,13 @@ impl Task for Soil {
         let spent = w.clock.time >= self.until || tired || w.free_slots() == 0;
         if spent && !self.leaving {
             self.leaving = true;
-            let why = if w.clock.time >= self.until { "the hour" } else if tired { "tired, with nothing to eat" } else { "the pack is full" };
+            let why = if w.clock.time >= self.until {
+                "the hour"
+            } else if tired {
+                "tired, with nothing to eat"
+            } else {
+                "the pack is full"
+            };
             crate::log_info!(LOG, "the hoe is put up at {} ({why}): {} tiles of soil turned over on {} floors", w.clock.time, self.hoed, self.floors);
         }
         if !below {
@@ -160,7 +180,9 @@ impl Task for Soil {
         let taken: HashSet<Pos> = w.here.objects.iter().map(|o| (o.x, o.y)).collect();
         let soil: Vec<Pos> = (0..grid.h)
             .flat_map(|y| (0..grid.w).map(move |x| (x, y)))
-            .filter(|p| grid.diggable(p.0, p.1) && matches!(grid.at(p.0, p.1), Tile::Soil | Tile::Floor | Tile::Walkable) && w.here.dirt_at(p.0, p.1).is_none() && !taken.contains(p) && !self.done.contains(p))
+            .filter(|p| {
+                grid.diggable(p.0, p.1) && matches!(grid.at(p.0, p.1), Tile::Soil | Tile::Floor | Tile::Walkable) && w.here.dirt_at(p.0, p.1).is_none() && !taken.contains(p) && !self.done.contains(p)
+            })
             .collect();
         let dist = Distances::new(&grid, me, &Avoid::none());
         let Some((&at, _)) = dist.nearest_next_to(&soil, |p| *p) else {

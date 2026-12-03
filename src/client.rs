@@ -21,6 +21,7 @@ use serde_json::{json, Map, Value};
 
 use crate::base::{self, JsonExt};
 
+/// The port the bridge listens on unless its `config.json` says otherwise.
 pub const DEFAULT_PORT: u16 = 15540;
 
 /// The time spent waiting on the bridge since it was last read: (microseconds, requests, the slowest request, its
@@ -28,25 +29,21 @@ pub const DEFAULT_PORT: u16 = 15540;
 pub static WAITED: std::sync::Mutex<(u64, u64, String, u64)> = std::sync::Mutex::new((0, 0, String::new(), 0));
 
 /// The game (or the bridge inside it) is not answering.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{0}")]
 pub struct GameUnavailable(pub String);
-
-impl std::fmt::Display for GameUnavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for GameUnavailable {}
 
 /// One thing for the bridge to do: its name and named parameters (`walk` with `{"path": [[3, 4], [3, 5]]}`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
+    /// The bridge's name for the action (`walk`, `use_tool`, `buy` ...).
     pub name: String,
+    /// Its named parameters, as a JSON object.
     pub params: Value,
 }
 
 impl Action {
+    /// An action with these parameters.
     pub fn new(name: &str, params: Value) -> Self {
         Action { name: name.to_string(), params }
     }
@@ -77,9 +74,51 @@ impl std::fmt::Display for Action {
     }
 }
 
+/// What any answer of the bridge may carry besides what was asked for: whether it refused and why, whether the action
+/// did anything, the game's clocks, and the fishing minigame's next frame.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Answer {
+    /// "error" when the bridge refused
+    #[serde(deserialize_with = "base::lenient::string")]
+    pub status: String,
+    /// why it refused ("" when it did not)
+    #[serde(deserialize_with = "base::lenient::text")]
+    pub error: String,
+    /// whether the action did anything (none: the answer does not say)
+    #[serde(deserialize_with = "base::lenient::flag_opt")]
+    pub did: Option<bool>,
+    /// the game's count of time (120 units to a second of the bot's patience)
+    #[serde(deserialize_with = "base::lenient::int_opt")]
+    pub pulse: Option<i64>,
+    /// the game's frame counter
+    #[serde(deserialize_with = "base::lenient::int_opt")]
+    pub tick: Option<i64>,
+    /// the rod and the minigame after the action (a press of the rod answers with the minigame's next frame)
+    #[serde(deserialize_with = "base::lenient::opt")]
+    pub fishing: Option<crate::world::Fishing>,
+}
+
+impl Answer {
+    /// The common parts of an answer.
+    pub fn of(answer: &Value) -> Answer {
+        base::lenient::model(answer)
+    }
+
+    /// Did the bridge refuse?
+    pub fn refused(&self) -> bool {
+        self.status == "error" || !self.error.is_empty()
+    }
+}
+
 /// Did the bridge refuse the action?
 pub fn failed(answer: &Value) -> bool {
-    answer["status"].s() == "error" || answer.has("error")
+    Answer::of(answer).refused()
+}
+
+/// Why the bridge refused ("" when it did not).
+pub fn refusal(answer: &Value) -> String {
+    Answer::of(answer).error
 }
 
 /// What the bot needs of a game: the bridge's client, or a test's fake game.
@@ -89,9 +128,11 @@ pub trait Game {
     /// `POST /act`.
     fn act(&mut self, action: &Action) -> Result<Value, GameUnavailable>;
 
+    /// `GET /`: is the bridge up, and which build of it.
     fn ping(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/")
     }
+    /// `GET /state`: the clock, the player, the menu and the location in view.
     fn state(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/state")
     }
@@ -101,29 +142,38 @@ pub trait Game {
     fn state_after(&mut self, _units: i64) -> Option<Result<Value, GameUnavailable>> {
         None
     }
+    /// `GET /map`: a location's tiles, exits, actions and spots.
     fn map(&mut self, location: &str) -> Result<Value, GameUnavailable> {
         self.get(&format!("/map?location={}", base::url_quote(location)))
     }
+    /// `GET /graph`: every location's exits, for routes between them.
     fn graph(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/graph")
     }
+    /// `GET /npcs`: where the villagers are and their schedules for today.
     fn npcs(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/npcs")
     }
+    /// `GET /chests`: what the farm's chests hold.
     fn chests(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/chests")
     }
+    /// `GET /progress`: Perfection's parts, quests and the collections.
     fn progress(&mut self) -> Result<Value, GameUnavailable> {
         self.get("/progress")
     }
+    /// `GET /data?name=...`: one of the game's data tables (objects, crops, recipes ...).
     fn data(&mut self, name: &str) -> Result<Value, GameUnavailable> {
         self.get(&format!("/data?name={}", base::url_quote(name)))
     }
 }
 
+/// The HTTP client of the bridge mod running inside the game.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Client {
+    /// Where the bridge listens.
     pub host: String,
+    /// Its port.
     pub port: u16,
     /// seconds for connecting and for each read
     pub timeout: f64,
@@ -136,10 +186,12 @@ impl Default for Client {
 }
 
 impl Client {
+    /// A client of the bridge at `host:port`, giving up on a request after `timeout` seconds (0: never).
     pub fn new(host: &str, port: u16, timeout: f64) -> Self {
         Client { host: host.to_string(), port, timeout }
     }
 
+    /// Open a connection to the bridge, with the read and write timeouts set.
     fn connect(&self) -> std::io::Result<TcpStream> {
         let timeout = Duration::try_from_secs_f64(self.timeout).ok().filter(|t| !t.is_zero());
         let mut last = None;
@@ -192,6 +244,7 @@ impl Client {
         parse_response(&raw)
     }
 
+    /// Send a request and read the answer as JSON, tallying the time spent waiting for the game.
     fn request(&self, path: &str, body: Option<&Value>) -> Result<Value, GameUnavailable> {
         let data = body.map(|b| b.to_string().into_bytes());
         let began = std::time::Instant::now();
@@ -217,7 +270,7 @@ impl Client {
             out.entry("error").or_insert_with(|| json!(format!("HTTP {code}")));
             return Ok(Value::Object(out));
         }
-        if let Some(pulse) = parsed.as_ref().ok().and_then(|v| v["pulse"].as_i64()) {
+        if let Some(pulse) = parsed.as_ref().ok().and_then(|v| Answer::of(v).pulse) {
             base::set_pulse(pulse);
         }
         match parsed {
@@ -272,6 +325,7 @@ fn complete(raw: &[u8]) -> bool {
     }
 }
 
+/// Where `needle` first occurs in `hay`.
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }

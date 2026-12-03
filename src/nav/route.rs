@@ -4,49 +4,108 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::{lenient, JsonExt};
 use crate::data::calendar;
 use crate::world::map::distance;
 use crate::world::{Clock, Pos};
 
 /// One way out of a location.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Link {
+    /// the location it leads out of
     pub from: String,
-    /// the exit tile in `from`
+    /// the exit tile's column in `from`
     pub x: i64,
+    /// the exit tile's row in `from`
     pub y: i64,
+    /// the location it leads to
     pub to: String,
-    /// where the player arrives in `to`
+    /// the column the player arrives at in `to`
     pub tx: i64,
+    /// the row the player arrives at in `to`
     pub ty: i64,
     /// a door is used with the action button; a warp is walked onto
     pub door: bool,
+    /// opening time (hhmm)
     pub open: i64,
+    /// closing time (hhmm)
     pub close: i64,
     /// what to answer when using it asks where to (a minecart: the stop's name)
     pub answer: Option<String>,
 }
 
+/// An exit as `/graph` sends it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Exit {
+    /// the exit tile's column
+    #[serde(deserialize_with = "lenient::int")]
+    x: i64,
+    /// the exit tile's row
+    #[serde(deserialize_with = "lenient::int")]
+    y: i64,
+    /// the location it leads to
+    #[serde(deserialize_with = "lenient::text")]
+    to: String,
+    /// the column arrived at
+    #[serde(deserialize_with = "lenient::int")]
+    tx: i64,
+    /// the row arrived at
+    #[serde(deserialize_with = "lenient::int")]
+    ty: i64,
+    /// a door (used with the action button)
+    #[serde(deserialize_with = "lenient::flag")]
+    door: bool,
+    /// opening time (hhmm)
+    #[serde(deserialize_with = "lenient::int")]
+    open: i64,
+    /// closing time (hhmm)
+    #[serde(default = "lenient::n::<2600>", deserialize_with = "lenient::int")]
+    close: i64,
+    /// what to answer when it asks where to
+    #[serde(deserialize_with = "lenient::string_opt")]
+    answer: Option<String>,
+}
+
+/// `/graph` as the bridge sends it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Graph {
+    /// each location's exits, by the location's name
+    #[serde(deserialize_with = "exits")]
+    locations: Vec<(String, Vec<Exit>)>,
+}
+
+/// Each location's exits, in the order sent.
+fn exits<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Vec<Exit>)>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.entries().map(|(from, list)| (from.clone(), lenient::list(list).unwrap_or_default())).collect())
+}
+
 impl Link {
+    /// The exit tile.
     pub fn exit(&self) -> Pos {
         (self.x, self.y)
     }
 
+    /// The tile arrived at.
     pub fn arrival(&self) -> Pos {
         (self.tx, self.ty)
     }
 
+    /// Is it open at this time (hhmm)?
     pub fn open_at(&self, time: i64) -> bool {
         time >= self.open && time < self.close
     }
 }
 
 /// Every location's exits.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorldGraph {
+    /// each location's ways out, by the location's name
     pub links: HashMap<String, Vec<Link>>,
 }
 
@@ -63,44 +122,49 @@ pub fn leads_on(goal: &str, from: &str, through: &str) -> bool {
     // desert: from one to another, or out of one to the bus, the way is the desert's own sand. With the desert never
     // passed through, every walk begun in Sandy's shop had "no way out" and was left to the game's path follower)
     const IN_DESERT: [&str; 3] = ["SandyHouse", "SkullCave", "Club"];
-    !SPECIAL.contains(&through) || through == "WitchSwamp" && (goal == "WitchHut" || from == "WitchHut") || through == "Desert" && (IN_DESERT.contains(&from) || IN_DESERT.contains(&goal) && from == "Desert")
+    !SPECIAL.contains(&through)
+        || through == "WitchSwamp" && (goal == "WitchHut" || from == "WitchHut")
+        || through == "Desert" && (IN_DESERT.contains(&from) || IN_DESERT.contains(&goal) && from == "Desert")
 }
 
 impl WorldGraph {
+    /// Every location's exits as `/graph` sends them.
     pub fn parse(v: &Value) -> WorldGraph {
         let mut links: HashMap<String, Vec<Link>> = HashMap::new();
-        for (from, exits) in v["locations"].entries() {
+        for (from, exits) in lenient::model::<Graph>(v).locations {
             let list = links.entry(from.clone()).or_default();
-            for e in exits.list() {
+            for e in exits {
                 // (the minecart's stop in the quarry sets the farmer down in a pocket the quarry's stones wall in:
                 // "the Mountain" reached that way had no water to fish in and no way on, three days of four)
-                if e["answer"].as_str() == Some("Quarry") {
+                if e.answer.as_deref() == Some("Quarry") {
                     continue;
                 }
-                list.push(Link {
-                    from: from.clone(),
-                    x: e["x"].int(),
-                    y: e["y"].int(),
-                    to: e["to"].text(),
-                    tx: e["tx"].int(),
-                    ty: e["ty"].int(),
-                    // (the desert's bus home is asked, like a door, not walked into)
-                    door: e["door"].flag() || (from == "Desert" && e["to"].s() == "BusStop"),
-                    open: e["open"].int_or(0),
-                    close: e["close"].int_or(2600),
-                    answer: e["answer"].as_str().map(str::to_string),
-                });
+                // (the desert's bus home is asked, like a door, not walked into)
+                let door = e.door || (from == "Desert" && e.to == "BusStop");
+                list.push(Link { from: from.clone(), x: e.x, y: e.y, to: e.to, tx: e.tx, ty: e.ty, door, open: e.open, close: e.close, answer: e.answer });
             }
         }
         // the island's dock: its end asks "leave?" of whoever steps onto it, and the boat sails home to the back
         // room of Willy's shop. (No way leads the other way but the ticket bought there: the boat is a task.)
         if links.contains_key(crate::tasks::isle::DOCK) {
             let (x, y) = crate::tasks::isle::LEAVE_TILE;
-            links.entry(crate::tasks::isle::DOCK.to_string()).or_default().push(Link { from: crate::tasks::isle::DOCK.to_string(), x, y, to: crate::tasks::isle::BOAT_ROOM.to_string(), tx: 6, ty: 12, door: true, open: 0, close: 2600, answer: None });
+            links.entry(crate::tasks::isle::DOCK.to_string()).or_default().push(Link {
+                from: crate::tasks::isle::DOCK.to_string(),
+                x,
+                y,
+                to: crate::tasks::isle::BOAT_ROOM.to_string(),
+                tx: 6,
+                ty: 12,
+                door: true,
+                open: 0,
+                close: 2600,
+                answer: None,
+            });
         }
         WorldGraph { links }
     }
 
+    /// Add a way out of a location.
     pub fn add(&mut self, link: Link) {
         self.links.entry(link.from.clone()).or_default().push(link);
     }
@@ -110,6 +174,7 @@ impl WorldGraph {
         self.links.get(location).into_iter().flatten().any(|l| l.exit() == exit && calendar::festival_at(clock, &l.to))
     }
 
+    /// Does the graph have this location (as a start or as a place led to)?
     pub fn knows(&self, location: &str) -> bool {
         self.links.contains_key(location) || self.links.values().flatten().any(|l| l.to == location)
     }

@@ -2,30 +2,55 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::{lenient, JsonExt};
 use crate::world::item::bare;
 use crate::world::{Clock, Season, Weather};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The weather a fish bites in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FishWeather {
+    /// Only when it is dry.
     Sunny,
+    /// Only in rain (or snow).
     Rainy,
+    /// Any weather.
+    #[default]
     Both,
 }
 
+/// The weather a fish bites in, as the game's data names it (`sunny`, `rainy`, anything else: both).
+fn fish_weather<'de, D: Deserializer<'de>>(d: D) -> Result<FishWeather, D::Error> {
+    Ok(match Value::deserialize(d)?.s() {
+        "sunny" => FishWeather::Sunny,
+        "rainy" => FishWeather::Rainy,
+        _ => FishWeather::Both,
+    })
+}
+
 /// A place a fish bites, with the seasons it bites there (none: the fish's own seasons).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Haunt {
+    /// the location
+    #[serde(rename = "name", deserialize_with = "lenient::text")]
     pub location: String,
+    /// the seasons it bites there (none: the fish's own)
+    #[serde(deserialize_with = "crate::world::seasons")]
     pub seasons: Vec<Season>,
-    /// where the bobber must come down for it to bite at all (a goby: only at the foot of the forest's river), and
-    /// where the farmer must stand (a legend: on its own bank)
+    /// where the bobber must come down for it to bite at all (a goby: only at the foot of the forest's river)
+    #[serde(deserialize_with = "stretch_opt")]
     pub bobber: Option<Stretch>,
+    /// where the farmer must stand (a legend: on its own bank)
+    #[serde(deserialize_with = "stretch_opt")]
     pub player: Option<Stretch>,
-    /// the part of the place's water its kind keeps to, and the parts it keeps out of (a river's fish: not the lake)
+    /// the part of the place's water its kind keeps to (a river's fish: not the lake)
+    #[serde(deserialize_with = "stretch_opt")]
     pub within: Option<Stretch>,
+    /// the parts of the place's water it keeps out of
+    #[serde(deserialize_with = "stretches")]
     pub outside: Vec<Stretch>,
 }
 
@@ -37,11 +62,22 @@ pub fn on(s: &Stretch, p: crate::world::Pos) -> bool {
     p.0 >= s.0 && p.0 < s.0 + s.2 && p.1 >= s.1 && p.1 < s.1 + s.3
 }
 
+/// A stretch sent as `[x, y, w, h]`; `None` for anything else.
 fn stretch(v: &Value) -> Option<Stretch> {
     match v.list() {
         [x, y, w, h, ..] => Some((x.int(), y.int(), w.int(), h.int())),
         _ => None,
     }
+}
+
+/// A stretch that may not be there, as [`stretch`] reads one.
+fn stretch_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Stretch>, D::Error> {
+    Ok(stretch(&Value::deserialize(d)?))
+}
+
+/// A list of stretches, as [`stretch`] reads each (the rest skipped).
+fn stretches<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Stretch>, D::Error> {
+    Ok(Value::deserialize(d)?.list().iter().filter_map(stretch).collect())
 }
 
 impl Haunt {
@@ -56,31 +92,52 @@ impl Haunt {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// A fish: when, where and in what weather it bites.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FishInfo {
+    /// its bare id (the table's key)
+    #[serde(skip_deserializing)]
     pub id: String,
+    /// its name
+    #[serde(deserialize_with = "lenient::text")]
     pub name: String,
     /// 0..110: how hard the minigame is
+    #[serde(deserialize_with = "lenient::int")]
     pub difficulty: i64,
     /// mixed, dart, smooth, sinker, floater
+    #[serde(deserialize_with = "lenient::text")]
     pub behavior: String,
     /// (from, to) in hhmm
+    #[serde(deserialize_with = "lenient::tiles")]
     pub times: Vec<(i64, i64)>,
+    /// the seasons it bites in (none: all)
+    #[serde(deserialize_with = "crate::world::seasons")]
     pub seasons: Vec<Season>,
+    /// the weather it bites in
+    #[serde(deserialize_with = "fish_weather")]
     pub weather: FishWeather,
+    /// the fishing level it takes
+    #[serde(deserialize_with = "lenient::int")]
     pub min_level: i64,
     /// caught in crab pots, not with a rod
+    #[serde(deserialize_with = "lenient::flag")]
     pub trap: bool,
+    /// where it bites
+    #[serde(rename = "locations", deserialize_with = "lenient::list")]
     pub haunts: Vec<Haunt>,
     /// a legendary (one per save, a special spot)
+    #[serde(deserialize_with = "lenient::flag")]
     pub legendary: bool,
 }
 
 impl FishInfo {
+    /// Does it bite at this time (hhmm)?
     fn bites_at(&self, time: i64) -> bool {
         self.times.is_empty() || self.times.iter().any(|(a, b)| time >= *a && time < *b)
     }
 
+    /// Does it bite in this weather?
     fn bites_in(&self, weather: Weather) -> bool {
         match self.weather {
             FishWeather::Both => true,
@@ -89,6 +146,7 @@ impl FishInfo {
         }
     }
 
+    /// Does it bite at this haunt in this season (the haunt's seasons, else the fish's own)?
     pub fn haunt_season(&self, haunt: &Haunt, season: Season) -> bool {
         if haunt.seasons.is_empty() {
             self.seasons.is_empty() || self.seasons.contains(&season)
@@ -132,51 +190,23 @@ impl FishInfo {
 }
 
 /// Every fish, by bare id.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "lenient::Table<FishInfo>")]
 pub struct FishTable(pub HashMap<String, FishInfo>);
 
+impl From<lenient::Table<FishInfo>> for FishTable {
+    fn from(table: lenient::Table<FishInfo>) -> FishTable {
+        FishTable(table.0.into_iter().map(|(id, f)| (id.clone(), FishInfo { id, ..f })).collect())
+    }
+}
+
 impl FishTable {
+    /// The fish as the bridge sends them (an object of fish by bare id).
     pub fn parse(v: &Value) -> FishTable {
-        FishTable(
-            v.entries()
-                .map(|(id, f)| {
-                    let info = FishInfo {
-                        id: id.clone(),
-                        name: f["name"].text(),
-                        difficulty: f["difficulty"].int(),
-                        behavior: f["behavior"].text(),
-                        times: f["times"].list().iter().filter_map(|t| match t.list() {
-                            [a, b, ..] => Some((a.int(), b.int())),
-                            _ => None,
-                        }).collect(),
-                        seasons: f["seasons"].list().iter().filter_map(|s| Season::parse(s.s())).collect(),
-                        weather: match f["weather"].s() {
-                            "sunny" => FishWeather::Sunny,
-                            "rainy" => FishWeather::Rainy,
-                            _ => FishWeather::Both,
-                        },
-                        min_level: f["min_level"].int(),
-                        trap: f["trap"].flag(),
-                        legendary: f["legendary"].flag(),
-                        haunts: f["locations"]
-                            .list()
-                            .iter()
-                            .map(|h| Haunt {
-                                location: h["name"].text(),
-                                seasons: h["seasons"].list().iter().filter_map(|s| Season::parse(s.s())).collect(),
-                                bobber: stretch(&h["bobber"]),
-                                player: stretch(&h["player"]),
-                                within: stretch(&h["within"]),
-                                outside: h["outside"].list().iter().filter_map(stretch).collect(),
-                            })
-                            .collect(),
-                    };
-                    (id.clone(), info)
-                })
-                .collect(),
-        )
+        lenient::model(v)
     }
 
+    /// A fish by its id (qualified or bare).
     pub fn get(&self, id: &str) -> Option<&FishInfo> {
         self.0.get(bare(id))
     }

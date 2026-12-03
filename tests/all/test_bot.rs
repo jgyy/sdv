@@ -108,7 +108,10 @@ fn the_seeds_carried_are_planted_first() {
 #[test]
 #[ignore]
 fn debug_trace() {
-    sdvbot::logging::configure(sdvbot::logging::Level::Debug, vec![sdvbot::logging::Handler { sink: sdvbot::logging::Sink::Stderr, level: sdvbot::logging::Level::Debug, format: "%(levelname)s %(name)s: %(message)s".to_string() }]);
+    sdvbot::logging::configure(
+        sdvbot::logging::Level::Debug,
+        vec![sdvbot::logging::Handler { sink: sdvbot::logging::Sink::Stderr, level: sdvbot::logging::Level::Debug, format: "%(levelname)s %(name)s: %(message)s".to_string() }],
+    );
     let game = Rc::new(RefCell::new(FakeGame::new()));
     let mut b = bot(&game, None);
     b.step_limit = Some(30000);

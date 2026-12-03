@@ -127,7 +127,9 @@ impl Bot {
             let home = matches!(here.as_str(), "Farm" | "FarmHouse");
             let short = !home && task.place().is_some_and(|p| !matches!(p.as_str(), "Farm" | "FarmHouse")) && task.wants().iter().any(|(id, n)| world.count(id) < *n);
             let steps = if short && steps < crate::nav::travel::NO_WAY {
-                let leg = |maps: &mut Maps, game: &mut dyn Game, from: &str, from_pos: Pos, to: &str| maps.way(game, from, from_pos, &crate::nav::travel::Goal::location(to), at, &|_| true).ok().flatten().map(|w| w.steps);
+                let leg = |maps: &mut Maps, game: &mut dyn Game, from: &str, from_pos: Pos, to: &str| {
+                    maps.way(game, from, from_pos, &crate::nav::travel::Goal::location(to), at, &|_| true).ok().flatten().map(|w| w.steps)
+                };
                 let there = leg(&mut self.maps, &mut *self.game.borrow_mut(), &here, pos, "Farm");
                 let back = task.place().and_then(|p| leg(&mut self.maps, &mut *self.game.borrow_mut(), "Farm", FARM_GATE, &p));
                 there.zip(back).map_or(steps, |(a, b)| (a + b).max(steps))
@@ -187,6 +189,10 @@ impl Bot {
             // (the island's day waits for the animals alone: its chores are the evening's, or the volcano, the day's
             // whole point, is climbed for four hours of an afternoon. Not in a season's first days: the sowing is first)
             let foremost = task.foremost() && !(if task.name() == "a day on the island" && world.clock.day > crate::plan::farming::SOWING_DAYS { animals_only } else { animals_wait });
+            // (and only once setting off now brings the farmer to its door about as it opens: before that the farm's
+            // round and the errands near at hand go first. Foremost from half past six, the day on the island waited
+            // at the beach for Willy's nine o'clock door every island morning)
+            let foremost = foremost && wait <= FOREMOST_LEAD;
             let shuts = (urgent && task.start_by() == task.deadline()) || foremost;
             // (a shop that will have shut by the time the walk there is done is not walked to: from Robin's at ten to
             // four, Willy's counter an hour and ten minutes off was set out for, and reached as it shut at five)
@@ -219,7 +225,17 @@ impl Bot {
                 cost
             };
             costs.push(format!("{}={}", task.name().chars().take(24).collect::<String>(), steps));
-            let class = if shuts { 0 } else if first { 1 } else if urgent { 2 } else if quest { 3 } else { 4 };
+            let class = if shuts {
+                0
+            } else if first {
+                1
+            } else if urgent {
+                2
+            } else if quest {
+                3
+            } else {
+                4
+            };
             stops.push(Stop { i, class, steps, place: task.place(), spot, stands, quest, by, name: task.name() });
             if best.is_none_or(|(b, _)| key < b) {
                 best = Some((key, i));
@@ -252,12 +268,21 @@ impl Bot {
 
 /// Who must be behind the counter for an errand at a shop: (the shop's location, its keeper, where the keeper
 /// stands at the counter). Pierre and Gus live in their shops: a stop in a back room is not one at the counter.
-const KEEPERS: [(&str, &str, Pos); 6] = [("SeedShop", "Pierre", (4, 17)), ("FishShop", "Willy", (5, 4)), ("Blacksmith", "Clint", (3, 13)), ("AnimalShop", "Marnie", (12, 14)), ("ScienceHouse", "Robin", (8, 18)), ("Saloon", "Gus", (12, 18))];
+const KEEPERS: [(&str, &str, Pos); 6] = [
+    ("SeedShop", "Pierre", (4, 17)),
+    ("FishShop", "Willy", (5, 4)),
+    ("Blacksmith", "Clint", (3, 13)),
+    ("AnimalShop", "Marnie", (12, 14)),
+    ("ScienceHouse", "Robin", (8, 18)),
+    ("Saloon", "Gus", (12, 18)),
+];
 /// Tiles from that spot a stop still counts as at the counter.
 const AT_COUNTER: i64 = 4;
 /// Minutes a keeper takes to reach the counter from elsewhere, and how long before that an errand sets off for it.
 const KEEPER_WALK: i64 = 30;
-const KEEPER_EARLY: i64 = 30;
+/// (Ten: thirty let the farmer stand at the Saloon's counter from ten past twelve until Gus came in at half past;
+/// the user's rule is never more than ten minutes on one tile with nothing done.)
+const KEEPER_EARLY: i64 = 10;
 
 /// The spans (hhmm) a villager spends in `place` today, by the stops of their schedule: from a stop there (a while
 /// after it, when they come from elsewhere) until the next stop somewhere else.
@@ -289,10 +314,10 @@ fn keeper_spans(maps: &mut Maps, game: &mut dyn Game, task: &dyn Task) -> Option
             return None;
         }
         let all = maps.npcs(game, 300.0).ok()?;
-        let me = all["npcs"].list().iter().find(|n| n["name"].s() == *keeper)?.clone();
+        let me = all.get(keeper)?;
         // (a stop in the shop but away from its counter reads as a stop elsewhere)
-        let near = |e: &Value| (e[2].int() - counter.0).abs().max((e[3].int() - counter.1).abs()) <= AT_COUNTER;
-        let stops: Vec<(i64, String)> = me["schedule"].list().iter().map(|e| (e[0].int(), if e[1].s() == place && !near(e) { format!("{place} (back)") } else { e[1].text() })).collect();
+        let near = |at: &Pos| (at.0 - counter.0).abs().max((at.1 - counter.1).abs()) <= AT_COUNTER;
+        let stops: Vec<(i64, String)> = me.schedule.iter().map(|(time, at_place, at)| (*time, if *at_place == place && !near(at) { format!("{place} (back)") } else { at_place.clone() })).collect();
         (!stops.is_empty()).then(|| spans_in(&stops, &place))
     }
 }
@@ -305,20 +330,27 @@ struct Stop {
     class: u8,
     /// the walk to it from here
     steps: i64,
+    /// the location it is done in
     place: Option<String>,
+    /// the tile it is done at, when it has one
     spot: Option<Pos>,
     /// where it leaves the farmer standing, in its place
     stands: Option<Pos>,
+    /// whether it is for a quest
     quest: bool,
+    /// the hhmm time it has to be done by, if it has one
     by: Option<i64>,
+    /// the name of its task
     name: String,
 }
 
 /// Errands a round is worked out for at most (every order of them is weighed), and the fewest worth it.
 const TOUR_MOST: usize = 8;
+/// Fewest errands a round is worked out for.
 const TOUR_LEAST: usize = 3;
 /// Minutes an errand is taken to last when a round is timed; what an errand reached after its hour counts as, in steps.
 const AT_ERRAND: i64 = 15;
+/// Steps an errand that cannot be reached, or is reached too late, counts as.
 const LOST: i64 = 5000;
 
 /// Every order of the stops still to make, weighed: the steps walked (and half the walk home after the last), an
@@ -468,7 +500,11 @@ impl Bot {
         if self.mem.given_up(&far) {
             return;
         }
-        let near = world.here.npc(&visit.npc).and_then(|n| self.maps.grid(&mut *self.game.borrow_mut(), &here).ok().and_then(|grid| crate::nav::path_next_to(&grid, world.player.pos(), (n.x, n.y), &crate::nav::Avoid::none()))).is_some_and(|(path, _, _)| path.len() as i64 <= crate::tasks::social::PASSING * 3);
+        let near = world
+            .here
+            .npc(&visit.npc)
+            .and_then(|n| self.maps.grid(&mut *self.game.borrow_mut(), &here).ok().and_then(|grid| crate::nav::path_next_to(&grid, world.player.pos(), (n.x, n.y), &crate::nav::Avoid::none())))
+            .is_some_and(|(path, _, _)| path.len() as i64 <= crate::tasks::social::PASSING * 3);
         if !near {
             self.mem.failed(&far, 1);
             return;
@@ -502,7 +538,16 @@ impl Bot {
             return;
         }
         let name = task.name();
-        if task.fishes() || !world.free() || world.free_slots() <= 1 || world.here.farm || world.player.location == "Greenhouse" || world.here.mine_level > 0 || world.clock.festival.is_some() || name.starts_with("forage") || name.starts_with("go to bed") {
+        if task.fishes()
+            || !world.free()
+            || world.free_slots() <= 1
+            || world.here.farm
+            || world.player.location == "Greenhouse"
+            || world.here.mine_level > 0
+            || world.clock.festival.is_some()
+            || name.starts_with("forage")
+            || name.starts_with("go to bed")
+        {
             return;
         }
         let here = world.player.location.clone();
@@ -546,8 +591,11 @@ pub(super) fn block_cap(later: &[Box<dyn Task>]) -> Option<i64> {
 /// The farm's own round, by the names its errands begin with: done before anything else.
 /// Until then the day's great errand waits for the morning's chores.
 const CHORES_HOLD: i64 = 1000;
+/// Minutes of waiting at its door within which the day's great errand is set off for before anything else.
+const FOREMOST_LEAD: i64 = 15;
 /// (And the greenhouse's fruit: left to its turn among the day's errands it was never reached on an island day.)
-pub(super) const FARM_FIRST: [&str; 9] = ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for", "tend the animals", "pick the fruit", "look after the family", "put on the best"];
+pub(super) const FARM_FIRST: [&str; 9] =
+    ["chores", "read the mail", "tend the machines", "watch the Queen", "pack for", "tend the animals", "pick the fruit", "look after the family", "put on the best"];
 
 /// How long before its hour a morning shop's errand sets off (hhmm): the town's errands are walked to and waited for
 /// at their doors before the day's long block begins. (Begun first, a trip down the Mines was cut at two for the
@@ -585,7 +633,6 @@ pub(super) fn too_early(task: &dyn Task, now: i64) -> bool {
     // (the journal's rounds of visits keep to their hour: before it people are behind their doors)
     task.not_before().is_some_and(|at| now < at - if at <= 900 && !task.for_quest() { MORNING_EARLY } else { ERRAND_EARLY })
 }
-
 
 #[cfg(test)]
 mod tests {

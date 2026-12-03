@@ -10,9 +10,11 @@ use crate::tasks::upkeep::{Fetch, Tidy};
 use crate::tasks::{Sequence, Task};
 use crate::world::World;
 
+/// The craft the order asks for, the Solar Panel.
 const PANEL: &str = "Solar Panel";
 /// Plants wanted under the glass (the bed holds 114 beside its sprinklers), and ripe ones before the order is taken.
 pub const PLANTS: i64 = 112;
+/// Ripe plants counted before the order is taken.
 pub const RIPE: i64 = 104;
 
 /// A number the bridge sends as a flag: "taroSown57" -> 57.
@@ -38,6 +40,7 @@ pub fn ripe(progress: &Progress) -> bool {
     count(progress, "taroReady") >= RIPE
 }
 
+/// The errands that grow the plants for the Solar Panel order.
 pub fn errands(w: &World, all: &World, progress: &Progress, keep: &Keep) -> Vec<Box<dyn Task>> {
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     if !wanted(progress) {
@@ -52,7 +55,10 @@ pub fn errands(w: &World, all: &World, progress: &Progress, keep: &Keep) -> Vec<
     // the order. A bed of thirty-four ripe for a year, and the bin never had a taro root)
     let poi = progress.cooking.is_missing("Poi") && progress.known_cooking.iter().any(|r| r == "Poi");
     if (progress.shipped.is_missing(TARO) || poi) && count(progress, "taroReady") > 0 && all.count(TARO) < 4 {
-        out.push(Box::new(Sequence { label: "pick a little of the greenhouse's taro".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(Glass::reap(TARO_BED).at_most(6))] }));
+        out.push(Box::new(Sequence {
+            label: "pick a little of the greenhouse's taro".to_string(),
+            tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(Glass::reap(TARO_BED).at_most(6))],
+        }));
     }
     // tubers at hand and the bed not full: sprinklers set, the bed hoed and sown
     let sown = count(progress, "taroSown");
@@ -62,7 +68,10 @@ pub fn errands(w: &World, all: &World, progress: &Progress, keep: &Keep) -> Vec<
         if sprinklers > 0 {
             needs.push((crate::world::item::bare(SPRINKLER).to_string(), sprinklers));
         }
-        out.push(Box::new(Sequence { label: "sow the greenhouse with taro".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(Fetch::optional(needs)), Box::new(Glass::sow(TARO_BED))] }));
+        out.push(Box::new(Sequence {
+            label: "sow the greenhouse with taro".to_string(),
+            tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(Fetch::optional(needs)), Box::new(Glass::sow(TARO_BED))],
+        }));
     }
     out
 }
@@ -87,7 +96,10 @@ pub fn berries(w: &World, all: &World, progress: &Progress, keep: &Keep) -> Vec<
     let sown = count(progress, "berrySown");
     if wanted && sown < BERRIES && all.count(BERRY_SEED) > 0 && w.tool(crate::world::Tool::Hoe).is_some() && w.clock.time < 1800 {
         let needs = vec![(crate::world::item::bare(BERRY_SEED).to_string(), (BERRIES - sown).min(all.count(BERRY_SEED)))];
-        out.push(Box::new(Sequence { label: "sow the greenhouse with strawberries".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(Fetch::optional(needs)), Box::new(Glass::sow(BERRY_BED))] }));
+        out.push(Box::new(Sequence {
+            label: "sow the greenhouse with strawberries".to_string(),
+            tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(Fetch::optional(needs)), Box::new(Glass::sow(BERRY_BED))],
+        }));
     }
     out
 }
@@ -96,25 +108,30 @@ pub fn berries(w: &World, all: &World, progress: &Progress, keep: &Keep) -> Vec<
 /// by hand until iridium sprinklers stand on the bed, and picked). The museum's ancient seed gives the first plant; the
 /// seed makers make more of its fruit.
 pub fn ancient(w: &World, all: &World, progress: &Progress, keep: &Keep, mem: &crate::tasks::Memory) -> Vec<Box<dyn Task>> {
-    use crate::tasks::town::glass::{FillCan, ANCIENT_BED, ANCIENT_KEY};
+    use crate::tasks::town::glass::{FillCan, ANCIENT_BED, ANCIENT_FULL, ANCIENT_KEY};
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     if !progress.built.iter().any(|b| b == "Greenhouse") || w.clock.time >= 1800 {
         return out;
     }
-    let seed = crate::world::item::bare(ANCIENT_BED.seed);
+    // (the lower rows too while nothing else is grown or wanted there: the raccoons' strawberries, the solar panel's
+    // taro)
+    let berries = crate::tasks::home::raccoon::wants(&progress.extra).iter().any(|(id, _)| id == STRAWBERRY || id.ends_with(&format!(":{STRAWBERRY}")));
+    let lower_busy = berries || count(progress, "berrySown") > 0 || count(progress, "taroSown") > 0 || all.count(TUBER) > 0;
+    let bed = if lower_busy { ANCIENT_BED } else { ANCIENT_FULL };
+    let seed = crate::world::item::bare(bed.seed);
     let seeds = all.count(seed);
     let planted = mem.recall(ANCIENT_KEY).as_i64().unwrap_or(0);
     if seeds == 0 && planted == 0 {
         return out;
     }
-    let (x0, y0, x1, y1) = ANCIENT_BED.rect;
-    let room = ((x1 - x0 + 1) * (y1 - y0 + 1) - ANCIENT_BED.sprinklers.len() as i64 - planted).max(0);
+    let (x0, y0, x1, y1) = bed.rect;
+    let room = ((x1 - x0 + 1) * (y1 - y0 + 1) - bed.sprinklers.len() as i64 - planted).max(0);
     let take = seeds.min(room);
     let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(keep.clone(), 2)), Box::new(FillCan::new())];
     if take > w.count(seed) {
         tasks.push(Box::new(Fetch::optional(vec![(seed.to_string(), take)])));
     }
-    tasks.push(Box::new(Glass::tend(ANCIENT_BED).noting(ANCIENT_KEY)));
+    tasks.push(Box::new(Glass::tend(bed).noting(ANCIENT_KEY)));
     out.push(Box::new(Sequence { label: "tend the greenhouse's ancient fruit".to_string(), tasks }));
     out
 }

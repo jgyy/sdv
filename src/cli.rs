@@ -1,16 +1,21 @@
 //! The command line.
 //!
 //! ```text
-//! sdvbot [OPTIONS]            play forever (launching the game as needed)
-//! sdvbot status               Perfection, part by part, from the running game
-//! sdvbot install-mod          build the bridge and install it into the game's Mods folder
-//! sdvbot service ACTION       install | status | start | stop | enable | disable the systemd user service
-//! sdvbot route ...            simulate walks on the running game's maps
+//! sdvbot [OPTIONS] [run]                      play forever (launching the game as needed)
+//! sdvbot status                               Perfection, part by part, from the running game
+//! sdvbot install-mod                          build the bridge and install it into the game's Mods folder
+//! sdvbot service ACTION                       install | status | start | stop | enable | disable the systemd user service
+//! sdvbot route [FROM TO | order START STOP..] simulate walks on the running game's maps
+//! sdvbot keep | gifts | blocks | achievements what the planner makes of the running game
+//! sdvbot agenda [all]                         the season's agenda: today's, or every season's first day
+//! sdvbot seeds [SEASON DAY GOLD TILES]        what would be bought at Pierre's
 //! ```
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+
+use clap::{ArgAction, Parser, Subcommand};
 
 use crate::awake::KeepAwake;
 use crate::base;
@@ -20,155 +25,189 @@ use crate::data::perfection::Progress;
 use crate::logging::{self, Handler, Level, RotatingFile, Sink};
 use crate::supervisor::{self, RealHost, Supervisor, SupervisorArgs};
 
-pub const HELP: &str = "\
-sdvbot: plays Stardew Valley around the clock, working towards 100% Perfection.
-
-usage:
-  sdvbot [OPTIONS]          play forever, launching and restarting the game as needed
-  sdvbot status             show Perfection, part by part, from the running game
-  sdvbot install-mod        build the bridge mod and install it into the game's Mods folder
-  sdvbot service ACTION     install | status | start | stop | enable | disable (systemd user service)
-  sdvbot keep               what the backpack rules make of the running game's pack (sell, store, trash)
-  sdvbot seeds [SEASON DAY GOLD TILES]
-                            what would be bought at Pierre's (today, or on that day with that purse and plot)
-  sdvbot route [A B | order A B C ...]
-                            simulate walks on the running game's maps (old routes against true-cost ones)
-
-options:
-  --days N                  stop after N more in-game days
-  --save NAME               the save folder to load (default: the first one the title screen lists)
-  --farmer NAME             the farmer's name for a new farm (default: a random man's name, a woman's with --female)
-  --female                  a new farm's farmer is a woman (default: a man)
-  --farm NAME               the farm's name for a new farm (default: Ferris)
-  --no-launch               never start or stop the game (start it yourself, with SMAPI)
-  --no-heal                 never rebuild the bridge mod by itself
-  --launch-cmd CMD          how to start the game (default: SMAPI in the game folder, else steam -applaunch 413150)
-  --game-dir DIR            the game's folder (default: $SDV_GAME_DIR or Steam's)
-  --no-tuning               always play the planner's default settings
-  --stuck-timeout SECONDS   seconds without any change before the bot counts as stuck (default: 240)
-  --farm-speed N            the same on the farm itself (default: 60, as everywhere)
-  --speed N                 run the game up to N times faster than normal (default: 60; 1 is normal speed). The
-                            game and the bot keep in step, so the bot plays the same at any speed; how fast the
-                            game really runs is up to the machine
-  --fps N                   pictures drawn a second (default: the screen's own refresh rate; the game's updates
-                            do not depend on it)
-  --host HOST, --port PORT  where the bridge listens (default: 127.0.0.1:15540)
-  --log-dir DIR             logs and what is learned (default: ~/.local/state/sdvbot)
-  -v, --verbose             log every action
-  -h, --help                this text
-";
-
-#[derive(Clone, Debug, PartialEq)]
+/// The command line: what to do, and how the bot plays (the options go before or after the subcommand).
+#[derive(Parser, Clone, Debug, PartialEq)]
+#[command(name = "sdvbot", version, about = "Plays Stardew Valley around the clock, working towards 100% Perfection.", long_about = None)]
 pub struct Args {
-    pub command: String,
-    pub rest: Vec<String>,
+    /// What to do (default: play)
+    #[command(subcommand)]
+    pub command: Option<Command>,
+    /// Stop after N more in-game days
+    #[arg(long, global = true, value_name = "N")]
     pub days: Option<i64>,
+    /// The save folder to load (default: the first one the title screen lists)
+    #[arg(long, global = true, value_name = "NAME")]
     pub save: Option<String>,
+    /// The farmer's name for a new farm (default: a random man's name, a woman's with --female)
+    #[arg(long, global = true, value_name = "NAME", default_value = "")]
     pub farmer: String,
+    /// The farm's name for a new farm
+    #[arg(long, global = true, value_name = "NAME", default_value = "Ferris")]
     pub farm: String,
+    /// A new farm's farmer is a woman (default: a man)
+    #[arg(long, global = true)]
     pub female: bool,
+    /// Start and stop the game (off with --no-launch: start it yourself, with SMAPI)
+    #[arg(long = "no-launch", global = true, action = ArgAction::SetFalse)]
     pub launch: bool,
+    /// Rebuild the bridge mod by itself (off with --no-heal)
+    #[arg(long = "no-heal", global = true, action = ArgAction::SetFalse)]
     pub heal: bool,
+    /// How to start the game (default: SMAPI in the game folder, else steam -applaunch 413150)
+    #[arg(long, global = true, value_name = "CMD")]
     pub launch_cmd: Option<String>,
+    /// The game's folder (default: $SDV_GAME_DIR or Steam's)
+    #[arg(long, global = true, value_name = "DIR", default_value_os_t = supervisor::default_game_dir())]
     pub game_dir: PathBuf,
+    /// Draw the planner's settings by Thompson sampling (off with --no-tuning: always the defaults)
+    #[arg(long = "no-tuning", global = true, action = ArgAction::SetFalse)]
     pub tune: bool,
+    /// Seconds without any change before the bot counts as stuck
+    #[arg(long, global = true, value_name = "SECONDS", default_value_t = 240.0)]
     pub stuck_timeout: f64,
+    /// Run the game up to N times faster than normal (1 is normal speed). The game and the bot keep in step, so the
+    /// bot plays the same at any speed; how fast the game really runs is up to the machine
+    #[arg(long, global = true, value_name = "N", default_value_t = 60.0, value_parser = speed)]
     pub speed: f64,
+    /// The same on the farm itself
+    #[arg(long, global = true, value_name = "N", default_value_t = 60.0, value_parser = farm_speed)]
     pub farm_speed: f64,
+    /// Pictures drawn a second (0: the screen's own refresh rate; the game's updates do not depend on it)
+    #[arg(long, global = true, value_name = "N", default_value_t = 0)]
     pub fps: i64,
+    /// Where the bridge listens
+    #[arg(long, global = true, default_value = "127.0.0.1")]
     pub host: String,
+    /// The bridge's port
+    #[arg(long, global = true, default_value_t = DEFAULT_PORT)]
     pub port: u16,
+    /// Logs and what is learned
+    #[arg(long, global = true, value_name = "DIR", default_value_os_t = base::default_state_dir())]
     pub log_dir: PathBuf,
+    /// Log every action
+    #[arg(short, long, global = true)]
     pub verbose: bool,
 }
 
-impl Default for Args {
-    fn default() -> Self {
-        Args {
-            command: "run".to_string(),
-            rest: Vec::new(),
-            days: None,
-            save: None,
-            farmer: String::new(),
-            farm: "Ferris".to_string(),
-            female: false,
-            launch: true,
-            heal: true,
-            launch_cmd: None,
-            game_dir: supervisor::default_game_dir(),
-            tune: true,
-            stuck_timeout: 240.0,
-            speed: 60.0,
-            farm_speed: 60.0,
-            fps: 0,
-            host: "127.0.0.1".to_string(),
-            port: DEFAULT_PORT,
-            log_dir: base::default_state_dir(),
-            verbose: false,
+/// What the program is asked to do.
+#[derive(Subcommand, Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Play forever, launching and restarting the game as needed (the default)
+    Run,
+    /// Show Perfection, part by part, from the running game
+    Status,
+    /// Build the bridge mod and install it into the game's Mods folder
+    InstallMod,
+    /// Install, start, stop, enable or disable the systemd user service
+    Service {
+        /// What to do with the service
+        #[command(subcommand)]
+        action: crate::service::ServiceAction,
+    },
+    /// Simulate walks on the running game's maps: one walk, a round of stops, or every pair of the usual stops
+    Route(RouteArgs),
+    /// What the backpack rules make of the running game's pack (sell, store, trash)
+    Keep,
+    /// The gifts the villagers would be given today
+    Gifts,
+    /// The season's agenda: today's, or every season's first day
+    Agenda {
+        /// `all`: every season's first day instead of today
+        #[arg(value_enum)]
+        scope: Option<AgendaScope>,
+    },
+    /// Every achievement still to earn, with how far it has got
+    Achievements,
+    /// The activity blocks the planner would weigh now
+    Blocks,
+    /// What would be bought at Pierre's: today, or on another day with another purse and plot
+    Seeds(SeedsArgs),
+}
+
+/// `sdvbot route`: what to simulate (nothing: every pair of the usual stops).
+#[derive(clap::Args, Clone, Debug, PartialEq)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct RouteArgs {
+    /// A round of stops instead of one walk
+    #[command(subcommand)]
+    pub order: Option<RouteOrder>,
+    /// Where the walk starts (a location, or `Location:x,y`)
+    #[arg(requires = "to")]
+    pub from: Option<String>,
+    /// Where it ends
+    pub to: Option<String>,
+}
+
+/// `sdvbot route order`: a round of stops.
+#[derive(Subcommand, Clone, Debug, PartialEq)]
+pub enum RouteOrder {
+    /// The stops in the order given against the shortest order, from a start
+    Order {
+        /// Where the round starts
+        start: String,
+        /// The stops (two at least)
+        #[arg(required = true, num_args = 2..)]
+        stops: Vec<String>,
+    },
+}
+
+impl RouteArgs {
+    /// The simulator's question.
+    fn query(&self) -> crate::nav::sim::RouteQuery {
+        use crate::nav::sim::RouteQuery;
+        match (&self.order, &self.from, &self.to) {
+            (Some(RouteOrder::Order { start, stops }), _, _) => RouteQuery::Order(std::iter::once(start.clone()).chain(stops.iter().cloned()).collect()),
+            (None, Some(from), Some(to)) => RouteQuery::Pair(from.clone(), to.clone()),
+            _ => RouteQuery::All,
         }
     }
 }
 
-/// Read the command line; `Err` holds the message for a line that cannot be read (or the help text).
-pub fn parse(argv: &[String]) -> Result<Args, String> {
-    let mut a = Args::default();
-    let mut i = 0;
-    let mut command_seen = false;
-    while i < argv.len() {
-        let word = argv[i].as_str();
-        i += 1;
-        let (flag, inline) = match word.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
-            _ => (word, None),
-        };
-        let mut value = |name: &str| -> Result<String, String> {
-            if let Some(v) = inline.clone() {
-                return Ok(v);
-            }
-            let v = argv.get(i).cloned().ok_or_else(|| format!("{name} needs a value"))?;
-            i += 1;
-            Ok(v)
-        };
-        let number = |name: &str, v: String| -> Result<f64, String> { v.parse::<f64>().map_err(|_| format!("{name}: not a number: {v}")) };
-        match flag {
-            "-h" | "--help" | "help" if !command_seen || flag != "help" => return Err(HELP.to_string()),
-            "--days" => a.days = Some(number("--days", value("--days")?)? as i64),
-            "--save" => a.save = Some(value("--save")?),
-            "--farmer" => a.farmer = value("--farmer")?,
-            "--farm" => a.farm = value("--farm")?,
-            "--female" => a.female = true,
-            "--no-launch" => a.launch = false,
-            "--no-heal" => a.heal = false,
-            "--launch-cmd" => a.launch_cmd = Some(value("--launch-cmd")?),
-            "--game-dir" => a.game_dir = PathBuf::from(value("--game-dir")?),
-            "--no-tuning" => a.tune = false,
-            "--stuck-timeout" => a.stuck_timeout = number("--stuck-timeout", value("--stuck-timeout")?)?,
-            "--speed" => {
-                let n = number("--speed", value("--speed")?)?;
-                if !(1.0..=100.0).contains(&n) {
-                    return Err(format!("--speed: between 1 and 100, not {n}"));
-                }
-                a.speed = n;
-            }
-            "--farm-speed" => a.farm_speed = number("--farm-speed", value("--farm-speed")?)?.clamp(1.0, 100.0),
-            "--fps" => a.fps = number("--fps", value("--fps")?)? as i64,
-            "--host" => a.host = value("--host")?,
-            "--port" => a.port = number("--port", value("--port")?)? as u16,
-            "--log-dir" => a.log_dir = PathBuf::from(value("--log-dir")?),
-            "-v" | "--verbose" => a.verbose = true,
-            f if f.starts_with('-') && !command_seen => return Err(format!("unknown option {f}\n\n{HELP}")),
-            _ if !command_seen && matches!(word, "run" | "status" | "install-mod" | "service" | "route" | "keep" | "gifts" | "agenda" | "achievements" | "seeds" | "blocks") => {
-                a.command = word.to_string();
-                command_seen = true;
-                if word == "service" || word == "route" || word == "seeds" || word == "agenda" {
-                    a.rest = argv[i..].to_vec();
-                    break;
-                }
-            }
-            _ => return Err(format!("unexpected {word}\n\n{HELP}")),
-        }
+/// `sdvbot agenda`'s scope.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgendaScope {
+    /// Every season's first day
+    All,
+}
+
+/// `sdvbot seeds`: another day to plan the seeds of, or nothing for today.
+#[derive(clap::Args, Clone, Debug, PartialEq)]
+pub struct SeedsArgs {
+    /// The season (spring, summer, fall or autumn, winter)
+    #[arg(requires_all = ["day", "gold", "tiles"], value_parser = season)]
+    pub season: Option<String>,
+    /// The day of the season
+    pub day: Option<i64>,
+    /// The gold in the purse
+    pub gold: Option<i64>,
+    /// The plot's empty tiles
+    pub tiles: Option<usize>,
+}
+
+/// `--speed`: a number from 1 to 100.
+fn speed(v: &str) -> Result<f64, String> {
+    let n: f64 = v.parse().map_err(|_| format!("not a number: {v}"))?;
+    if (1.0..=100.0).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("between 1 and 100, not {n}"))
     }
-    Ok(a)
+}
+
+/// A season's name, as the game writes it (any case).
+fn season(v: &str) -> Result<String, String> {
+    crate::world::Season::parse(v).map(|_| v.to_string()).ok_or_else(|| format!("not a season: {v} (spring, summer, fall or winter)"))
+}
+
+/// `--farm-speed`: a number, held between 1 and 100.
+fn farm_speed(v: &str) -> Result<f64, String> {
+    let n: f64 = v.parse().map_err(|_| format!("not a number: {v}"))?;
+    Ok(n.clamp(1.0, 100.0))
+}
+
+/// Read the command line (without the program's name).
+pub fn parse(argv: &[String]) -> Result<Args, clap::Error> {
+    Args::try_parse_from(std::iter::once("sdvbot".to_string()).chain(argv.iter().cloned()))
 }
 
 /// The checkout this binary was built from (scripts, the systemd template, the bridge's sources).
@@ -176,6 +215,7 @@ pub fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The log's handlers: the terminal at info, and `bot.log` (rotated) at the level asked for.
 fn setup_logging(a: &Args) {
     let level = if a.verbose { Level::Debug } else { Level::Info };
     let mut handlers = vec![Handler { sink: Sink::Stderr, level: Level::Info, format: "%(datetime)s %(levelname)s %(name)s: %(message)s".to_string() }];
@@ -206,22 +246,20 @@ fn status(a: &Args) -> i32 {
     }
 }
 
-/// What the backpack's rules make of the live game's pack: each item's priority, and what a tidy would sell, store
-/// and throw away.
 /// What the bot would buy at Pierre's with the running game's purse and progress: today for the plot's tiles, or on
 /// `SEASON DAY` with `GOLD` for `TILES` empty tiles (to see a season's first morning before it comes).
-fn seeds(a: &Args) -> i32 {
+fn seeds(a: &Args, day: &SeedsArgs) -> i32 {
     let mut game = Client::new(&a.host, a.port, 15.0);
     let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
         let mut world = crate::world::World::parse(&game.state()?);
         let progress = Progress::parse(&game.progress()?);
         let data = crate::data::GameData::load(game, None)?;
         let mut free = 40;
-        if let [season, day, gold, tiles] = &a.rest[..] {
+        if let SeedsArgs { season: Some(season), day: Some(on), gold: Some(gold), tiles: Some(tiles) } = day {
             world.clock.season = crate::world::Season::parse(season).unwrap_or(world.clock.season);
-            world.clock.day = day.parse().unwrap_or(world.clock.day);
-            world.player.money = gold.parse().unwrap_or(world.player.money);
-            free = tiles.parse().unwrap_or(free);
+            world.clock.day = *on;
+            world.player.money = *gold;
+            free = *tiles;
             // (the pack's seeds are this season's: the season asked about starts without them)
             world.inventory.iter_mut().for_each(|slot| {
                 if slot.as_ref().is_some_and(|i| i.is_seed()) {
@@ -264,7 +302,15 @@ fn gifts(a: &Args) -> i32 {
         for (visit, points) in crate::plan::activities::plan_visits(&all, &data, &progress, &keep, 40) {
             let f = progress.friend(&visit.npc);
             let gift = visit.gift.as_ref().map(|g| format!("{} ({:?})", data.objects.name(g), data.social.taste(&visit.npc, g, &data.objects)));
-            println!("  {:10} {:>5}/{:<5} gifts this week {} -> {:>4.0} points with {}", visit.npc, f.map_or(0, |f| f.points), f.map_or(0, |f| f.max), f.map_or(0, |f| f.gifts_week), points, gift.unwrap_or_else(|| "a word".to_string()));
+            println!(
+                "  {:10} {:>5}/{:<5} gifts this week {} -> {:>4.0} points with {}",
+                visit.npc,
+                f.map_or(0, |f| f.points),
+                f.map_or(0, |f| f.max),
+                f.map_or(0, |f| f.gifts_week),
+                points,
+                gift.unwrap_or_else(|| "a word".to_string())
+            );
         }
         Ok(())
     };
@@ -289,7 +335,7 @@ fn blocks(a: &Args) -> i32 {
         let all = world.with_stored(storage.as_ref());
         let keep = crate::plan::keep::Keep::build(&all, &data, &progress, storage.is_some());
         let dir = a.log_dir.clone();
-        let knobs = std::fs::read_to_string(dir.join("season.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).map(|v| crate::learn::Knobs::from_json(&v["knobs"])).unwrap_or_default();
+        let knobs = std::fs::read_to_string(dir.join("season.json")).ok().and_then(|t| serde_json::from_str::<crate::learn::UnderWay>(&t).ok()).map(|u| u.knobs).unwrap_or_default();
         let mut offered = crate::plan::activities::candidates(&all, &data, &progress, &knobs, &keep);
         offered.sort_by(|x, y| y.value.partial_cmp(&x.value).unwrap_or(std::cmp::Ordering::Equal));
         println!("{} {}, {}g (poor: {})", world.clock, world.player.location, world.player.money, crate::plan::activities::poor(&all));
@@ -309,18 +355,15 @@ fn blocks(a: &Args) -> i32 {
 
 /// The season's agenda as the running game stands, for this season or (`agenda all`) for each of the four from its
 /// first day: what could only be done then, and by when.
-fn agenda(a: &Args) -> i32 {
+fn agenda(a: &Args, scope: Option<AgendaScope>) -> i32 {
     let mut game = Client::new(&a.host, a.port, 15.0);
     let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
         let world = crate::world::World::parse(&game.state()?);
         let storage = crate::world::Storage::parse(&game.chests()?);
         let progress = Progress::parse(&game.progress()?);
         let data = crate::data::GameData::load(game, None)?;
-        let seasons: Vec<(crate::world::Season, i64)> = if a.rest.first().map(String::as_str) == Some("all") {
-            crate::world::Season::ALL.iter().map(|s| (*s, 1)).collect()
-        } else {
-            vec![(world.clock.season, world.clock.day)]
-        };
+        let seasons: Vec<(crate::world::Season, i64)> =
+            if scope == Some(AgendaScope::All) { crate::world::Season::ALL.iter().map(|s| (*s, 1)).collect() } else { vec![(world.clock.season, world.clock.day)] };
         for (season, day) in seasons {
             let mut w = world.clone();
             w.clock.season = season;
@@ -360,6 +403,8 @@ fn achievements(a: &Args) -> i32 {
     }
 }
 
+/// What the backpack's rules make of the live game's pack: each item's priority, and what a tidy would sell, store
+/// and throw away.
 fn keep(a: &Args) -> i32 {
     let mut game = Client::new(&a.host, a.port, 15.0);
     let run = |game: &mut Client| -> Result<(), crate::GameUnavailable> {
@@ -391,6 +436,7 @@ fn keep(a: &Args) -> i32 {
     }
 }
 
+/// `sdvbot install-mod`: `scripts/install_mod.sh` for the game folder given.
 fn install_mod(a: &Args) -> i32 {
     let status = std::process::Command::new("bash").arg(repo().join("scripts/install_mod.sh")).env("SDV_GAME_DIR", &a.game_dir).status();
     match status {
@@ -402,6 +448,7 @@ fn install_mod(a: &Args) -> i32 {
     }
 }
 
+/// `sdvbot run`: the bot under its supervisor, until it is stopped or the days asked for are played; the exit code.
 fn play(a: &Args) -> i32 {
     base::signals::install_handlers();
     setup_logging(a);
@@ -436,36 +483,35 @@ fn play(a: &Args) -> i32 {
     }
 }
 
+/// Run the program with these arguments (without the program's name): the exit code.
 pub fn main(argv: Vec<String>) -> i32 {
     let a = match parse(&argv) {
         Ok(a) => a,
-        Err(text) if text == HELP => {
-            print!("{HELP}");
-            return 0;
-        }
-        Err(text) => {
-            eprintln!("{text}");
-            return 2;
+        Err(e) => {
+            // (help and version are printed to the terminal and end well; a line that cannot be read does not)
+            let code = if e.use_stderr() { 2 } else { 0 };
+            let _ = e.print();
+            return code;
         }
     };
     // (what the Steam account has already unlocked is not chased again: read by the real bot and its tools only, so
     // tests play the same whatever account the machine has)
     crate::host::achievements::use_account();
-    match a.command.as_str() {
-        "status" => status(&a),
-        "install-mod" => install_mod(&a),
-        "service" => crate::service::main(&a.rest, &repo()),
-        "route" => {
+    match a.command.clone().unwrap_or(Command::Run) {
+        Command::Status => status(&a),
+        Command::InstallMod => install_mod(&a),
+        Command::Service { action } => crate::service::main(action, &repo()),
+        Command::Route(route) => {
             let mut game = Client::new(&a.host, a.port, 15.0);
-            crate::nav::sim::main(&mut game, &a.rest)
+            crate::nav::sim::main(&mut game, &route.query())
         }
-        "keep" => keep(&a),
-        "gifts" => gifts(&a),
-        "agenda" => agenda(&a),
-        "achievements" => achievements(&a),
-        "blocks" => blocks(&a),
-        "seeds" => seeds(&a),
-        _ => play(&a),
+        Command::Keep => keep(&a),
+        Command::Gifts => gifts(&a),
+        Command::Agenda { scope } => agenda(&a, scope),
+        Command::Achievements => achievements(&a),
+        Command::Blocks => blocks(&a),
+        Command::Seeds(day) => seeds(&a, &day),
+        Command::Run => play(&a),
     }
 }
 
@@ -483,23 +529,47 @@ mod tests {
         assert_eq!(a.speed, 4.0);
         assert_eq!(parse(&words("run")).unwrap().speed, 60.0, "sixty times as fast unless told otherwise");
         assert_eq!(parse(&words("run")).unwrap().farm_speed, 60.0, "on the farm as everywhere");
-        assert!(parse(&words("--speed 500")).unwrap_err().contains("between 1 and 100"));
+        assert!(parse(&words("--speed 500")).unwrap_err().to_string().contains("between 1 and 100"));
         assert_eq!(a.days, Some(3));
-        assert!(!a.launch && a.verbose);
+        assert!(!a.launch && a.verbose && a.heal && a.tune);
         assert_eq!(a.port, 15999);
         assert_eq!(a.save.as_deref(), Some("Rusty_123"));
         assert_eq!(a.stuck_timeout, 60.0);
-        assert_eq!(a.command, "run");
+        assert_eq!(a.command, None, "play by default");
+        assert_eq!(a.farm, "Ferris");
+    }
+
+    /// The `route` subcommand's question, from a command line.
+    fn route(s: &str) -> Result<crate::nav::sim::RouteQuery, String> {
+        match parse(&words(s)).map_err(|e| e.to_string())?.command {
+            Some(Command::Route(r)) => Ok(r.query()),
+            other => Err(format!("not a route: {other:?}")),
+        }
     }
 
     #[test]
     fn commands() {
-        assert_eq!(parse(&words("status")).unwrap().command, "status");
-        let s = parse(&words("service enable")).unwrap();
-        assert_eq!((s.command.as_str(), s.rest.clone()), ("service", words("enable")));
-        assert_eq!(parse(&words("--help")), Err(HELP.to_string()));
-        assert!(parse(&words("--bogus")).unwrap_err().starts_with("unknown option --bogus"));
-        assert!(parse(&words("--days")).unwrap_err().contains("needs a value"));
-        assert!(parse(&words("--days x")).unwrap_err().contains("not a number"));
+        use crate::nav::sim::RouteQuery;
+        use crate::service::ServiceAction;
+        assert_eq!(parse(&words("status")).unwrap().command, Some(Command::Status));
+        assert_eq!(parse(&words("service enable")).unwrap().command, Some(Command::Service { action: ServiceAction::Enable }));
+        assert!(parse(&words("service explode")).is_err(), "only the actions systemd is asked for");
+        assert!(parse(&words("service")).is_err(), "an action is wanted");
+        assert_eq!(route("route order Farm Town Beach"), Ok(RouteQuery::Order(words("Farm Town Beach"))));
+        assert_eq!(route("route Farm Town"), Ok(RouteQuery::Pair("Farm".to_string(), "Town".to_string())));
+        assert_eq!(route("route"), Ok(RouteQuery::All));
+        assert!(route("route Farm").is_err(), "a walk has two ends");
+        assert!(route("route order Farm Town").is_err(), "a round has two stops at least");
+        assert_eq!(parse(&words("agenda all")).unwrap().command, Some(Command::Agenda { scope: Some(AgendaScope::All) }));
+        assert_eq!(parse(&words("agenda")).unwrap().command, Some(Command::Agenda { scope: None }));
+        let day = SeedsArgs { season: Some("fall".to_string()), day: Some(1), gold: Some(5000), tiles: Some(40) };
+        assert_eq!(parse(&words("seeds fall 1 5000 40")).unwrap().command, Some(Command::Seeds(day)));
+        assert!(parse(&words("seeds fall 1")).is_err(), "a day is its season, day, gold and tiles");
+        assert!(parse(&words("seeds monsoon 1 5000 40")).is_err(), "a season the game knows");
+        assert_eq!(parse(&words("status --port 15999")).unwrap().port, 15999, "options after the subcommand too");
+        assert!(parse(&words("--help")).is_err_and(|e| !e.use_stderr()), "help is printed, not an error");
+        assert!(parse(&words("--bogus")).is_err_and(|e| e.use_stderr()));
+        assert!(parse(&words("--days")).is_err());
+        assert!(parse(&words("--days x")).is_err());
     }
 }

@@ -11,9 +11,13 @@ use crate::tasks::quest::Between;
 use crate::tasks::{Sequence, Task};
 use crate::world::{Weather, World};
 
+/// The craft that wants the fiber, the Statue of Blessings.
 const STATUE: &str = "Statue Of Blessings";
+/// Item id of fiber.
 const FIBER: &str = "771";
+/// Item id of fiber seeds.
 const FIBER_SEEDS: &str = "885";
+/// Item id of mixed seeds.
 const MIXED: &str = "770";
 /// Fiber gathered for until this much is had (the statue's, and the totems' beside it).
 const WANTED: i64 = 1_050;
@@ -21,6 +25,7 @@ const WANTED: i64 = 1_050;
 const A_SEED: i64 = 5;
 /// The weeds are cut between these hours.
 const FROM: i64 = 1300;
+/// Hour (hhmm) the weeds stop being cut for fiber.
 const UNTIL: i64 = 1800;
 
 /// Is the statue still to be made, and its fiber short?
@@ -33,6 +38,7 @@ pub fn saves_mixed(progress: &Progress) -> bool {
     progress.crafting.is_missing(STATUE) && progress.known_crafting.iter().any(|r| r == "Fiber Seeds")
 }
 
+/// The errands that gather fiber for the statue, while it is short.
 pub fn errands(w: &World, all: &World, data: &GameData, progress: &Progress, keep: &Keep) -> Vec<Box<dyn Task>> {
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     if !short(all, progress) {
@@ -53,7 +59,11 @@ pub fn errands(w: &World, all: &World, data: &GameData, progress: &Progress, kee
     let green = w.clock.weather == Weather::GreenRain;
     if (green || crate::plan::town_day(&w.clock)) && w.clock.time < UNTIL - 200 && w.weapon().is_some() {
         let cut = Lumber::fiber("Forest", UNTIL, 0.25);
-        out.push(Box::new(Between { from: if green { 900 } else { FROM }, to: UNTIL, task: Box::new(Sequence { label: "cut the woods' weeds for fiber".to_string(), tasks: vec![Box::new(crate::tasks::upkeep::Tidy::with_room(keep.clone(), 6)), Box::new(cut)] }) }));
+        out.push(Box::new(Between {
+            from: if green { 900 } else { FROM },
+            to: UNTIL,
+            task: Box::new(Sequence { label: "cut the woods' weeds for fiber".to_string(), tasks: vec![Box::new(crate::tasks::upkeep::Tidy::with_room(keep.clone(), 6)), Box::new(cut)] }),
+        }));
     }
     out
 }

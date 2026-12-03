@@ -49,10 +49,13 @@ mod tests {
 
     #[test]
     fn the_one_nearest_eight_hearts_is_courted() {
-        let p = progress(json!([{"name": "Emily", "points": 1387, "max": 2000, "met": true, "perfection": true, "status": "friendly"}, {"name": "Leah", "points": 868, "max": 2000, "met": true, "perfection": true, "status": "friendly"},
-            {"name": "Clint", "points": 2500, "max": 2500, "met": true, "perfection": true, "status": "friendly"}]));
+        let p = progress(
+            json!([{"name": "Emily", "points": 1387, "max": 2000, "met": true, "perfection": true, "status": "friendly"}, {"name": "Leah", "points": 868, "max": 2000, "met": true, "perfection": true, "status": "friendly"},
+            {"name": "Clint", "points": 2500, "max": 2500, "met": true, "perfection": true, "status": "friendly"}]),
+        );
         assert_eq!(sweetheart(&p).as_deref(), Some("Emily"));
-        let dating = progress(json!([{"name": "Emily", "points": 1387, "max": 2000, "met": true, "status": "friendly"}, {"name": "Leah", "points": 868, "max": 2500, "met": true, "status": "dating"}]));
+        let dating =
+            progress(json!([{"name": "Emily", "points": 1387, "max": 2000, "met": true, "status": "friendly"}, {"name": "Leah", "points": 868, "max": 2500, "met": true, "status": "dating"}]));
         assert_eq!(sweetheart(&dating).as_deref(), Some("Leah"));
         // of several of the other sex dated, the one with most hearts is the one to marry
         let several = progress(json!([{"name": "Emily", "points": 2300, "met": true, "status": "dating"}, {"name": "Leah", "points": 2450, "met": true, "status": "dating"}]));

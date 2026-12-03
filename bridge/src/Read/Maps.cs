@@ -789,21 +789,33 @@ namespace SdvBotBridge
             int w = t.GetLength(0), h = t.GetLength(1);
             // (the first maps after the game starts are also made the long way, tile by tile, and the two compared: a
             // kept part gone stale would send the farmer walking into things, and says so here instead)
-            if (checks < 60)
+            if (checks < 60 && !distrusted.Contains(key))
             {
                 checks++;
                 var whole = Tiles(loc, out _);
                 if (!Same(whole, t))
                 {
-                    for (int y = 0; y < h; y++)
-                        for (int x = 0; x < w; x++)
-                            if (whole[x, y] != t[x, y])
-                            {
-                                ModEntry.Log?.Log($"the kept map of {key} differs from the game at ({x}, {y}): '{t[x, y]}' kept, '{whole[x, y]}' now; kept maps are off for this place", StardewModdingAPI.LogLevel.Warn);
-                                x = w;
-                                y = h;
-                            }
-                    distrusted.Add(key);
+                    // (the kept ground gone stale by a change its signature does not see: made afresh and compared
+                    // again; only a place that still differs is made the long way from then on. Distrusted at the
+                    // first difference, the farm's map was made tile by tile all session, sixty times in ten minutes
+                    // of chores: half a second of every second the game ran)
+                    k.Base = BaseTiles(loc, out _);
+                    k.Rows = null;
+                    t = Overlaid(loc, k.Base);
+                    if (!Same(whole, t))
+                    {
+                        for (int y = 0; y < h; y++)
+                            for (int x = 0; x < w; x++)
+                                if (whole[x, y] != t[x, y])
+                                {
+                                    ModEntry.Log?.Log($"the kept map of {key} differs from the game at ({x}, {y}): '{t[x, y]}' kept, '{whole[x, y]}' now (water {Water(loc, x, y)}, passable {loc.isTilePassable(new Location(x, y), Game1.viewport)}, object {loc.objects.ContainsKey(new Vector2(x, y))}, buildings {loc.buildings.Count(b => b.occupiesTile(new Vector2(x, y)))}); kept maps are off for this place", StardewModdingAPI.LogLevel.Warn);
+                                    x = w;
+                                    y = h;
+                                }
+                        distrusted.Add(key);
+                    }
+                    else
+                        ModEntry.Log?.Log($"the kept map of {key} had gone stale: made afresh", StardewModdingAPI.LogLevel.Trace);
                 }
             }
             if (distrusted.Contains(key) || loc is VolcanoDungeon)

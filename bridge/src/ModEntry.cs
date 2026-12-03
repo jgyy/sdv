@@ -90,6 +90,7 @@ namespace SdvBotBridge
             Arcade.Patch(harmony);
             Speed.Patch(harmony);
             Watch.Patch(harmony);
+            Hud.Patch(harmony);
             Speed.Set(Config.Speed);
             helper.Events.GameLoop.UpdateTicking += OnUpdateTicking;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
@@ -313,6 +314,8 @@ namespace SdvBotBridge
                     return DataExport.Set(req.Query("name"), req.Query("path"));
                 case "/profile":
                     return Profile.Set(req.Query("on") == "1");
+                case "/sprite":
+                    return Hud.Sprite(req.Query("x"), req.Query("y"), req.Query("w"), req.Query("h"));
                 default:
                     return Util.Error($"no such endpoint: {req.Path}");
             }

@@ -3,7 +3,6 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
 use crate::tasks::Step;
 use crate::world::{Menu, World};
 
@@ -32,7 +31,7 @@ pub const ANSWERS: [(&str, &str); 7] = [("Sleep", "Yes"), ("Shaft", "Jump"), ("E
 
 /// The answer to a question: a known one, else the most harmless (No, Leave, Cancel), else the last.
 pub fn answer(menu: &Menu) -> Option<String> {
-    let question = menu.raw["question"].s();
+    let question = menu.question.as_str();
     // the desert's bus home ("back to Pelican Town?"): whoever asks it wants to go
     if (question.starts_with("DesertBus") || menu.text.contains("Pelican Town")) && !question.starts_with("Bus") {
         if let Some(r) = menu.responses.iter().find(|r| r.key.eq_ignore_ascii_case("Yes")) {
@@ -86,7 +85,7 @@ pub fn handle(world: &World) -> Step {
             _ => Step::act("menu_click", json!({})),
         },
         "LevelUpMenu" => {
-            let offered: Vec<i64> = menu.raw["professions"].list().iter().map(|p| p.int()).collect();
+            let offered: Vec<i64> = menu.professions.clone();
             match choose_profession(&offered) {
                 Some(p) if !offered.is_empty() => Step::act("level_up", json!({ "profession": p })),
                 _ => Step::act("menu_ok", json!({})),
@@ -96,7 +95,7 @@ pub fn handle(world: &World) -> Step {
         // a newborn animal's name
         "NamingMenu" => Step::act("menu_ok", json!({})),
         "SaveGameMenu" => Step::Wait(0.5),
-        "ItemGrabMenu" if menu.raw["items"].list().iter().any(|i| !i.is_null()) && world.free_slots() > 0 => Step::act("grab_all", json!({})),
+        "ItemGrabMenu" if menu.items.iter().any(Option::is_some) && world.free_slots() > 0 => Step::act("grab_all", json!({})),
         "LetterViewerMenu" | "ItemGrabMenu" => Step::act("menu_close", json!({})),
         // a menu the bot does not use (or one a task left open): close it
         _ => Step::act("menu_close", json!({})),

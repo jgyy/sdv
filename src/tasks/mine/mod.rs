@@ -11,6 +11,7 @@ use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Pos, Tool, World};
 
+mod fight;
 mod find;
 use find::*;
 
@@ -18,6 +19,7 @@ use find::*;
 const FIND_REACH: i64 = 14;
 /// Dwarf Scroll I, and the floor tiles hoed for it on one floor at most.
 const SCROLL_ONE: &str = "96";
+/// The floor tiles hoed for the dwarf scroll on one floor, at most.
 const DUG_A_FLOOR: i64 = 20;
 /// The cave carrot (Marnie's request, and the shipping collection): crates and barrels hold one often.
 pub const CAVE_CARROT: &str = "78";
@@ -25,6 +27,7 @@ pub const CAVE_CARROT: &str = "78";
 const CRATE_REACH: i64 = 8;
 /// Health share below which the bot eats (or leaves, with nothing to eat).
 pub const HURT: f64 = 0.5;
+/// The share of energy below which the trip is called off.
 pub const TIRED: f64 = 0.1;
 /// Real seconds a staircase set down is given to show its ladder before another is tried.
 const STAIR_SECONDS: f64 = 4.0;
@@ -42,13 +45,17 @@ pub const FIGHT_RANGE: i64 = 2;
 /// Blows that take nothing off a monster before the sword is given up on it (a crab in its shell takes none), blows of
 /// the pickaxe tried on a crab's shell then, and looks spent waiting for one that never comes.
 const SHRUGGED: i64 = 4;
+/// Blows of the pickaxe tried on a crab's shell.
 const SHELL_BLOWS: i64 = 6;
+/// Looks spent waiting for a monster that never comes.
 const WAITED: i64 = 20;
 
-
+/// Where a trip is: going down the floors, or leaving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
+    /// Going down.
     Down,
+    /// Turning back and going up and out.
     Leave,
 }
 
@@ -62,6 +69,7 @@ const HUNT_WALKS: i64 = 80;
 /// seven (a stone broken one in fifty, three times that once no monster is left on the floor), and the slayer goals
 /// and the combat levels come of it. Monsters no further than `HUNT_REACH` steps are gone after before the stones.
 const KEEN: i64 = 6;
+/// The steps within which monsters are gone after before the stones.
 const HUNT_REACH: i64 = 12;
 /// Blows of the sword a monster may take to be worth walking up to.
 const HUNT_SWINGS: i64 = 5;
@@ -74,27 +82,35 @@ const SWORD_ONLY: i64 = 120;
 /// Of them, those waited for monsters that cannot be walked up to.
 const SWORD_WAIT: i64 = 40;
 
-/// A staircase, and the game minutes on a Skull Cavern floor before one is used.
+/// A staircase (a big craftable): set down on a floor, it is a way to the next.
 pub const STAIRCASE: &str = "(BC)71";
 /// Bombs, the smallest first. A mummy struck down lies crumbled for ten seconds and rises again whole: no blade
 /// touches it meanwhile (the farmer was seen striking one over and over for nothing, and felling it again each time
 /// it rose), only a blast ends it, and a fuse burns for under three seconds. How near the pile must lie (in tiles,
 /// cornerwise too) for a bomb to be set down, and the game's ticks before another is lit for the same pile.
 pub const BOMBS: [&str; 3] = ["(O)286", "(O)287", "(O)288"];
+/// The tiles (cornerwise too) within which a pile must lie for a bomb to be set down.
 const BOMB_NEAR: i64 = 2;
+/// The game's ticks before another bomb is lit for the same pile.
 const FUSE_TICKS: i64 = 240;
 /// The cavern by the bomb: one is set where at least so many stones lie within its blast, no farther off than so
 /// many steps, while more bombs are carried than are kept back for mummies.
 const BLAST_STONES: usize = 10;
+/// The steps a bomb may be set down at most from the farmer.
 const BLAST_REACH: i64 = 25;
+/// The bombs kept back for mummies.
 const MUMMY_BOMBS: i64 = 3;
+/// The game minutes on a Skull Cavern floor before a staircase is set down.
 pub const STAIRCASE_AFTER: i64 = 20;
 /// Above this floor of the cavern (its fortieth) a staircase is set down the moment the floor is reached, while
 /// more than so many are carried (those are for a way out when hurt).
 const RUSH_FLOOR: i64 = 160;
+/// The staircases kept back for a way out when hurt.
 const RUSH_KEPT: i64 = 2;
 
+/// A trip into the Mines or the Skull Cavern: floor after floor, breaking stones and ore and fighting monsters.
 pub struct Mining {
+    /// the game time (hhmm) to stop by
     pub until: i64,
     /// the floor to reach (the bot goes no deeper today)
     pub target: i64,
@@ -114,8 +130,11 @@ pub struct Mining {
     pub lift_to: Option<i64>,
     /// the Skull Cavern: in by the door in the cave behind the desert's skull (floor 121 on), staircases when no ladder
     pub skull: bool,
+    /// whether the trip is going down or leaving
     phase: Phase,
+    /// the walk to the next place
     goto: Option<GoTo>,
+    /// tiles given up on on this floor
     skip: HashSet<Pos>,
     /// monsters left alone on this floor (by where they sit)
     inert: HashSet<Pos>,
@@ -123,16 +142,23 @@ pub struct Mining {
     struck: Option<(Pos, i64, i64)>,
     /// the monster being waited for: where, looks so far
     awaited: Option<(Pos, i64)>,
+    /// the floor stood on
     floor: i64,
+    /// floors walked
     pub floors: i64,
+    /// monsters slain
     pub kills: i64,
     /// when the trip set off (game minutes), and whether its time was put back for the walk there
     began: Option<i64>,
+    /// the trip's time was put back for the walk there
     extended: bool,
     /// on the floor now: when it was reached (game minutes), stones struck, failed walks, waits for monsters
     since: i64,
+    /// stones struck on this floor
     struck_stones: i64,
+    /// walks that failed on this floor
     lost_walks: i64,
+    /// waits for monsters on this floor
     waits: i64,
     /// the mummy's pile a bomb was last set down by, and the game's tick then
     bombed: Option<(Pos, i64)>,
@@ -140,9 +166,11 @@ pub struct Mining {
     dug: (i64, i64, HashSet<Pos>),
     /// a bomb burning among the stones: where, since which tick, how far it reaches; and bombs so set this trip
     blasting: Option<(Pos, i64, i64)>,
+    /// bombs set among the stones this trip
     blasts: i64,
     /// the tile being broken and the blows it has taken; walks after monsters on this floor
     breaking: (Pos, i64),
+    /// walks after monsters on this floor
     hunts: i64,
     /// the trip ended on a floor with nothing to break and no way down
     dead_end: bool,
@@ -161,8 +189,48 @@ pub struct Mining {
 }
 
 impl Mining {
+    /// A trip until a game time (hhmm) down to a floor, breaking ore nodes before plain stones when asked.
     pub fn new(until: i64, target: i64, want_ore: bool) -> Mining {
-        Mining { until, target, want_ore, lift_to: None, skull: false, phase: Phase::Down, goto: None, skip: HashSet::new(), inert: HashSet::new(), struck: None, awaited: None, floor: -1, floors: 0, kills: 0, began: None, extended: false, since: 0, struck_stones: 0, lost_walks: 0, waits: 0, breaking: ((0, 0), 0), hunts: 0, dead_end: false, fleeing: false, flee_to: None, stair_set: None, no_stairs: HashSet::new(), bare_since: None, made_room: 0, by_sword: None, gathering: false, stepped_off: 0.0, pre: None, chest_opened: -100.0, bombed: None, blasting: None, blasts: 0, dug: (0, 0, HashSet::new()) }
+        Mining {
+            until,
+            target,
+            want_ore,
+            lift_to: None,
+            skull: false,
+            phase: Phase::Down,
+            goto: None,
+            skip: HashSet::new(),
+            inert: HashSet::new(),
+            struck: None,
+            awaited: None,
+            floor: -1,
+            floors: 0,
+            kills: 0,
+            began: None,
+            extended: false,
+            since: 0,
+            struck_stones: 0,
+            lost_walks: 0,
+            waits: 0,
+            breaking: ((0, 0), 0),
+            hunts: 0,
+            dead_end: false,
+            fleeing: false,
+            flee_to: None,
+            stair_set: None,
+            no_stairs: HashSet::new(),
+            bare_since: None,
+            made_room: 0,
+            by_sword: None,
+            gathering: false,
+            stepped_off: 0.0,
+            pre: None,
+            chest_opened: -100.0,
+            bombed: None,
+            blasting: None,
+            blasts: 0,
+            dug: (0, 0, HashSet::new()),
+        }
     }
 
     /// A bomb among the cavern's stones. A floor of the Skull Cavern is wide, the pickaxe takes a stone at a time
@@ -281,6 +349,7 @@ impl Mining {
         use_tool(slot, at)
     }
 
+    /// Sends the walk, ending it when it is done and leaving alone a tile it could not be walked to.
     fn walk(&mut self, ctx: &mut Ctx, target: GoTo) -> Step {
         let goto = self.goto.get_or_insert(target);
         match goto.step(ctx) {
@@ -306,101 +375,14 @@ impl Mining {
     }
 }
 
-impl Mining {
-    /// The blow (or the turn towards it) for the nearest monster within reach.
-    fn fight(&mut self, w: &World, grid: Option<&crate::world::Grid>) -> Option<Step> {
-        if let Some(step) = self.bomb(w, grid) {
-            return Some(step);
-        }
-        let weapon = w.weapon()?;
-        let m = w.here.monsters.iter().filter(|m| m.health > 0 && !self.inert.contains(&(m.x, m.y))).min_by_key(|m| distance(w.player.pos(), (m.x, m.y)))?;
-        let (at, d) = ((m.x, m.y), distance(w.player.pos(), (m.x, m.y)));
-        // (a blade's arc takes in the three tiles before the farmer: a monster cornerwise is within it, and the bridge
-        // turns the swing to where the monster really stands)
-        let apart = (m.x - w.player.x).abs().max((m.y - w.player.y).abs());
-        let close = apart <= 1;
-        let free = !w.player.using_tool && w.player.can_move;
-        // a monster on the farmer's own tile is thrown nowhere by a blow, and its next touch lands: a sludge sat there
-        // through five swings and took sixty points of health for its two hundred. A step off its tile first, and the
-        // blow from arm's length throws it back
-        let now = crate::base::clock();
-        if apart == 0 && free && now - self.stepped_off > STEP_OFF_EVERY {
-            if let Some(to) = grid.and_then(|g| step_off(w, g)) {
-                self.stepped_off = now;
-                return Some(Step::act("walk", json!({"path": [[to.0, to.1]]})));
-            }
-        }
-        // walking up to something with a monster two tiles off: the swing begins now, and lands as it comes (walked
-        // into, its touch came first). Twice for where it stands: one that stays there is walked up to
-        if apart == 2 && free && self.goto.is_some() && !m.name.contains("Crab") {
-            let swings = self.pre.filter(|(p, _)| *p == at).map_or(0, |(_, n)| n);
-            if swings < PRE_SWINGS {
-                self.pre = Some((at, swings + 1));
-                // (at the tile next to the farmer on the monster's side: a blow at a tile two off is "out of reach",
-                // and six of those in a row had the whole trip dropped on floor 91)
-                let toward = (w.player.x + (m.x - w.player.x).signum(), w.player.y + (m.y - w.player.y).signum());
-                return Some(use_tool(weapon.slot, toward));
-            }
-        }
-        if close && free {
-            let blows = match self.struck {
-                Some((p, health, n)) if p == at && health == m.health => n,
-                _ => 0,
-            };
-            self.struck = Some((at, m.health, blows + 1));
-            if blows < SHRUGGED {
-                self.kills += 1;
-                return Some(use_tool(weapon.slot, at));
-            }
-            // nothing comes off: the pickaxe breaks a crab's shell, anything else is left to itself
-            if blows < SHRUGGED + SHELL_BLOWS && m.name.contains("Crab") {
-                if let Some(pick) = w.tool(Tool::Pickaxe) {
-                    return Some(use_tool(pick.slot, at));
-                }
-            }
-            self.inert.insert(at);
-            self.struck = None;
-            return None;
-        }
-        // (waited for by where it stands, a monster that shuffles about is never given up on: so many waits a floor)
-        if d <= FIGHT_RANGE && !self.fleeing && self.waits < FLOOR_WAITS && self.goto.is_none() && !w.player.walking && w.player.can_move && !w.player.using_tool {
-            let looks = match self.awaited {
-                Some((p, n)) if p == at => n,
-                _ => 0,
-            };
-            if looks >= WAITED {
-                self.inert.insert(at);
-                return None;
-            }
-            self.awaited = Some((at, looks + 1));
-            self.waits += 1;
-            // let it come; turn to face it
-            return Some(Step::act("face", json!({"x": m.x, "y": m.y})));
-        }
-        None
-    }
-}
-
 /// Real seconds the farmer stands by a reward chest just opened.
 const CHEST_SECONDS: f64 = 6.0;
+/// Real seconds the farmer stands by a reward chest just opened, on any floor but the hundredth.
 const CHEST_SECONDS_PLAIN: f64 = 1.0;
-/// Real seconds between two steps off a monster's tile, and swings begun at a monster still two tiles off.
-const STEP_OFF_EVERY: f64 = 0.8;
-const PRE_SWINGS: i64 = 2;
-
-/// A tile beside the farmer to step onto, off a monster's: open ground, the farthest from every monster.
-fn step_off(w: &World, grid: &crate::world::Grid) -> Option<Pos> {
-    let (x, y) = w.player.pos();
-    let room = |p: &Pos| w.here.monsters.iter().filter(|m| m.health > 0).map(|m| distance(*p, (m.x, m.y))).min().unwrap_or(9);
-    let stone = |p: &Pos| w.here.objects.iter().any(|o| (o.x, o.y) == *p);
-    [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)].into_iter().filter(|p| grid.passable(p.0, p.1) && !stone(p)).max_by_key(|p| (room(p), -(p.0 + p.1)))
-}
-
 /// The highest floor the elevator can take the player to, not past `target`.
 pub fn elevator_floor(deepest: i64, target: i64) -> i64 {
     (deepest.min(target.max(1)) / 5) * 5
 }
-
 
 impl Task for Mining {
     fn stands_by(&self) -> bool {
@@ -500,7 +482,11 @@ impl Task for Mining {
             && sword_minutes.is_none_or(|m| m < SWORD_ONLY)
             && (!w.here.ladders.is_empty() || w.here.monsters.iter().any(|m| m.health > 0));
         if by_sword && sword_minutes.is_none() {
-            crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "too tired for stones on floor {level}: on by the sword alone ({} monsters about)", w.here.monsters.iter().filter(|m| m.health > 0).count());
+            crate::log_info!(
+                crate::logging::Logger::new("sdvbot.mine"),
+                "too tired for stones on floor {level}: on by the sword alone ({} monsters about)",
+                w.here.monsters.iter().filter(|m| m.health > 0).count()
+            );
             self.by_sword = Some((level, now));
         }
         // (a full backpack is no reason to turn back: what stacks is still picked up, and the way down is the point)
@@ -513,7 +499,16 @@ impl Task for Mining {
             // how the floor left went, for the log: where a hunt's hours go
             let now = crate::world::minutes_of(w.clock.time);
             if self.floor > 0 {
-                crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "floor {}: {} min, {} stones, {} blows, {} lost walks, {} waits; on to {level}", self.floor, now - self.since, self.struck_stones, self.kills, self.lost_walks, self.waits);
+                crate::log_info!(
+                    crate::logging::Logger::new("sdvbot.mine"),
+                    "floor {}: {} min, {} stones, {} blows, {} lost walks, {} waits; on to {level}",
+                    self.floor,
+                    now - self.since,
+                    self.struck_stones,
+                    self.kills,
+                    self.lost_walks,
+                    self.waits
+                );
             }
             self.since = now;
             self.struck_stones = 0;
@@ -610,7 +605,9 @@ impl Task for Mining {
         }
         // quartz, crystals and mushrooms lying on the floor are picked up in passing
         if w.free_slots() > 0 {
-            if let Some(find) = w.here.objects.iter().find(|o| o.kind == "forage" && !self.skip.contains(&(o.x, o.y)) && distance(w.player.pos(), (o.x, o.y)) <= if o.id.ends_with(")107") { 99 } else { FIND_REACH }) {
+            if let Some(find) =
+                w.here.objects.iter().find(|o| o.kind == "forage" && !self.skip.contains(&(o.x, o.y)) && distance(w.player.pos(), (o.x, o.y)) <= if o.id.ends_with(")107") { 99 } else { FIND_REACH })
+            {
                 let at = (find.x, find.y);
                 if distance(w.player.pos(), at) <= 1 {
                     self.skip.insert(at);
@@ -656,7 +653,14 @@ impl Task for Mining {
                     Err(e) => return Step::Fail(e.0),
                 };
                 let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
-                let crate_near = w.here.objects.iter().filter(|o| o.kind == "container" && !self.skip.contains(&(o.x, o.y))).filter_map(|o| dist.next_to((o.x, o.y)).map(|d| (d, (o.x, o.y)))).filter(|(d, _)| *d <= CRATE_REACH).min();
+                let crate_near = w
+                    .here
+                    .objects
+                    .iter()
+                    .filter(|o| o.kind == "container" && !self.skip.contains(&(o.x, o.y)))
+                    .filter_map(|o| dist.next_to((o.x, o.y)).map(|d| (d, (o.x, o.y))))
+                    .filter(|(d, _)| *d <= CRATE_REACH)
+                    .min();
                 if let Some((_, at)) = crate_near {
                     if distance(w.player.pos(), at) == 1 {
                         return self.strike(ctx, pick.slot, at);
@@ -691,7 +695,12 @@ impl Task for Mining {
         }
         // ore in sight comes before the ladder (the next floor's has to be found first): the nodes near by when ore is
         // wanted at all, and wherever on the floor they lie those of the ore a quest asks for
-        let asked = ctx.progress.quests.open().find(|q| q.ask == crate::data::quests::Ask::Gather && !q.ready() && q.item.as_deref().is_some_and(|i| i == STONE || NODES.iter().any(|(_, gives)| *gives == i))).and_then(|q| q.item.clone());
+        let asked = ctx
+            .progress
+            .quests
+            .open()
+            .find(|q| q.ask == crate::data::quests::Ask::Gather && !q.ready() && q.item.as_deref().is_some_and(|i| i == STONE || NODES.iter().any(|(_, gives)| *gives == i)))
+            .and_then(|q| q.item.clone());
         if self.gathering && asked.is_none() {
             self.gathering = false;
             self.turn_back("the ore the quest asked for is gathered", w);
@@ -856,7 +865,16 @@ impl Task for Mining {
         if self.phase != Phase::Leave {
             let kinds: Vec<String> = w.here.objects.iter().filter(|o| distance(w.player.pos(), (o.x, o.y)) <= 2).map(|o| format!("{} {:?}", o.kind, (o.x, o.y))).collect();
             let monsters: Vec<String> = w.here.monsters.iter().map(|m| format!("{} {:?} {}hp", m.name, (m.x, m.y), m.health)).collect();
-            crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "floor {level} is a dead end from {:?}: {} objects ({} stones), monsters {monsters:?}, {} tiles in reach, ladders {:?}, {} tiles given up, beside the farmer {kinds:?}", w.player.pos(), w.here.objects.len(), w.here.objects.iter().filter(|o| o.kind == "stone").count(), dist.reachable().count(), w.here.ladders, self.skip.len());
+            crate::log_info!(
+                crate::logging::Logger::new("sdvbot.mine"),
+                "floor {level} is a dead end from {:?}: {} objects ({} stones), monsters {monsters:?}, {} tiles in reach, ladders {:?}, {} tiles given up, beside the farmer {kinds:?}",
+                w.player.pos(),
+                w.here.objects.len(),
+                w.here.objects.iter().filter(|o| o.kind == "stone").count(),
+                dist.reachable().count(),
+                w.here.ladders,
+                self.skip.len()
+            );
             self.dead_end = true;
         }
         self.turn_back("nothing to break and no way down", w);
@@ -883,10 +901,14 @@ mod tests {
         let w = World::parse(&json!({"player": {"x": 5, "y": 5, "can_move": true}, "here": {"mine_level": 6, "monsters": [{"name": "Rock Crab", "x": 5, "y": 4, "health": 30}]},
             "inventory": [{"slot": 0, "id": "(W)0", "name": "Rusty Sword", "type": "weapon", "tool": "MeleeWeapon"}, {"slot": 1, "id": "(T)Pickaxe", "type": "tool", "tool": "Pickaxe"}]}));
         let mut task = Mining::new(2200, 10, false);
-        let slots: Vec<Option<i64>> = (0..11).map(|_| task.fight(&w, None).map(|s| match s {
-            Step::Act(a) => a.params["slot"].as_i64().unwrap(),
-            _ => -1,
-        })).collect();
+        let slots: Vec<Option<i64>> = (0..11)
+            .map(|_| {
+                task.fight(&w, None).map(|s| match s {
+                    Step::Act(a) => a.params["slot"].as_i64().unwrap(),
+                    _ => -1,
+                })
+            })
+            .collect();
         // (a shell takes five blows of the pickaxe: four left every crab one blow short of cracked)
         assert_eq!(slots, vec![Some(0), Some(0), Some(0), Some(0), Some(1), Some(1), Some(1), Some(1), Some(1), Some(1), None]);
         assert!(task.fight(&w, None).is_none(), "left alone from then on");

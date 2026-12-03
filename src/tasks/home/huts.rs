@@ -7,25 +7,31 @@ use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::Pos;
 
+/// The log of the Junimo huts errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.junimo");
 
 /// Presses of one hut that open nothing before it is left for the day.
 const PRESSES: i64 = 3;
 
+/// Walk to each Junimo hut holding a harvest and take it all.
 pub struct EmptyHuts {
     /// the huts left, by their top-left tile
     huts: Vec<Pos>,
+    /// the walk to the hut in hand
     goto: Option<GoTo>,
+    /// presses of the hut in hand so far
     presses: i64,
     /// the hut's menu: taken from, then shut
     lid: i64,
 }
 
 impl EmptyHuts {
+    /// The errand for the huts at the given top-left tiles.
     pub fn new(huts: Vec<Pos>) -> EmptyHuts {
         EmptyHuts { huts, goto: None, presses: 0, lid: 0 }
     }
 
+    /// Leave the hut in hand and go on to the next.
     fn next(&mut self) {
         self.huts.remove(0);
         self.goto = None;

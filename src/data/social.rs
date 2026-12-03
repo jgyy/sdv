@@ -6,19 +6,26 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::lenient;
 use crate::data::Objects;
 use crate::world::item::bare;
 use crate::world::Season;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// What a villager thinks of a gift, worst to best.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Taste {
+    /// Hated: friendship lost.
     Hate,
+    /// Disliked: friendship lost.
     Dislike,
+    /// Neither liked nor disliked.
     Neutral,
+    /// Liked.
     Like,
+    /// Loved: the most friendship a gift gives.
     Love,
 }
 
@@ -35,9 +42,12 @@ impl Taste {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// A villager, as far as gifts and Perfection go.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Villager {
+    /// their name
     pub name: String,
+    /// their birthday: (season, day)
     pub birthday: Option<(Season, i64)>,
     /// can be dated and married
     pub romance: bool,
@@ -45,15 +55,37 @@ pub struct Villager {
     pub perfection: bool,
 }
 
+/// A villager as the bridge sends them.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawVillager {
+    /// the season of their birthday
+    #[serde(deserialize_with = "lenient::string")]
+    birth_season: String,
+    /// the day of their birthday (0: none)
+    #[serde(deserialize_with = "lenient::int")]
+    birth_day: i64,
+    /// can be dated and married
+    #[serde(deserialize_with = "lenient::flag")]
+    romance: bool,
+    /// counts towards Perfection
+    #[serde(deserialize_with = "lenient::flag")]
+    perfection: bool,
+}
+
 /// The entries of one taste: item ids, categories and tags.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct TasteList {
+    /// item ids (bare)
     ids: Vec<String>,
+    /// item categories (negative numbers)
     categories: Vec<i64>,
+    /// context tags
     tags: Vec<String>,
 }
 
 impl TasteList {
+    /// One taste's entries as the game writes them: ids, categories and tags, space-separated.
     fn parse(text: &str) -> TasteList {
         let mut out = TasteList::default();
         for word in text.split_whitespace() {
@@ -74,58 +106,62 @@ impl TasteList {
 }
 
 /// One person's (or everyone's) tastes, love to hate.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Tastes(Vec<(Taste, TasteList)>);
 
 impl Tastes {
+    /// The taste that names this item itself, if any.
     fn by_id(&self, id: &str) -> Option<Taste> {
         self.0.iter().find(|(_, l)| l.ids.iter().any(|i| i == id)).map(|(t, _)| *t)
     }
 
+    /// The taste that names this category or one of these tags, if any.
     fn by_kind(&self, category: i64, tags: &[String]) -> Option<Taste> {
-        self.0
-            .iter()
-            .find(|(_, l)| (category != 0 && l.categories.contains(&category)) || l.tags.iter().any(|t| tags.contains(t)))
-            .map(|(t, _)| *t)
+        self.0.iter().find(|(_, l)| (category != 0 && l.categories.contains(&category)) || l.tags.iter().any(|t| tags.contains(t))).map(|(t, _)| *t)
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The villagers and what they think of gifts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Social {
+    /// every villager
     pub villagers: Vec<Villager>,
+    /// each villager's own tastes
     personal: HashMap<String, Tastes>,
+    /// everyone's tastes
     universal: Tastes,
 }
 
 impl Social {
     /// `villagers`: name -> {birth_season, birth_day, romance, perfection}; `tastes`: Data/NPCGiftTastes as it is.
     pub fn parse(villagers: &Value, tastes: &Value) -> Social {
-        let villagers = villagers
-            .entries()
-            .map(|(name, v)| Villager {
-                name: name.clone(),
-                birthday: Season::parse(v["birth_season"].s()).map(|s| (s, v["birth_day"].int())).filter(|(_, d)| *d > 0),
-                romance: v["romance"].flag(),
-                perfection: v["perfection"].flag(),
-            })
+        let villagers = lenient::model::<lenient::Table<RawVillager>>(villagers)
+            .0
+            .into_iter()
+            .map(|(name, v)| Villager { name, birthday: Season::parse(&v.birth_season).map(|s| (s, v.birth_day)).filter(|(_, d)| *d > 0), romance: v.romance, perfection: v.perfection })
             .collect();
+        let tastes = lenient::string_entries(tastes).unwrap_or_default();
+        let text = |key: &str| tastes.iter().find(|(k, _)| k == key).map_or("", |(_, t)| t.as_str());
         let mut universal = Tastes::default();
-        for (key, taste) in [("Universal_Love", Taste::Love), ("Universal_Like", Taste::Like), ("Universal_Neutral", Taste::Neutral), ("Universal_Dislike", Taste::Dislike), ("Universal_Hate", Taste::Hate)] {
-            universal.0.push((taste, TasteList::parse(tastes[key].s())));
+        for (key, taste) in
+            [("Universal_Love", Taste::Love), ("Universal_Like", Taste::Like), ("Universal_Neutral", Taste::Neutral), ("Universal_Dislike", Taste::Dislike), ("Universal_Hate", Taste::Hate)]
+        {
+            universal.0.push((taste, TasteList::parse(text(key))));
         }
         let mut personal = HashMap::new();
-        for (name, text) in tastes.entries() {
+        for (name, text) in &tastes {
             if name.starts_with("Universal_") {
                 continue;
             }
             // love text/love ids/like text/like ids/dislike text/dislike ids/hate text/hate ids/neutral text/neutral ids
-            let f: Vec<&str> = text.s().split('/').collect();
+            let f: Vec<&str> = text.split('/').collect();
             let field = |i: usize| TasteList::parse(f.get(i).copied().unwrap_or(""));
             personal.insert(name.clone(), Tastes(vec![(Taste::Love, field(1)), (Taste::Like, field(3)), (Taste::Neutral, field(9)), (Taste::Dislike, field(5)), (Taste::Hate, field(7))]));
         }
         Social { villagers, personal, universal }
     }
 
+    /// A villager by name.
     pub fn villager(&self, name: &str) -> Option<&Villager> {
         self.villagers.iter().find(|v| v.name == name)
     }

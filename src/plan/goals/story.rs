@@ -22,13 +22,18 @@ use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Pos, World};
 
+/// The logger of the story errands.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.story");
 /// The witch's errand: the void egg and what is made of it, the eggs bought at once (one for the henchman's jar, the
 /// rest for the collections), and the memory of the ink handed over.
 const VOID_EGG: &str = "305";
+/// Item id of void mayonnaise.
 const VOID_MAYO: &str = "308";
+/// Void eggs bought at once.
 const VOID_EGGS: i64 = 4;
+/// What the void egg costs, in gold.
 const VOID_EGG_PRICE: i64 = 5000;
+/// Memory key noting that the magic ink was handed over.
 const INK_GIVEN: &str = "magic_ink_given";
 
 /// The hunt's steps on foot: (the letter filed when it is done, the one needed first, what the errand is called, the
@@ -41,6 +46,7 @@ const HUNT: [(&str, &str, &str, &str, &str, &str, i64); 4] = [
 ];
 /// The step in the desert (taken along on a day there): the letters as above, and the solar essence.
 const DRAGON: (&str, &str, &str) = ("TH_SandDragon", "TH_MayorFridge", "768");
+/// The map action of the sand dragon in the desert.
 pub const DRAGON_ACTION: &str = "SandDragon";
 
 /// What the hunt still wants kept by (bare ids with how many): never sold, never given away.
@@ -83,15 +89,22 @@ pub fn errands(all: &World, progress: &Progress) -> Vec<Box<dyn Task>> {
 
 /// A chest in a place off the beaten track, walked up to and opened, until `got` shows among the farmer's own things.
 pub struct OpenChest {
+    /// what the errand is called
     label: String,
+    /// the place the chest is in
     place: String,
+    /// the item id that shows the chest was opened
     got: String,
+    /// the walk into the place, once begun
     goto: Option<GoTo>,
+    /// chest tiles tried and given up on
     tried: Vec<Pos>,
+    /// presses made at the current tile
     presses: i64,
 }
 
 impl OpenChest {
+    /// Open the chest in `place` until `got` is among the farmer's things.
     pub fn new(label: &str, place: &str, got: &str) -> OpenChest {
         OpenChest { label: label.to_string(), place: place.to_string(), got: got.to_string(), goto: None, tried: Vec::new(), presses: 0 }
     }
@@ -149,16 +162,24 @@ impl Task for OpenChest {
 /// A thing handed to someone who stands in a place of their own and keeps no hours (the henchman before the witch's
 /// hut): walked up to, the thing held out.
 pub struct HandTo {
+    /// what the errand is called
     label: String,
+    /// the place the person stands in
     place: String,
+    /// who the thing is handed to
     who: String,
+    /// the item id handed over
     item: String,
+    /// the walk into the place, once begun
     goto: Option<GoTo>,
+    /// how many of the item were held at the start
     had: Option<i64>,
+    /// presses made so far
     presses: i64,
 }
 
 impl HandTo {
+    /// Hand `item` to `who` in `place`.
     pub fn new(label: &str, place: &str, who: &str, item: &str) -> HandTo {
         HandTo { label: label.to_string(), place: place.to_string(), who: who.to_string(), item: item.to_string(), goto: None, had: None, presses: 0 }
     }
@@ -289,15 +310,22 @@ pub fn wizard(w: &World, all: &World, progress: &Progress) -> Vec<Box<dyn Task>>
 /// Something ordered where it is ordered: the walk into the place, and the one action sent there (the game's answer
 /// is in the log: a refusal is written down by the bot as "refused").
 pub struct Order {
+    /// what the errand is called
     label: String,
+    /// the place the action is sent in
     place: String,
+    /// the map action to send
     action: &'static str,
+    /// the body sent with the action
     body: serde_json::Value,
+    /// the walk into the place, once begun
     goto: Option<GoTo>,
+    /// the action has been sent
     sent: bool,
 }
 
 impl Order {
+    /// Send `action` with `body` once inside `place`.
     pub fn new(label: &str, place: &str, action: &'static str, body: serde_json::Value) -> Order {
         Order { label: label.to_string(), place: place.to_string(), action, body, goto: None, sent: false }
     }
@@ -340,9 +368,12 @@ impl Task for Order {
 /// forty bars between them, and the cavern gives them up slowly). With fewer, a diamond set in the shrine has him
 /// judge the farm again that night.
 const STATUE: &str = "(BC)160";
+/// Item id of a diamond.
 const DIAMOND: &str = "(O)72";
+/// Memory key noting that the statue of perfection stands on the farm.
 pub const STATUE_KEY: &str = "statue_of_perfection";
 
+/// The shrine errands: the statue set down, or the shrine pressed with or without a diamond.
 pub fn shrine(w: &World, all: &World, progress: &Progress, mem: &crate::tasks::Memory) -> Vec<Box<dyn Task>> {
     if w.clock.year < 3 {
         return Vec::new();
@@ -370,9 +401,13 @@ const SHRINE_PRESSES: i64 = 4;
 
 /// The shrine pressed: for the statue, or with a diamond held up to it.
 pub struct Shrine {
+    /// a diamond is held up to the shrine
     diamond: bool,
+    /// the walk to the shrine, once begun
     goto: Option<GoTo>,
+    /// presses made so far
     presses: i64,
+    /// diamonds held when the first press began
     had: Option<i64>,
 }
 
@@ -428,8 +463,11 @@ impl Task for Shrine {
 
 /// A thing set down on a free spot of the farm near the shipping bin, and its place remembered under `key`.
 pub struct SetDown {
+    /// the item id of the thing
     id: &'static str,
+    /// the memory key its place is noted under
     key: &'static str,
+    /// the placing, once begun
     inner: Option<crate::tasks::craft::Place>,
 }
 
@@ -471,6 +509,7 @@ impl Task for SetDown {
 /// tree's seed and the treasure totem, combat's the anvil and the mini-forge, fishing's the challenge bait,
 /// farming's the statue of blessings: eight recipes the crafting collection counts.
 const MASTERIES: [(usize, &str); 5] = [(3, "Mining"), (2, "Foraging"), (4, "Combat"), (1, "Fishing"), (0, "Farming")];
+/// The name of the mastery cave's map.
 const CAVE: &str = "MasteryCave";
 
 /// A mastery to claim today, when a level of it is earned and not yet spent.
@@ -487,9 +526,13 @@ pub fn mastery(progress: &Progress) -> Vec<Box<dyn Task>> {
 
 /// A pedestal of the mastery cave pressed, and its mastery claimed in the menu that comes up.
 pub struct Claim {
+    /// the skill's name on the cave's map
     skill: &'static str,
+    /// the walk to its pedestal, once begun
     goto: Option<GoTo>,
+    /// presses made so far
     presses: i64,
+    /// the mastery has been claimed in the menu
     claimed: bool,
 }
 
@@ -570,7 +613,9 @@ mod tests {
     #[test]
     fn the_hunt_goes_step_by_step() {
         let with = |flags: serde_json::Value| Progress::parse(&json!({ "flags": flags }));
-        let stock = World::parse(&json!({"inventory": [{"slot": 0, "id": "(O)787", "type": "object", "stack": 3}, {"slot": 1, "id": "(O)284", "type": "object", "stack": 10}, {"slot": 2, "id": "(O)768", "type": "object", "stack": 2}]}));
+        let stock = World::parse(
+            &json!({"inventory": [{"slot": 0, "id": "(O)787", "type": "object", "stack": 3}, {"slot": 1, "id": "(O)284", "type": "object", "stack": 10}, {"slot": 2, "id": "(O)768", "type": "object", "stack": 2}]}),
+        );
         let first = errands(&stock, &with(json!([])));
         assert_eq!(first.iter().map(|t| t.name()).collect::<Vec<_>>(), vec!["leave a battery pack in the tunnel's lock-box"]);
         // the shell is not at hand: the beets wait behind it, whatever the chest holds

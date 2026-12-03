@@ -4,9 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{json, Value};
 use sdvbot::base::JsonExt;
 use sdvbot::client::{Action, Game, GameUnavailable};
+use serde_json::{json, Value};
 
 pub type Pos = (i64, i64);
 
@@ -335,7 +335,9 @@ impl FakeGame {
             self.dirt
                 .iter()
                 .map(|((x, y), (watered, crop))| {
-                    let crop = crop.as_ref().map(|c| json!({"seed": "472", "harvest": "24", "phase": c.days.min(4), "phases": 4, "ready": c.days >= 4, "dead": c.dead, "regrow": -1, "days_left": (4 - c.days).max(0)}));
+                    let crop = crop
+                        .as_ref()
+                        .map(|c| json!({"seed": "472", "harvest": "24", "phase": c.days.min(4), "phases": 4, "ready": c.days >= 4, "dead": c.dead, "regrow": -1, "days_left": (4 - c.days).max(0)}));
                     json!({"x": x, "y": y, "watered": watered, "crop": crop})
                 })
                 .collect()

@@ -1,7 +1,6 @@
 //! The farm's animals: Robin's coops and barns (built, then made bigger), the herd bought from Marnie for each, the pail
 //! and shears, hay for the winter, and the daily round of the buildings (petting, produce, the doors).
 
-use crate::base::JsonExt;
 use crate::data::perfection::Progress;
 use crate::plan::keep::Keep;
 use crate::plan::milestones::{fetching, from_chest, CUSHION};
@@ -13,6 +12,7 @@ use crate::world::{Storage, World};
 
 /// Days of hay bought at a time, and the days' worth left in store when more is bought.
 const HAY_DAYS: i64 = 7;
+/// Days of hay left in store at or below which more is bought.
 const HAY_DAYS_LEFT: i64 = 3;
 
 /// Backpack slots the animal round wants free: a kind of produce each (eggs, wool, feet, milk, truffles ...).
@@ -21,9 +21,11 @@ const ANIMAL_ROOM: i64 = 12;
 const GRABBER_PURSE: i64 = 300_000;
 /// An auto-petter's price at Joja's, and the purse from which one is bought.
 const PETTER_PRICE: i64 = 50_000;
+/// Gold in the purse from which an auto-petter is bought.
 const PETTER_PURSE: i64 = 300_000;
 /// Silos kept (two hundred and forty hay each), and what Robin asks for one beside its materials.
 const SILOS: i64 = 3;
+/// What Robin asks in gold for a silo.
 const SILO_GOLD: i64 = 100;
 
 /// Robin's animal buildings in the order wanted: (type, gold, wood, stone, an upgrade of one standing). The barn
@@ -51,7 +53,15 @@ const HERD: [(&str, &str, usize, i64); 8] = [
 
 /// Is a building of type `have` at least a `want` (the same kind, as big or bigger)?
 pub fn at_least(have: &str, want: &str) -> bool {
-    let tier = |t: &str| if t.starts_with("Deluxe ") { 3 } else if t.starts_with("Big ") { 2 } else { 1 };
+    let tier = |t: &str| {
+        if t.starts_with("Deluxe ") {
+            3
+        } else if t.starts_with("Big ") {
+            2
+        } else {
+            1
+        }
+    };
     let family = |t: &str| t.rsplit(' ').next().unwrap_or(t).to_string();
     family(have) == family(want) && tier(have) >= tier(want)
 }
@@ -61,6 +71,7 @@ pub fn next_housing(progress: &Progress) -> Option<(&'static str, i64, i64, i64)
     next_house(progress).map(|h| (h.0, h.1, h.2, h.3))
 }
 
+/// The next animal building to make, as (type, gold, wood, stone, an upgrade of one standing).
 fn next_house(progress: &Progress) -> Option<(&'static str, i64, i64, i64, bool)> {
     if let Some(next) = HOUSES.iter().copied().find(|h| !progress.housing.iter().any(|b| at_least(&b.kind, h.0))) {
         return Some(next);
@@ -85,7 +96,9 @@ const PIG_BARNS: usize = 3;
 /// What Robin asks for wood and stone from the second year on (five times the first year's), and the gold kept by
 /// beside a building's price and its materials when they are bought.
 const WOOD_PRICE: i64 = 50;
+/// What Robin asks for a stone from the second year on, in gold.
 const STONE_PRICE: i64 = 100;
+/// Gold kept in the purse beside a building's price and its materials.
 const MATERIALS_SPARE: i64 = 15_000;
 
 /// The coops and barns, their animals and the daily round.
@@ -104,11 +117,12 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         let (short_wood, short_stone) = ((wood - all.count("388")).max(0), (stone - all.count("390")).max(0));
         let cost = short_wood * WOOD_PRICE + short_stone * STONE_PRICE;
         if cost > 0 && money >= gold + cost + MATERIALS_SPARE && world.player.house_upgrade_days < 0 {
-            let wants: Vec<Want> = [("(O)388", short_wood, WOOD_PRICE), ("(O)390", short_stone, STONE_PRICE)].into_iter().filter(|(_, n, _)| *n > 0).map(|(id, n, price)| Want::id(id, n, n * price)).collect();
+            let wants: Vec<Want> =
+                [("(O)388", short_wood, WOOD_PRICE), ("(O)390", short_stone, STONE_PRICE)].into_iter().filter(|(_, n, _)| *n > 0).map(|(id, n, price)| Want::id(id, n, n * price)).collect();
             if let Some(shop) = Shopping::new("Carpenter", wants) {
                 // (begun by ten: left to its turn among the day's errands, Robin had gone from her counter twice
                 // running when it came)
-                out.push(crate::tasks::town::Pressing::new(Box::new(Sequence { label: shop.name(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 3)), Box::new(shop)] }), ROBIN_BY));
+                out.push(crate::tasks::town::Pressing::boxed(Box::new(Sequence { label: shop.name(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 3)), Box::new(shop)] }), ROBIN_BY));
             }
         }
         if money >= gold + CUSHION && world.player.house_upgrade_days < 0 && from_chest(world, storage, &needs).is_some() {
@@ -116,7 +130,10 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
             if let Some(order) = AtCounter::new("Carpenter", &format!("have Robin build a {}", kind.to_lowercase()), action, serde_json::json!({"building": kind}), 1).map(|o| o.costing(gold)) {
                 // (the wood and stone want slots)
                 let trip = fetching(needs, Box::new(order));
-                out.push(crate::tasks::town::Pressing::new(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(crate::tasks::town::Afford(gold)), Box::new(Tidy::new(keep.clone(), false)), trip] }), ROBIN_BY));
+                out.push(crate::tasks::town::Pressing::boxed(
+                    Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(crate::tasks::town::Afford(gold)), Box::new(Tidy::new(keep.clone(), false)), trip] }),
+                    ROBIN_BY,
+                ));
             }
         }
     }
@@ -160,7 +177,7 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         let petters = world.with_stored(storage).count(PETTER);
         if unpetted > 0 && petters > 0 {
             tasks.push(Box::new(Fetch::optional(vec![(PETTER.to_string(), petters.min(unpetted))])));
-        } else if unpetted > 0 && world.player.money >= PETTER_PURSE + unpetted * PETTER_PRICE && progress.extra["joja"]["warehouse_event"].flag() {
+        } else if unpetted > 0 && world.player.money >= PETTER_PURSE + unpetted * PETTER_PRICE && progress.extra.joja.warehouse_event {
             if let Some(shop) = Shopping::new("Joja", vec![Want::id(PETTER, unpetted, unpetted * PETTER_PRICE)]) {
                 out.push(Box::new(shop));
             }
@@ -191,7 +208,7 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
         if from_chest(world, storage, &needs).is_some() {
             if let Some(order) = AtCounter::new("Carpenter", "have Robin build a silo", "build", serde_json::json!({"building": "Silo"}), 1).map(|o| o.costing(SILO_GOLD)) {
                 let trip = fetching(needs, Box::new(order));
-                out.push(crate::tasks::town::Pressing::new(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep.clone(), false)), trip] }), ROBIN_BY));
+                out.push(crate::tasks::town::Pressing::boxed(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep.clone(), false)), trip] }), ROBIN_BY));
             }
         }
     }

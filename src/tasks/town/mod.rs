@@ -2,6 +2,7 @@
 //! question answered (the broken bridge on the beach, the old mariner with his pendant), and the travelling cart
 //! that stands in the forest two days a week.
 
+pub mod cart;
 pub mod gifts;
 pub mod glass;
 pub mod hunt;
@@ -12,12 +13,13 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use crate::base::JsonExt;
-use crate::tasks::shop::{affordable, Want};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::Pos;
 
+pub use cart::{Cart, CART_DAYS, CART_SHUTS};
+
+/// The log of the town errands.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.town");
 
 /// Presses of a tile that bring nothing up before it is given up.
@@ -27,18 +29,29 @@ const SETTLE: i64 = 8;
 
 /// The walk next to a tile, the press of the action button on it, and the answer to the question that comes up.
 pub struct Press {
+    /// what the errand is called
     label: String,
+    /// the place the tile is in
     location: String,
+    /// the tile pressed
     at: Pos,
+    /// the key of the answer given to the question that comes up
     answer: String,
+    /// the gold it takes
     price: i64,
+    /// the hour (hhmm) it can no longer be done after
     until: Option<i64>,
+    /// the walk next to the tile
     goto: Option<GoTo>,
+    /// presses so far
     tries: i64,
+    /// whether the question has been answered
     answered: bool,
+    /// looks spent waiting after the answer
     settled: i64,
     /// a map action at the place that is gone once the press has done its work, and the memory key that is noted then
     gone: Option<(String, String)>,
+    /// whether the place's map has been looked at once since arriving
     looked: bool,
     /// the thing held up while pressing (the statue is shown a berry)
     holding: Option<String>,
@@ -53,8 +66,27 @@ pub struct Press {
 }
 
 impl Press {
+    /// A press of the tile `at` in `location`, answering any question that comes up with the key `answer`.
     pub fn new(label: &str, location: &str, at: Pos, answer: &str) -> Press {
-        Press { label: label.to_string(), location: location.to_string(), at, answer: answer.to_string(), price: 0, until: None, goto: None, tries: 0, answered: false, settled: 0, gone: None, looked: false, holding: None, spot_name: None, entering: None, stand: None, action_name: None }
+        Press {
+            label: label.to_string(),
+            location: location.to_string(),
+            at,
+            answer: answer.to_string(),
+            price: 0,
+            until: None,
+            goto: None,
+            tries: 0,
+            answered: false,
+            settled: 0,
+            gone: None,
+            looked: false,
+            holding: None,
+            spot_name: None,
+            entering: None,
+            stand: None,
+            action_name: None,
+        }
     }
 
     /// The gold it takes: not walked to with less.
@@ -112,6 +144,7 @@ impl Press {
         ctx.grid(&self.location).map_or(true, |g| g.actions.iter().any(|(_, _, a)| a.starts_with(action.as_str())))
     }
 
+    /// Note the day under the key of `gone`, if there is one.
     fn note_gone(&self, ctx: &mut Ctx) {
         if let Some((_, key)) = &self.gone {
             ctx.mem.note(key, json!(ctx.world.clock.days_played));
@@ -298,7 +331,9 @@ impl Task for Foremost {
 /// everything else, the farm's own round included. (The seeds on a season's first day: bought after the animals and
 /// the town's other counters, at four in the afternoon, they went into the ground at eleven at night.)
 pub struct Early {
+    /// the errand held to the hour
     pub task: Box<dyn Task>,
+    /// the hour (hhmm) by which it must be done
     pub by: i64,
 }
 
@@ -354,12 +389,16 @@ impl Task for Early {
 
 /// A thing carried is used, once (a totem set off).
 pub struct UseItem {
+    /// the id of the thing used
     id: String,
+    /// what the errand is called
     label: String,
+    /// whether the order to use it has been sent
     sent: bool,
 }
 
 impl UseItem {
+    /// The errand `label` to use the thing `id`.
     pub fn new(label: &str, id: &str) -> UseItem {
         UseItem { id: id.to_string(), label: label.to_string(), sent: false }
     }
@@ -387,13 +426,18 @@ impl Task for UseItem {
 /// Galaxy souls forged into the galaxy sword, one after another, with the mini-forge and the cinder shards carried
 /// (the bridge's `forge` asks the forge's own rules): done when none is left or the forge takes no more.
 pub struct ForgeSword {
+    /// what the errand is called
     label: String,
+    /// the id of the sword
     sword: String,
+    /// the id of what is forged into it (the souls)
     with: String,
+    /// forges tried so far
     tries: i64,
 }
 
 impl ForgeSword {
+    /// The errand to forge `with` into `sword`.
     pub fn new(sword: &str, with: &str) -> ForgeSword {
         ForgeSword { label: "forge the galaxy souls into the sword".to_string(), sword: sword.to_string(), with: with.to_string(), tries: 0 }
     }
@@ -425,21 +469,29 @@ impl Task for ForgeSword {
 /// A tile dug up with the hoe for what a secret note says lies under it: walked up to, struck, and stood on for what
 /// comes out of the ground.
 pub struct HoeAt {
+    /// what the errand is called
     label: String,
+    /// the place the tile is in
     location: String,
+    /// the tile to dig
     at: Pos,
+    /// the walk to the tile
     goto: Option<GoTo>,
+    /// hoe blows struck so far
     blows: i64,
+    /// looks spent after the digging, for what comes out of the ground
     waited: i64,
     /// shaken by hand, not dug: a fruit tree under the greenhouse's glass, whose fruit falls at the farmer's feet
     by_hand: bool,
 }
 
 impl HoeAt {
+    /// The errand `label` to dig the tile `at` in `location`.
     pub fn new(label: &str, location: &str, at: Pos) -> HoeAt {
         HoeAt { label: label.to_string(), location: location.to_string(), at, goto: None, blows: 0, waited: 0, by_hand: false }
     }
 
+    /// Shake the tile by hand instead of digging it.
     pub fn by_hand(mut self) -> HoeAt {
         self.by_hand = true;
         self
@@ -513,12 +565,15 @@ impl Task for HoeAt {
 /// journal's: those are planned anew whenever the journal changes, and an errand marked so that the journal knows
 /// nothing of was dropped from the day at the first quest handed in.)
 pub struct Pressing {
+    /// the errand held to the hour
     pub task: Box<dyn Task>,
+    /// the hour (hhmm) by which it is to be begun
     pub by: i64,
 }
 
 impl Pressing {
-    pub fn new(task: Box<dyn Task>, by: i64) -> Box<dyn Task> {
+    /// The errand `task` boxed up to be begun by `by`.
+    pub fn boxed(task: Box<dyn Task>, by: i64) -> Box<dyn Task> {
         Box::new(Pressing { task, by })
     }
 }
@@ -581,137 +636,33 @@ impl Task for Pressing {
     }
 }
 
-/// Where the travelling cart stands, the tile its counter is pressed at, the days of the week it comes (Friday and
-/// Sunday) and the hour it leaves.
-pub const CART_PLACE: &str = "Forest";
-pub const CART_TILE: Pos = (27, 11);
-/// Where a customer stands: below the counter (the tiles beside it are the cart's own body).
-pub const CART_STAND: Pos = (27, 12);
-pub const CART_DAYS: [i64; 2] = [5, 7];
-pub const CART_SHUTS: i64 = 2000;
-
-/// A look at the travelling cart: of what it has brought today, whatever is on the list is bought (its stock is ten
-/// things out of hundreds, different every time, at three to five times their price: the one shop where a thing out
-/// of season, or from a place not yet reached, can be had).
-pub struct Cart {
-    pub wants: Vec<Want>,
-    goto: Option<GoTo>,
-    tries: i64,
-    finished: bool,
-    pub bought: Vec<String>,
-}
-
-impl Cart {
-    pub fn new(wants: Vec<Want>) -> Cart {
-        Cart { wants, goto: None, tries: 0, finished: false, bought: Vec::new() }
-    }
-
-    fn shop_menu(&mut self, menu: &crate::world::Menu, money: i64, w: &crate::world::World, progress: &crate::data::perfection::Progress) -> Step {
-        let stock = menu.raw["stock"].list();
-        for entry in stock.iter() {
-            let id = entry["id"].text();
-            if self.bought.contains(&id) || entry["recipe"].flag() {
-                continue;
-            }
-            let Some(want) = self.wants.iter().find(|w| w.id.as_deref().is_some_and(|w| crate::world::item::same(&id, w))) else { continue };
-            let n = affordable(want, entry, money);
-            // (room made first: a full pack refuses the purchase)
-            if n > 0 {
-                if let Some(way) = crate::tasks::make_way(w, progress, &id) {
-                    return way;
-                }
-            }
-            self.bought.push(id.clone());
-            if n > 0 {
-                crate::log_info!(LOG, "the cart has {} ({}): buying {n} at {} each", entry["name"].s(), id, entry["price"].int());
-                return Step::act("buy", json!({"id": entry["id"], "count": n, "recipe": false}));
-            }
-            crate::log_info!(LOG, "the cart has {} ({}) at {} each: too dear ({} in the purse, {} allowed)", entry["name"].s(), id, entry["price"].int(), money, want.budget);
-        }
-        if self.bought.is_empty() {
-            let names: Vec<String> = stock.iter().map(|e| e["name"].text()).collect();
-            crate::log_info!(LOG, "nothing wanted on the cart today: {}", names.join(", "));
-        }
-        self.finished = true;
-        Step::act("menu_close", json!({}))
-    }
-}
-
-impl Task for Cart {
-    fn name(&self) -> String {
-        "look over the travelling cart".to_string()
-    }
-
-    fn place(&self) -> Option<String> {
-        Some(CART_PLACE.to_string())
-    }
-
-    fn spot(&self) -> Option<Pos> {
-        Some(CART_STAND)
-    }
-
-    fn deadline(&self) -> Option<i64> {
-        Some(CART_SHUTS)
-    }
-
-    fn shut_today(&self, clock: &crate::world::Clock) -> bool {
-        !CART_DAYS.contains(&clock.weekday())
-    }
-
-    fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
-        let menu = ctx.world.menu.as_ref()?;
-        (menu.kind == "ShopMenu" && !self.finished).then(|| self.shop_menu(menu, ctx.world.player.money, ctx.world, ctx.progress))
-    }
-
-    fn step(&mut self, ctx: &mut Ctx) -> Step {
-        if self.finished {
-            return Step::Done;
-        }
-        if let Some(wait) = busy(ctx.world) {
-            return wait;
-        }
-        let w = ctx.world;
-        if w.clock.time >= CART_SHUTS {
-            return Step::Fail("the cart has gone for the day".to_string());
-        }
-        if w.player.location == CART_PLACE && w.player.pos() == CART_STAND {
-            self.tries += 1;
-            if self.tries > PRESSES {
-                return Step::Fail(format!("the cart did not open at {CART_TILE:?}"));
-            }
-            return interact(CART_TILE, None);
-        }
-        let goto = self.goto.get_or_insert_with(|| GoTo::tile(CART_PLACE, CART_STAND));
-        match goto.step(ctx) {
-            Step::Done => {
-                self.goto = None;
-                Step::Wait(0.0)
-            }
-            other => other,
-        }
-    }
-}
-
 /// Where it is noted that the statue in the Secret Woods has had its berry (the day).
 pub const STATUE_FED: &str = "statue_fed";
 /// The sweet gem berry and the stardrop, as things carried.
 const BERRY: &str = "(O)417";
+/// The stardrop, as a thing carried.
 const STARDROP: &str = "(O)434";
 /// Presses of the statue before it is given up for the day, and the looks between two.
 const STATUE_PRESSES: i64 = 10;
+/// Looks between two presses of the statue.
 const STATUE_PAUSE: i64 = 6;
 
 /// The old statue in the Secret Woods: shown a sweet gem berry it takes the berry (its eyes light up a moment later);
 /// pressed again, with a slot free in the pack, it hands over a stardrop. Two presses, a second apart at least: the
 /// first errand made one, took the berry there, and went home without the stardrop.
 pub struct Statue {
+    /// the walk to the statue
     goto: Option<GoTo>,
+    /// the statue's tile, once found on the map
     at: Option<Pos>,
+    /// presses of the statue so far
     presses: i64,
+    /// looks still to wait before the next press
     pause: i64,
 }
 
 impl Statue {
+    /// The errand with no press made yet.
     pub fn new() -> Statue {
         Statue { goto: None, at: None, presses: 0, pause: 0 }
     }
@@ -786,6 +737,7 @@ impl Task for Statue {
 
 /// Hoe swings at bare ground that turn nothing up before a place is left, and the most in all.
 const DIG_TRIES: i64 = 3;
+/// The most hoe swings in all at a place.
 const DIG_MOST: i64 = 150;
 /// The share of strength below which the digging stops.
 const DIG_RESERVE: f64 = 0.25;
@@ -794,12 +746,19 @@ const DIG_RESERVE: f64 = 0.25;
 /// tile in twelve anywhere off the farm): tile after tile hoed, the nearest first, and what comes up picked up, until
 /// `wanted` is carried, the hour is up, or the strength is.
 pub struct Dig {
+    /// the place to dig in
     place: String,
+    /// the id of the thing dug for
     wanted: String,
+    /// the hour (hhmm) the digging stops
     until: i64,
+    /// the walk to the next tile
     goto: Option<GoTo>,
+    /// tiles already hoed or given up
     dug: HashSet<Pos>,
+    /// hoe swings so far
     swings: i64,
+    /// the tile being hoed and the swings struck at it
     target: Option<(Pos, i64)>,
     /// dug for as many as the morning gives, not for the first one (winter's packets of seed take a yam each)
     many: bool,
@@ -808,6 +767,7 @@ pub struct Dig {
 }
 
 impl Dig {
+    /// The errand to dig in `place` for `wanted` until `until` (hhmm).
     pub fn new(place: &str, wanted: &str, until: i64) -> Dig {
         Dig { place: place.to_string(), wanted: wanted.to_string(), until, goto: None, dug: HashSet::new(), swings: 0, target: None, many: false, walked_to: None }
     }

@@ -3,7 +3,6 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
 use crate::data::calendar::{self, Shop};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
@@ -12,17 +11,23 @@ use crate::world::{Grid, Menu, Pos};
 /// One thing to buy: by id or by name, how many, and the most to spend on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Want {
+    /// the item id wanted, when it is asked for by id
     pub id: Option<String>,
+    /// the item name wanted, when it is asked for by name
     pub name: Option<String>,
+    /// how many to buy
     pub count: i64,
+    /// the most to spend on it, in gold
     pub budget: i64,
 }
 
 impl Want {
+    /// A thing asked for by item id.
     pub fn id(id: &str, count: i64, budget: i64) -> Want {
         Want { id: Some(id.to_string()), name: None, count, budget }
     }
 
+    /// A thing asked for by name.
     pub fn named(name: &str, count: i64, budget: i64) -> Want {
         Want { id: None, name: Some(name.to_string()), count, budget }
     }
@@ -32,10 +37,11 @@ impl Want {
         Want { id: None, name: Some(RECIPES.to_string()), count: 99, budget }
     }
 
-    fn matches(&self, entry: &serde_json::Value) -> bool {
+    /// Does this entry of the shop's stock answer the want?
+    fn matches(&self, entry: &crate::world::StockEntry) -> bool {
         match (&self.id, &self.name) {
-            (Some(id), _) => crate::world::item::same(entry["id"].s(), id),
-            (None, Some(name)) => entry["name"].s().eq_ignore_ascii_case(name) || entry["display"].s().eq_ignore_ascii_case(name),
+            (Some(id), _) => crate::world::item::same(entry.id.as_str(), id),
+            (None, Some(name)) => entry.name.as_str().eq_ignore_ascii_case(name) || entry.display.as_str().eq_ignore_ascii_case(name),
             _ => false,
         }
     }
@@ -45,9 +51,9 @@ impl Want {
 pub const RECIPES: &str = "*recipes*";
 
 /// How many of a stock entry to buy: no more than wanted, in stock, within the budget and the money.
-pub fn affordable(want: &Want, entry: &serde_json::Value, money: i64) -> i64 {
-    let price = entry["price"].int().max(1);
-    let stock = entry["stock"].int_or(i64::MAX);
+pub fn affordable(want: &Want, entry: &crate::world::StockEntry, money: i64) -> i64 {
+    let price = entry.price.max(1);
+    let stock = entry.stock;
     want.count.min(stock).min(want.budget / price).min(money / price).max(0)
 }
 
@@ -57,6 +63,7 @@ pub fn counter_front(grid: &Grid, counter: Pos) -> Option<Pos> {
     grid.passable(below.0, below.1).then_some(below)
 }
 
+/// Is the farmer standing at the counter: on its front tile, or next to it when there is no front?
 fn at_counter(pos: Pos, counter: Pos, front: Option<Pos>) -> bool {
     match front {
         Some(f) => pos == f,
@@ -64,6 +71,7 @@ fn at_counter(pos: Pos, counter: Pos, front: Option<Pos>) -> bool {
     }
 }
 
+/// The walk to the counter: to its front tile when there is one, else next to it.
 fn walk_to_counter(location: &str, counter: Pos, front: Option<Pos>) -> GoTo {
     match front {
         Some(f) => GoTo::tile(location, f),
@@ -75,27 +83,37 @@ fn walk_to_counter(location: &str, counter: Pos, front: Option<Pos>) -> GoTo {
 const COUNTER_TRIES: i64 = 12;
 /// Who stands behind a shop's counter.
 const BEHIND: [(&str, &str); 6] = [("SeedShop", "Pierre"), ("FishShop", "Willy"), ("Blacksmith", "Clint"), ("AnimalShop", "Marnie"), ("ScienceHouse", "Robin"), ("Saloon", "Gus")];
+/// The game's ticks between two tries at a counter.
 const COUNTER_TICKS: i64 = 90;
 
 /// Shops kept from no counter: (shop, the villager spoken to).
 const KEEPERS: [(&str, &str); 3] = [("ShadowShop", "Krobus"), ("Dwarf", "Dwarf"), ("Raccoon", "MrsRaccoon")];
 
+/// A visit to a shop to buy what is wanted.
 pub struct Shopping {
+    /// the shop to buy from
     pub shop: &'static Shop,
+    /// what is still to buy
     pub wants: Vec<Want>,
+    /// the walk to the counter, while it lasts
     goto: Option<GoTo>,
+    /// tries made at the counter
     tries: i64,
     /// the game's frame at the last try
     tried_at: i64,
+    /// the shop has been closed after the buying
     finished: bool,
+    /// what was bought: item id and count
     pub bought: Vec<(String, i64)>,
 }
 
 impl Shopping {
+    /// Buy these wants at the shop `shop_id`; none when the shop is unknown.
     pub fn new(shop_id: &str, wants: Vec<Want>) -> Option<Shopping> {
         Some(Shopping { shop: calendar::shop(shop_id)?, wants, goto: None, tries: 0, tried_at: 0, finished: false, bought: Vec::new() })
     }
 
+    /// The tile of the counter, or of the keeper standing in place of one.
     fn counter(&self, ctx: &mut Ctx) -> Option<Pos> {
         let grid = ctx.grid(self.shop.location).ok()?;
         let pos = ctx.world.player.pos();
@@ -117,12 +135,12 @@ impl Shopping {
         // unknown recipes first, one at a time (each buy changes the stock)
         if let Some(i) = self.wants.iter().position(|w| w.name.as_deref() == Some(RECIPES)) {
             let budget = self.wants[i].budget;
-            let spent: i64 = self.bought.iter().filter_map(|(id, _)| menu.raw["stock"].list().iter().find(|e| e["id"].s() == id).map(|e| e["price"].int())).sum();
-            let next = menu.raw["stock"].list().iter().filter(|e| e["recipe"].flag() && !e["known"].flag() && !self.bought.iter().any(|(id, _)| id == e["id"].s())).find(|e| e["price"].int() <= money.min(budget - spent));
+            let spent: i64 = self.bought.iter().filter_map(|(id, _)| menu.stock.iter().find(|e| e.id.as_str() == id).map(|e| e.price)).sum();
+            let next = menu.stock.iter().filter(|e| e.recipe && !e.known && !self.bought.iter().any(|(id, _)| id == e.id.as_str())).find(|e| e.price <= money.min(budget - spent));
             match next {
                 Some(e) => {
-                    self.bought.push((e["id"].text(), 1));
-                    return Step::act("buy", json!({"id": e["id"], "count": 1, "recipe": true}));
+                    self.bought.push((e.id.clone(), 1));
+                    return Step::act("buy", json!({"id": e.id, "count": 1, "recipe": true}));
                 }
                 None => {
                     self.wants.remove(i);
@@ -130,7 +148,7 @@ impl Shopping {
             }
         }
         while let Some(want) = self.wants.first().cloned() {
-            let entry = menu.raw["stock"].list().iter().find(|e| want.matches(e)).cloned();
+            let entry = menu.stock.iter().find(|e| want.matches(e)).cloned();
             self.wants.remove(0);
             let what = want.name.clone().or(want.id.clone()).unwrap_or_default();
             // (a want the shop cannot meet is said out loud: it would come back every day unseen)
@@ -141,15 +159,15 @@ impl Shopping {
             let n = affordable(&want, &entry, money);
             if n > 0 {
                 // (room made first: a full pack refuses the purchase; the want is asked again on the next look)
-                if let Some(way) = here.and_then(|(w, p)| crate::tasks::make_way(w, p, entry["id"].s())) {
+                if let Some(way) = here.and_then(|(w, p)| crate::tasks::make_way(w, p, entry.id.as_str())) {
                     self.wants.insert(0, want);
                     return way;
                 }
-                crate::log_info!(crate::logging::Logger::new("sdvbot"), "buying {n} {what} at {} ({} each)", self.shop.id, entry["price"].int());
-                self.bought.push((entry["id"].text(), n));
-                return Step::act("buy", json!({"id": entry["id"], "count": n}));
+                crate::log_info!(crate::logging::Logger::new("sdvbot"), "buying {n} {what} at {} ({} each)", self.shop.id, entry.price);
+                self.bought.push((entry.id.clone(), n));
+                return Step::act("buy", json!({"id": entry.id, "count": n}));
             }
-            crate::log_info!(crate::logging::Logger::new("sdvbot"), "refused: {what} at {} costs {} each, budget {} for {}, money {money}", self.shop.id, entry["price"].int(), want.budget, want.count);
+            crate::log_info!(crate::logging::Logger::new("sdvbot"), "refused: {what} at {} costs {} each, budget {} for {}, money {money}", self.shop.id, entry.price, want.budget, want.count);
         }
         self.finished = true;
         Step::act("menu_close", json!({}))
@@ -286,13 +304,16 @@ impl Task for Shopping {
 /// Eat what is carried of one dish until the farmer's strength is back (or the dish is gone): the meal bought at the
 /// Saloon when the day's energy is spent.
 pub struct Feast {
+    /// the id of the dish
     pub id: String,
     /// energy one helping gives (no more is eaten once less than that is missing)
     pub gives: f64,
+    /// helpings eaten so far
     pub eaten: i64,
 }
 
 impl Feast {
+    /// Eat the dish `id`, each helping giving `gives` energy.
     pub fn new(id: &str, gives: f64) -> Feast {
         Feast { id: id.to_string(), gives, eaten: 0 }
     }
@@ -330,20 +351,38 @@ impl Task for Feast {
 
 /// A counter service that is not a shop: answer its questions in order (Robin: "Upgrade" then "Yes" for the house).
 pub struct Service {
+    /// the shop whose counter gives the service
     pub shop: &'static Shop,
+    /// the answers given to its questions, in order
     pub answers: Vec<String>,
+    /// what the errand is called in the log
     label: String,
+    /// the walk to the counter, while it lasts
     goto: Option<GoTo>,
+    /// the counter has been used
     used: bool,
+    /// the position in `answers` of the next one to give
     next_answer: usize,
+    /// looks spent waiting for the next question to show
     waited: i64,
     /// what the service costs: not walked to with less in the purse
     price: i64,
 }
 
 impl Service {
+    /// Use the counter of the shop `shop_id` and give these answers, called `label` in the log; none when the shop
+    /// is unknown.
     pub fn new(shop_id: &str, label: &str, answers: &[&str]) -> Option<Service> {
-        Some(Service { shop: calendar::shop(shop_id)?, answers: answers.iter().map(|a| a.to_string()).collect(), label: label.to_string(), goto: None, used: false, next_answer: 0, waited: 0, price: 0 })
+        Some(Service {
+            shop: calendar::shop(shop_id)?,
+            answers: answers.iter().map(|a| a.to_string()).collect(),
+            label: label.to_string(),
+            goto: None,
+            used: false,
+            next_answer: 0,
+            waited: 0,
+            price: 0,
+        })
     }
 
     /// The gold it takes. (Planned at dawn with gold for it, the house's upgrade was walked to at four with three
@@ -432,12 +471,16 @@ impl Task for Service {
 
 /// Take back an upgraded tool: the action button at Clint's counter hands it over.
 pub struct Collect {
+    /// Clint's upgrade counter
     shop: &'static Shop,
+    /// the walk to the counter, while it lasts
     goto: Option<GoTo>,
+    /// times the counter has been used
     tries: i64,
 }
 
 impl Collect {
+    /// Take back the upgraded tool, if Clint's counter can be found.
     pub fn new() -> Option<Collect> {
         Some(Collect { shop: calendar::shop("ClintUpgrade")?, goto: None, tries: 0 })
     }
@@ -533,13 +576,15 @@ mod tests {
 
     #[test]
     fn buys_what_it_can_afford() {
-        let entry = json!({"id": "(O)472", "name": "Parsnip Seeds", "price": 20, "stock": 2147483647});
+        let stock = |v: serde_json::Value| crate::base::lenient::model::<crate::world::StockEntry>(&v);
+        let entry = stock(json!({"id": "(O)472", "name": "Parsnip Seeds", "price": 20, "stock": 2147483647}));
         assert_eq!(affordable(&Want::id("472", 15, 1000), &entry, 500), 15);
         assert_eq!(affordable(&Want::id("472", 15, 100), &entry, 500), 5);
         assert_eq!(affordable(&Want::id("472", 15, 1000), &entry, 50), 2);
-        let scarce = json!({"id": "(O)499", "price": 1000, "stock": 1});
+        let scarce = stock(json!({"id": "(O)499", "price": 1000, "stock": 1}));
         assert_eq!(affordable(&Want::id("499", 3, 99999), &scarce, 99999), 1);
-        assert!(Want::named("copper pickaxe", 1, 1).matches(&json!({"name": "Copper Pickaxe"})));
+        assert!(Want::named("copper pickaxe", 1, 1).matches(&stock(json!({"name": "Copper Pickaxe"}))));
+        assert_eq!(affordable(&Want::id("499", 3, 99999), &stock(json!({"id": "(O)499", "price": 1000})), 99999), 3, "no stock said: no limit");
     }
 
     #[test]

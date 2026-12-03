@@ -8,6 +8,7 @@ use crate::logging::Logger;
 use crate::supervisor::{own_session, pids_where, STEAM_APP_ID};
 use crate::{log_info, log_warning};
 
+/// The logger of this module.
 static LOG: Logger = Logger::new("sdvbot.steam");
 
 /// Seconds Steam may take to log in (it may update itself first) before the game is launched anyway.
@@ -18,11 +19,13 @@ pub fn needed(game_dir: &Path) -> bool {
     game_dir.parent().and_then(Path::parent).is_some_and(|apps| apps.join(format!("appmanifest_{STEAM_APP_ID}.acf")).is_file())
 }
 
+/// Whether the Steam client is running.
 fn running() -> bool {
     // the client itself, not its helpers (steamwebhelper, ...)
     !pids_where(|exe| exe == "steam").is_empty()
 }
 
+/// The file where Steam logs its connection.
 fn connection_log() -> PathBuf {
     base::home().join(".steam/steam/logs/connection_log.txt")
 }

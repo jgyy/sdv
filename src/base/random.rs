@@ -1,13 +1,19 @@
 //! the original's `random.Random`, bit for bit: the Mersenne Twister and the methods the bot and the model runs use,
 //! so that a seeded run draws exactly what the original version drew.
 
+/// The Mersenne Twister's state: 624 words.
 const N: usize = 624;
+/// The Mersenne Twister's middle word offset.
 const M: usize = 397;
 
+/// Python's Mersenne Twister generator, with the same seeding and draws as `random.Random`.
 #[derive(Clone)]
 pub struct Random {
+    /// the generator's state
     mt: [u32; N],
+    /// the next word of the state to draw (N: the state is used up and regenerated)
     idx: usize,
+    /// the second normal draw of a pair, kept for the next `gauss` (as Python keeps it)
     gauss_next: Option<f64>,
 }
 
@@ -38,6 +44,7 @@ impl Random {
         Self::new(((t ^ (here << 64) ^ ((std::process::id() as u128) << 32)) & (u128::MAX >> 1)) as i128)
     }
 
+    /// Reseed as `random.seed(seed)` does for an integer seed (its absolute value).
     pub fn seed(&mut self, seed: i128) {
         let mut a = seed.unsigned_abs();
         let mut key: Vec<u32> = Vec::new();
@@ -52,6 +59,7 @@ impl Random {
         self.gauss_next = None;
     }
 
+    /// Seed the state from one word (the reference `init_genrand`).
     fn init_genrand(&mut self, s: u32) {
         self.mt[0] = s;
         for i in 1..N {
@@ -60,6 +68,7 @@ impl Random {
         self.idx = N;
     }
 
+    /// Seed the state from an array of words, as Python seeds from an integer (the reference `init_by_array`).
     fn init_by_array(&mut self, key: &[u32]) {
         self.init_genrand(19650218);
         let (mut i, mut j) = (1usize, 0usize);
@@ -86,6 +95,7 @@ impl Random {
         self.mt[0] = 0x8000_0000;
     }
 
+    /// The next 32-bit word (the reference `genrand_int32`).
     fn genrand(&mut self) -> u32 {
         if self.idx >= N {
             for k in 0..N {

@@ -8,13 +8,14 @@
 //! | [`crops::Crops`] | `crops` (Data/Crops) | what to plant, when it is ready |
 //! | [`fish::FishTable`] | `fish` (Data/Fish + Data/Locations) | where and when each fish bites |
 //! | [`recipes::Recipes`] | `cooking`, `crafting` | ingredients of every recipe |
-//! | [`bundles::Bundles`] | `bundles` (the save's own bundle set) | what the Community Center still wants |
+//! | [`bundles::BundleSet`] | `bundles` (the save's own bundle set) | what the Community Center still wants |
 //! | [`social::Social`] | `villagers`, `tastes` (Data/Characters, Data/NPCGiftTastes) | birthdays and gifts |
 //! | [`MonsterGoals`] | `monsters` (Data/MonsterSlayerQuests) | the Adventurer's Guild's eradication goals |
 
 pub mod bundles;
 pub mod calendar;
 pub mod crops;
+pub mod extra;
 pub mod fish;
 pub mod perfection;
 pub mod quests;
@@ -24,74 +25,84 @@ pub mod social;
 use std::collections::HashMap;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::base::JsonExt;
+use crate::base::{lenient, JsonExt};
 use crate::client::{Game, GameUnavailable};
 use crate::logging::Logger;
 use crate::world::item::bare;
 use crate::{log_info, log_warning};
 
+/// The log of the game data's loading.
 static LOG: Logger = Logger::new("sdvbot.data");
 
 /// The data sets the bot asks the bridge for.
 pub const SETS: [&str; 10] = ["objects", "crops", "fish", "cooking", "crafting", "bundles", "villagers", "tastes", "monsters", "museum"];
 
 /// One object from Data/Objects.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ObjectInfo {
+    /// its bare id (the table's key)
+    #[serde(skip_deserializing)]
     pub id: String,
     /// the internal name (English)
+    #[serde(deserialize_with = "lenient::text")]
     pub name: String,
+    /// the game's category (negative)
+    #[serde(deserialize_with = "lenient::int")]
     pub category: i64,
+    /// what it sells for
+    #[serde(deserialize_with = "lenient::int")]
     pub price: i64,
+    /// the energy it gives when eaten (-300: inedible)
+    #[serde(default = "lenient::n::<-300>", deserialize_with = "lenient::int")]
     pub edibility: i64,
     /// the object's type: Basic, Arch, Minerals, Fish, Cooking, Crafting, Seeds, Ring, asdf ...
+    #[serde(rename = "type", deserialize_with = "lenient::text")]
     pub kind: String,
+    /// its context tags
+    #[serde(deserialize_with = "lenient::strings")]
     pub tags: Vec<String>,
     /// the shops that sell it, with their price
+    #[serde(deserialize_with = "lenient::ints")]
     pub shops: HashMap<String, i64>,
 }
 
 /// Data/Objects by bare id.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "lenient::Table<ObjectInfo>")]
 pub struct Objects(pub HashMap<String, ObjectInfo>);
 
+impl From<lenient::Table<ObjectInfo>> for Objects {
+    fn from(table: lenient::Table<ObjectInfo>) -> Objects {
+        Objects(table.0.into_iter().map(|(id, o)| (id.clone(), ObjectInfo { id, ..o })).collect())
+    }
+}
+
 impl Objects {
+    /// Data/Objects as the bridge sends it (an object of objects by bare id).
     pub fn parse(v: &Value) -> Objects {
-        Objects(
-            v.entries()
-                .map(|(id, o)| {
-                    (
-                        id.clone(),
-                        ObjectInfo {
-                            id: id.clone(),
-                            name: o["name"].text(),
-                            category: o["category"].int(),
-                            price: o["price"].int(),
-                            edibility: o["edibility"].int_or(-300),
-                            kind: o["type"].text(),
-                            tags: o["tags"].strings(),
-                            shops: o["shops"].entries().map(|(shop, price)| (shop.clone(), price.int())).collect(),
-                        },
-                    )
-                })
-                .collect(),
-        )
+        lenient::model(v)
     }
 
+    /// An object by its id (qualified or bare).
     pub fn get(&self, id: &str) -> Option<&ObjectInfo> {
         self.0.get(bare(id))
     }
 
+    /// An object's name (the id itself for one the table does not have).
     pub fn name(&self, id: &str) -> String {
         self.get(id).map(|o| o.name.clone()).unwrap_or_else(|| id.to_string())
     }
 
+    /// What an object sells for (0 for one the table does not have).
     pub fn price(&self, id: &str) -> i64 {
         self.get(id).map_or(0, |o| o.price)
     }
 
+    /// An object's category (0 for one the table does not have).
     pub fn category(&self, id: &str) -> i64 {
         self.get(id).map_or(0, |o| o.category)
     }
@@ -103,20 +114,35 @@ impl Objects {
 }
 
 /// One of the Adventurer's Guild's eradication goals.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MonsterGoal {
+    /// the goal's key (the table's)
+    #[serde(skip_deserializing)]
     pub key: String,
     /// monster names that count towards it
+    #[serde(deserialize_with = "lenient::strings")]
     pub targets: Vec<String>,
+    /// monsters to slay for it
+    #[serde(deserialize_with = "lenient::int")]
     pub count: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Every eradication goal, in the game's order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "lenient::Table<MonsterGoal>")]
 pub struct MonsterGoals(pub Vec<MonsterGoal>);
 
+impl From<lenient::Table<MonsterGoal>> for MonsterGoals {
+    fn from(table: lenient::Table<MonsterGoal>) -> MonsterGoals {
+        MonsterGoals(table.0.into_iter().map(|(key, g)| MonsterGoal { key, ..g }).collect())
+    }
+}
+
 impl MonsterGoals {
+    /// The goals as the bridge sends them (an object of goals by key).
     pub fn parse(v: &Value) -> MonsterGoals {
-        MonsterGoals(v.entries().map(|(k, g)| MonsterGoal { key: k.clone(), targets: g["targets"].strings(), count: g["count"].int() }).collect())
+        lenient::model(v)
     }
 
     /// The goal a monster counts towards.
@@ -126,14 +152,21 @@ impl MonsterGoals {
 }
 
 /// Everything the bot knows about the game's content.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GameData {
+    /// Data/Objects
     pub objects: Objects,
+    /// the crops, by seed
     pub crops: crops::Crops,
+    /// the fish, by id
     pub fish: fish::FishTable,
+    /// every recipe
     pub recipes: recipes::Recipes,
+    /// the save's bundles
     pub bundles: bundles::BundleSet,
+    /// the villagers and their tastes
     pub social: social::Social,
+    /// the eradication goals
     pub monsters: MonsterGoals,
     /// bare ids the museum takes (artifacts and minerals)
     pub museum: Vec<String>,
@@ -163,7 +196,7 @@ impl GameData {
         for name in SETS {
             let got = game.data(name)?;
             let value = if crate::client::failed(&got) {
-                log_warning!(LOG, "the bridge has no data set {name}: {}", got["error"].text());
+                log_warning!(LOG, "the bridge has no data set {name}: {}", crate::client::refusal(&got));
                 cache_dir.and_then(|d| std::fs::read_to_string(d.join(format!("{name}.json"))).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
             } else {
                 // (the set itself: an answer may carry the bridge's own fields beside it. With the game's clock added

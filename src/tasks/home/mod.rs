@@ -3,17 +3,17 @@
 //! at 2,500).
 
 pub mod arcade;
+pub mod huts;
 pub mod joja;
-pub mod raccoon;
 pub mod lost;
 pub mod prize;
-pub mod huts;
+pub mod raccoon;
 
-use crate::base::JsonExt;
 use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Pos, Tool};
 
+/// The log of the family errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.home");
 
 /// Looks spent looking for someone who is not where they were last seen, before the other place is tried.
@@ -24,6 +24,7 @@ const PRESSES: i64 = 3;
 /// One to be gone up to and pressed once: the pet (petted) or a child (talked to).
 #[derive(Clone, Debug)]
 pub struct Visit {
+    /// who to go up to (the pet's or a child's name)
     pub name: String,
     /// where they were last seen, then where else they may be
     pub places: Vec<String>,
@@ -32,27 +33,37 @@ pub struct Visit {
 /// The pet's water bowl: the tile the watering can is used on and the tile it is used from.
 #[derive(Clone, Debug)]
 pub struct Bowl {
+    /// the tile the watering can is used on
     pub at: Pos,
 }
 
 /// Look after the family: the bowl filled, then each one gone up to and pressed.
 pub struct Family {
+    /// what the errand is called
     label: String,
+    /// the pet's water bowl, when there is a pet
     bowl: Option<Bowl>,
+    /// the ones still to visit, the one in hand first
     visits: Vec<Visit>,
+    /// the walk to the place in hand
     goto: Option<GoTo>,
     /// the place tried for the visit in hand (index into its places)
     tried: usize,
+    /// looks spent on the visit in hand
     looks: i64,
+    /// presses spent on the visit in hand
     presses: i64,
+    /// whether the bowl has been dealt with (filled, or not to be)
     watered: bool,
 }
 
 impl Family {
+    /// The errand named `label` for the bowl (if any) and the visits, in order.
     pub fn new(label: &str, bowl: Option<Bowl>, visits: Vec<Visit>) -> Family {
         Family { label: label.to_string(), bowl, visits, goto: None, tried: 0, looks: 0, presses: 0, watered: false }
     }
 
+    /// Drop the visit in hand and start on the next.
     fn next_visit(&mut self) {
         if !self.visits.is_empty() {
             self.visits.remove(0);
@@ -63,6 +74,7 @@ impl Family {
         self.presses = 0;
     }
 
+    /// Fill the pet's bowl with the watering can, or the walk to it; `None` when there is nothing more to do for it.
     fn fill_bowl(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let bowl = self.bowl.clone()?;
         if self.watered {
@@ -188,24 +200,23 @@ impl Task for Family {
 
 /// The family's errand for today, from the bridge's report: the pet (petted until its friendship is full, its bowl
 /// filled whenever it is dry) and each child old enough to talk who has not been talked to.
-pub fn errand(extra: &serde_json::Value, raining: bool) -> Option<Family> {
+pub fn errand(extra: &crate::data::extra::Extra, raining: bool) -> Option<Family> {
     let mut visits = Vec::new();
     let mut bowl = None;
-    for pet in extra["pets"].list() {
-        if !pet["petted"].flag() && pet["points"].int() < pet["max"].int_or(1000) {
-            let seen = pet["location"].text();
+    for pet in &extra.pets {
+        if !pet.petted && pet.points < pet.max {
+            let seen = pet.location.clone();
             let other = if seen == "FarmHouse" { "Farm" } else { "FarmHouse" };
-            visits.push(Visit { name: pet["name"].text(), places: vec![if seen.is_empty() { "Farm".to_string() } else { seen.clone() }, other.to_string()] });
+            visits.push(Visit { name: pet.name.clone(), places: vec![if seen.is_empty() { "Farm".to_string() } else { seen.clone() }, other.to_string()] });
         }
-        let b = &pet["bowl"];
-        if !b.is_null() && !b["watered"].flag() && !raining {
-            bowl = Some(Bowl { at: (b["x"].int(), b["y"].int() + b["h"].int_or(2) - 1) });
+        if let Some(b) = pet.bowl.as_ref().filter(|b| !b.watered && !raining) {
+            bowl = Some(Bowl { at: (b.x, b.y + b.h - 1) });
         }
     }
-    for child in extra["children"].list() {
+    for child in &extra.children {
         // (a newborn and a baby in the crib do not talk; from crawling on, twenty points a day)
-        if child["age"].int() >= 2 && !child["talked_today"].flag() && child["points"].int() < 2500 {
-            visits.push(Visit { name: child["name"].text(), places: vec!["FarmHouse".to_string(), "Farm".to_string()] });
+        if child.age >= 2 && !child.talked_today && child.points < 2500 {
+            visits.push(Visit { name: child.name.clone(), places: vec!["FarmHouse".to_string(), "Farm".to_string()] });
         }
     }
     if visits.is_empty() && bowl.is_none() {
@@ -223,19 +234,20 @@ mod tests {
 
     #[test]
     fn the_pet_is_petted_and_its_bowl_filled_and_the_children_talked_to() {
-        let extra = json!({
+        let read = |v: serde_json::Value| crate::base::lenient::model::<crate::data::extra::Extra>(&v);
+        let extra = read(json!({
             "pets": [{"name": "Dudley", "points": 42, "max": 1000, "petted": false, "location": "Farm", "bowl": {"watered": false, "x": 53, "y": 7, "w": 2, "h": 2}}],
             "children": [
                 {"name": "Ava", "age": 3, "points": 300, "talked_today": false},
                 {"name": "Leo", "age": 1, "points": 0, "talked_today": false},
                 {"name": "Max", "age": 3, "points": 2500, "talked_today": false}
             ]
-        });
+        }));
         let f = errand(&extra, false).unwrap();
         assert_eq!(f.visits.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), vec!["Dudley", "Ava"]);
         assert_eq!(f.bowl.as_ref().unwrap().at, (53, 8));
         // (rain fills the bowl; a pet at full friendship is not gone to)
-        let done = json!({"pets": [{"name": "Dudley", "points": 1000, "max": 1000, "petted": false, "location": "Farm", "bowl": {"watered": false, "x": 53, "y": 7, "w": 2, "h": 2}}]});
+        let done = read(json!({"pets": [{"name": "Dudley", "points": 1000, "max": 1000, "petted": false, "location": "Farm", "bowl": {"watered": false, "x": 53, "y": 7, "w": 2, "h": 2}}]}));
         assert!(errand(&done, true).is_none());
     }
 }

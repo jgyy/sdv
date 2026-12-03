@@ -3,9 +3,8 @@
 
 use std::collections::HashSet;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::base::JsonExt;
 use crate::world::map::{distance, Grid, Tile};
 use crate::world::Pos;
 
@@ -73,15 +72,14 @@ pub fn keep_clear(grid: &Grid) -> HashSet<Pos> {
     out
 }
 
+/// Tiles as the bot's memory keeps them: `[[x, y], ...]`.
 pub fn to_json(tiles: &[Pos]) -> Value {
-    json!(tiles.iter().map(|(x, y)| [x, y]).collect::<Vec<_>>())
+    serde_json::to_value(tiles).unwrap_or_default()
 }
 
+/// Tiles as the bot's memory keeps them (`[[x, y], ...]`; anything else there is skipped).
 pub fn from_json(v: &Value) -> Vec<Pos> {
-    v.list().iter().filter_map(|p| match p.list() {
-        [x, y, ..] => Some((x.int(), y.int())),
-        _ => None,
-    }).collect()
+    crate::base::lenient::tiles_of(v)
 }
 
 #[cfg(test)]
@@ -90,15 +88,7 @@ mod tests {
 
     #[test]
     fn picks_clear_soil_near_the_anchor() {
-        let g = Grid::from_rows("Farm", &[
-            "################",
-            "#,,,,,,,,,,,,,,#",
-            "#,,,,,,SSS,,,,,#",
-            "#,,,,,,SSS,,,,,#",
-            "#,,,,,,,,,,,,,,#",
-            "#......FF......#",
-            "################",
-        ]);
+        let g = Grid::from_rows("Farm", &["################", "#,,,,,,,,,,,,,,#", "#,,,,,,SSS,,,,,#", "#,,,,,,SSS,,,,,#", "#,,,,,,,,,,,,,,#", "#......FF......#", "################"]);
         let tiles = choose(&g, (3, 3), 9, &HashSet::new(), &HashSet::new());
         assert_eq!(tiles.len(), 9);
         assert!(tiles.iter().all(|&(x, y)| g.at(x, y) == Tile::Soil), "no stones when clean soil is as near: {tiles:?}");

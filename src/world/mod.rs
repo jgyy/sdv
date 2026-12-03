@@ -1,184 +1,78 @@
 //! What the bot knows of the game at one moment: `/state` read into types. Everything here is a snapshot; the bot reads
-//! a fresh one before every decision.
+//! a fresh one before every decision. The types derive serde's `Deserialize` leniently (see `base::lenient`): a field
+//! the bridge leaves out, or sends in another type, reads as its default.
 
+mod arcade;
 pub mod item;
 pub mod map;
+pub mod npcs;
+mod place;
+mod storage;
+mod time;
+pub mod watch;
 
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::{lenient, JsonExt};
+pub use arcade::{ArcadeSave, Minigame};
 pub use item::{Item, ItemKind, Tool};
-pub use map::{Door, Grid, Tile, Warp};
+pub use map::{Grid, Tile};
+pub use npcs::Npcs;
+pub use place::*;
+pub use storage::Storage;
+pub use time::*;
+pub use watch::Watch;
 
 /// A tile position.
 pub type Pos = (i64, i64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Season {
-    Spring,
-    Summer,
-    Fall,
-    Winter,
-}
-
-impl Season {
-    pub const ALL: [Season; 4] = [Season::Spring, Season::Summer, Season::Fall, Season::Winter];
-
-    pub fn parse(s: &str) -> Option<Season> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "spring" | "0" => Some(Season::Spring),
-            "summer" | "1" => Some(Season::Summer),
-            "fall" | "autumn" | "2" => Some(Season::Fall),
-            "winter" | "3" => Some(Season::Winter),
-            _ => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Season::Spring => "spring",
-            Season::Summer => "summer",
-            Season::Fall => "fall",
-            Season::Winter => "winter",
-        }
-    }
-
-    pub fn next(self) -> Season {
-        Season::ALL[(self.index() + 1) % 4]
-    }
-
-    pub fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl std::fmt::Display for Season {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Weather {
-    Sun,
-    Rain,
-    Storm,
-    Snow,
-    Wind,
-    GreenRain,
-}
-
-impl Weather {
-    pub fn parse(s: &str) -> Weather {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "rain" | "rainy" => Weather::Rain,
-            "storm" | "lightning" => Weather::Storm,
-            "snow" => Weather::Snow,
-            "wind" | "debris" => Weather::Wind,
-            "greenrain" | "green_rain" => Weather::GreenRain,
-            _ => Weather::Sun,
-        }
-    }
-
-    /// Rain waters the crops (and brings out the rain-only fish).
-    pub fn wet(self) -> bool {
-        matches!(self, Weather::Rain | Weather::Storm | Weather::GreenRain)
-    }
-}
 
 /// Food worth no more than this is a meal rather than a thing to sell.
 pub const MEAL_PRICE: i64 = 150;
 /// ... and for a farm with this much gold, any dish is: its dives ended on floor 141 "hurt, with nothing to eat",
 /// four million in the purse and a pizza worth three hundred too dear to bite into.
 pub const RICH_MEALS: i64 = 200_000;
+/// What a meal may be worth once the farm has [`RICH_MEALS`] gold.
 pub const RICH_MEAL_PRICE: i64 = 1500;
 
 /// What a meal may be worth, by the gold at hand.
 pub fn meal_price(money: i64) -> i64 {
-    if money >= RICH_MEALS { RICH_MEAL_PRICE } else { MEAL_PRICE }
-}
-
-/// The in-game date and time.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Clock {
-    /// 600 (6:00 am) to 2600 (2:00 am the next day), in the game's hhmm form
-    pub time: i64,
-    /// 1..=28
-    pub day: i64,
-    pub season: Season,
-    pub year: i64,
-    pub weather: Weather,
-    pub tomorrow: Weather,
-    /// the fortune teller's luck, about -0.1..0.1
-    pub luck: f64,
-    /// today's festival, if there is one
-    pub festival: Option<String>,
-    pub days_played: i64,
-}
-
-impl Default for Clock {
-    fn default() -> Self {
-        Clock { time: 600, day: 1, season: Season::Spring, year: 1, weather: Weather::Sun, tomorrow: Weather::Sun, luck: 0.0, festival: None, days_played: 1 }
+    if money >= RICH_MEALS {
+        RICH_MEAL_PRICE
+    } else {
+        MEAL_PRICE
     }
 }
 
-impl Clock {
-    /// Minutes since 6:00 am (the game's time is hhmm, so 1350 is 13:50).
-    pub fn minutes(&self) -> i64 {
-        minutes_of(self.time)
-    }
-
-    /// Minutes left before 2:00 am, when the player passes out.
-    pub fn minutes_left(&self) -> i64 {
-        minutes_of(2600) - self.minutes()
-    }
-
-    /// 1 = Monday .. 7 = Sunday (every season starts on a Monday).
-    pub fn weekday(&self) -> i64 {
-        (self.day - 1) % 7 + 1
-    }
-
-    /// Days left in this season after today.
-    pub fn days_left(&self) -> i64 {
-        28 - self.day
-    }
-
-    /// A number that grows by one each day: `(year, season, day)` in one.
-    pub fn day_number(&self) -> i64 {
-        (self.year - 1) * 112 + self.season.index() as i64 * 28 + self.day
-    }
-}
-
-impl std::fmt::Display for Clock {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Y{} {} {} {:02}:{:02}", self.year, self.season, self.day, (self.time / 100) % 24, self.time % 100)
-    }
-}
-
-/// Minutes since 6:00 am of a time in the game's hhmm form.
-pub fn minutes_of(time: i64) -> i64 {
-    (time / 100) * 60 + time % 100 - 360
-}
-
-/// The game's hhmm form of a number of minutes since 6:00 am.
-pub fn time_of(minutes: i64) -> i64 {
-    let m = minutes + 360;
-    (m / 60) * 100 + m % 60
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The farmer's skill levels (0 to 10 each).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Skills {
+    /// farming
+    #[serde(deserialize_with = "lenient::int")]
     pub farming: i64,
+    /// fishing
+    #[serde(deserialize_with = "lenient::int")]
     pub fishing: i64,
+    /// foraging
+    #[serde(deserialize_with = "lenient::int")]
     pub foraging: i64,
+    /// mining
+    #[serde(deserialize_with = "lenient::int")]
     pub mining: i64,
+    /// combat
+    #[serde(deserialize_with = "lenient::int")]
     pub combat: i64,
+    /// luck (a skill the game keeps but never raises)
+    #[serde(deserialize_with = "lenient::int")]
     pub luck: i64,
 }
 
 impl Skills {
+    /// The five skills that are raised, by the game's names.
     pub const NAMES: [&'static str; 5] = ["farming", "fishing", "foraging", "mining", "combat"];
 
+    /// A skill's level by its name (0 for a name it does not know).
     pub fn get(&self, name: &str) -> i64 {
         match name {
             "farming" => self.farming,
@@ -197,63 +91,163 @@ impl Skills {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The farmer: where they stand, how they are, what they wear and what they have earned.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Player {
+    /// the farmer's name
+    #[serde(deserialize_with = "lenient::text")]
     pub name: String,
+    /// the location the farmer is in, by the game's name for it (`Farm`, `Town`, `UndergroundMine77` ...)
+    #[serde(deserialize_with = "lenient::text")]
     pub location: String,
+    /// the column of the tile the farmer stands on
+    #[serde(deserialize_with = "lenient::int")]
     pub x: i64,
+    /// the row of the tile the farmer stands on
+    #[serde(deserialize_with = "lenient::int")]
     pub y: i64,
     /// 0 up, 1 right, 2 down, 3 left
+    #[serde(default = "lenient::n::<2>", deserialize_with = "lenient::int")]
     pub facing: i64,
+    /// the energy left
+    #[serde(deserialize_with = "lenient::float")]
     pub stamina: f64,
+    /// the energy when rested
+    #[serde(default = "lenient::f::<270>", deserialize_with = "lenient::float")]
     pub max_stamina: f64,
+    /// the health left
+    #[serde(deserialize_with = "lenient::int")]
     pub health: i64,
+    /// the health when whole
+    #[serde(default = "lenient::n::<100>", deserialize_with = "lenient::int")]
     pub max_health: i64,
+    /// the gold that may be spent: `purse`, less what is held back for a purpose
+    #[serde(deserialize_with = "lenient::int")]
     pub money: i64,
-    /// all the gold carried; `money` is what of it may be spent (less while some is held back for a purpose)
+    /// all the gold carried (as `money` is read from the bridge; holding some back lowers only `money`)
+    #[serde(skip_deserializing)]
     pub purse: i64,
     /// the selected inventory slot
+    #[serde(deserialize_with = "lenient::int")]
     pub slot: i64,
+    /// the farmer may walk (no menu, event or animation holds them)
+    #[serde(deserialize_with = "lenient::flag")]
     pub can_move: bool,
+    /// a tool is being swung
+    #[serde(deserialize_with = "lenient::flag")]
     pub using_tool: bool,
     /// a meal under way (a few seconds, with no moving)
+    #[serde(deserialize_with = "lenient::flag")]
     pub eating: bool,
     /// walking a path the bridge was given
+    #[serde(deserialize_with = "lenient::flag")]
     pub walking: bool,
     /// on a horse
+    #[serde(deserialize_with = "lenient::flag")]
     pub riding: bool,
-    /// what the boots worn are worth (-1: none on)
+    /// what the boots worn are worth (-1: none on; the most there is when the bridge does not say)
+    #[serde(default = "unworn", deserialize_with = "lenient::int")]
     pub worn: i64,
-    /// the rings on the left and right hand, the hat and the trinket worn (qualified ids, "" for none), and whether a
-    /// trinket can be worn at all (combat mastery's slot)
+    /// the rings on the left and right hand (qualified ids, "" for none)
+    #[serde(deserialize_with = "lenient::strings")]
     pub rings: Vec<String>,
+    /// the hat worn (a qualified id, "" for none)
+    #[serde(deserialize_with = "lenient::text")]
     pub hat: String,
+    /// the trinket worn (a qualified id, "" for none)
+    #[serde(deserialize_with = "lenient::text")]
     pub trinket: String,
+    /// a trinket can be worn at all (combat mastery's slot)
+    #[serde(deserialize_with = "lenient::flag")]
     pub trinket_slot: bool,
     /// where the horse is: (location, tile, named)
+    #[serde(deserialize_with = "horse")]
     pub horse: Option<(String, Pos, bool)>,
     /// the buffs on: "food", "drink" ...
+    #[serde(deserialize_with = "lenient::strings")]
     pub buffs: Vec<String>,
     /// the speed the buffs add
+    #[serde(deserialize_with = "lenient::float")]
     pub buff_speed: f64,
+    /// the skills' levels
+    #[serde(deserialize_with = "lenient::nested")]
     pub skills: Skills,
     /// 0 the cabin, 1 kitchen, 2 nursery, 3 cellar
+    #[serde(deserialize_with = "lenient::int")]
     pub house: i64,
+    /// the slots of the backpack (12, 24 or 36)
+    #[serde(default = "lenient::n::<12>", deserialize_with = "lenient::int")]
     pub backpack: i64,
+    /// the deepest floor of the Mines reached
+    #[serde(deserialize_with = "lenient::int")]
     pub deepest_mine: i64,
+    /// the deepest floor of the Skull Cavern reached
+    #[serde(deserialize_with = "lenient::int")]
     pub deepest_skull: i64,
     /// the tool Clint has and the days until it is ready
+    #[serde(deserialize_with = "upgrading")]
     pub upgrading: Option<(String, i64)>,
+    /// days until Robin's work on the farmhouse is done (0: none under way)
+    #[serde(deserialize_with = "lenient::int")]
     pub house_upgrade_days: i64,
     /// flags the planner asks about: mail received, keys and wallet items (`rusty_key`, `skull_key`, `can_read_junimo`)
+    #[serde(deserialize_with = "lenient::strings")]
     pub flags: Vec<String>,
 }
 
+/// What boots are worth when the bridge does not say (as if the best were worn: none are bought for nothing).
+fn unworn() -> i64 {
+    i64::MAX
+}
+
+/// Where the horse stands, as the bridge sends it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Horse {
+    /// the location it is in
+    #[serde(deserialize_with = "lenient::text")]
+    location: String,
+    /// its tile's column
+    #[serde(deserialize_with = "lenient::int")]
+    x: i64,
+    /// its tile's row
+    #[serde(deserialize_with = "lenient::int")]
+    y: i64,
+    /// it has been given a name (a horse not named yet asks for one when mounted)
+    #[serde(deserialize_with = "lenient::flag")]
+    named: bool,
+}
+
+/// The horse, if there is one: (location, tile, named).
+fn horse<'de, D: Deserializer<'de>>(d: D) -> Result<Option<(String, Pos, bool)>, D::Error> {
+    Ok(lenient::opt::<D, Horse>(d)?.map(|h| (h.location, (h.x, h.y), h.named)))
+}
+
+/// A tool at Clint's, as the bridge sends it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Upgrade {
+    /// the tool's name (none: no tool is there)
+    #[serde(deserialize_with = "lenient::string_opt")]
+    tool: Option<String>,
+    /// days until it is ready
+    #[serde(deserialize_with = "lenient::int")]
+    days: i64,
+}
+
+/// The tool Clint is upgrading and the days until it is ready, if any.
+fn upgrading<'de, D: Deserializer<'de>>(d: D) -> Result<Option<(String, i64)>, D::Error> {
+    Ok(lenient::opt::<D, Upgrade>(d)?.and_then(|u| u.tool.map(|t| (t, u.days))))
+}
+
 impl Player {
+    /// The tile the farmer stands on.
     pub fn pos(&self) -> Pos {
         (self.x, self.y)
     }
 
+    /// Does the farmer have this flag (mail, a key, a wallet item)?
     pub fn has(&self, flag: &str) -> bool {
         self.flags.iter().any(|f| f == flag)
     }
@@ -269,571 +263,390 @@ impl Player {
 }
 
 /// One answer a question dialogue offers.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Response {
+    /// what the game calls the answer (sent back to choose it)
+    #[serde(deserialize_with = "lenient::text")]
     pub key: String,
+    /// the answer's words on screen
+    #[serde(deserialize_with = "lenient::text")]
     pub text: String,
 }
 
-/// The menu on screen (dialogue, letter, shop, level-up, end-of-day shipping ...).
-#[derive(Clone, Debug, PartialEq)]
+/// The menu on screen (dialogue, letter, shop, level-up, end-of-day shipping ...), with what the bridge tells of the
+/// kinds of menu the bot works (a shop's stock, a chest's items, a level-up's professions ...).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Value")]
 pub struct Menu {
     /// the menu's class name: DialogueBox, LetterViewerMenu, ShopMenu, LevelUpMenu, ShippingMenu, ItemGrabMenu ...
     pub kind: String,
+    /// the words on it (a dialogue's, a letter's)
     pub text: String,
+    /// the answers a question offers
     pub responses: Vec<Response>,
-    /// everything the bridge sent about it (per-menu details)
+    /// the question a question dialogue asks
+    pub question: String,
+    /// a dialogue box still opening (its words not all shown yet)
+    pub opening: bool,
+    /// a shop's stock
+    pub stock: Vec<StockEntry>,
+    /// a chest's or a catch's items, slot by slot (`None`: an empty slot)
+    pub items: Vec<Option<Item>>,
+    /// the professions a level-up offers, by the game's numbers
+    pub professions: Vec<i64>,
+    /// the museum's donation menu or the prize machine is busy (an animation under way)
+    pub busy: bool,
+    /// the museum's donation menu: how many of a thing are held on the cursor
+    pub held: i64,
+    /// the prize machine's tickets left
+    pub tickets: i64,
+    /// everything the bridge sent about it (for the log)
     pub raw: Value,
 }
 
-/// A festival under way: its booths and people, and the star tokens held (the Fair's).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Fest {
+/// A menu as the bridge sends it (the fields a kind of menu does not have are left out).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawMenu {
+    /// the menu's class name
+    #[serde(rename = "type", deserialize_with = "lenient::text")]
+    kind: String,
+    /// the words on it
+    #[serde(deserialize_with = "lenient::text")]
+    text: String,
+    /// the answers a question offers
+    #[serde(deserialize_with = "lenient::list")]
+    responses: Vec<Response>,
+    /// the question asked
+    #[serde(deserialize_with = "lenient::string")]
+    question: String,
+    /// still opening
+    #[serde(deserialize_with = "lenient::flag")]
+    opening: bool,
+    /// a shop's stock
+    #[serde(deserialize_with = "lenient::list")]
+    stock: Vec<StockEntry>,
+    /// a chest's items
+    #[serde(deserialize_with = "item::slots")]
+    items: Vec<Option<Item>>,
+    /// the professions offered
+    #[serde(deserialize_with = "professions")]
+    professions: Vec<i64>,
+    /// busy with an animation
+    #[serde(deserialize_with = "lenient::flag")]
+    busy: bool,
+    /// held on the cursor
+    #[serde(deserialize_with = "lenient::int")]
+    held: i64,
+    /// the prize machine's tickets
+    #[serde(deserialize_with = "lenient::int")]
+    tickets: i64,
+}
+
+/// The numbers of a list, as [`JsonExt::int`] reads each.
+fn professions<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
+    Ok(Value::deserialize(d)?.list().iter().map(JsonExt::int).collect())
+}
+
+impl From<Value> for Menu {
+    fn from(raw: Value) -> Menu {
+        let m: RawMenu = lenient::model(&raw);
+        Menu {
+            kind: m.kind,
+            text: m.text,
+            responses: m.responses,
+            question: m.question,
+            opening: m.opening,
+            stock: m.stock,
+            items: m.items,
+            professions: m.professions,
+            busy: m.busy,
+            held: m.held,
+            tickets: m.tickets,
+            raw,
+        }
+    }
+}
+
+/// One thing a shop sells.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StockEntry {
+    /// its qualified id
+    #[serde(deserialize_with = "lenient::text")]
     pub id: String,
+    /// its internal name
+    #[serde(deserialize_with = "lenient::string")]
+    pub name: String,
+    /// the name shown (a recipe's: "... Recipe")
+    #[serde(deserialize_with = "lenient::string")]
+    pub display: String,
+    /// its price in gold
+    #[serde(deserialize_with = "lenient::int")]
+    pub price: i64,
+    /// how many the shop has (the most there is when it does not say: no limit)
+    #[serde(default = "unlimited", deserialize_with = "lenient::int")]
+    pub stock: i64,
+    /// it is a recipe (the thing's recipe, not the thing)
+    #[serde(deserialize_with = "lenient::flag")]
+    pub recipe: bool,
+    /// a recipe the farmer knows already
+    #[serde(deserialize_with = "lenient::flag")]
+    pub known: bool,
+    /// what it is paid for with besides gold, a qualified id ("" for gold alone)
+    #[serde(deserialize_with = "lenient::string")]
+    pub trade: String,
+    /// how many of `trade` it costs
+    #[serde(deserialize_with = "lenient::int")]
+    pub trade_count: i64,
+}
+
+impl Default for StockEntry {
+    fn default() -> Self {
+        StockEntry { id: String::new(), name: String::new(), display: String::new(), price: 0, stock: unlimited(), recipe: false, known: false, trade: String::new(), trade_count: 0 }
+    }
+}
+
+/// A stock the shop does not count: no limit.
+fn unlimited() -> i64 {
+    i64::MAX
+}
+
+/// A festival under way: its booths and people, and the star tokens held (the Fair's).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fest {
+    /// the festival's id (`festival_fall16` ...)
+    #[serde(deserialize_with = "lenient::text")]
+    pub id: String,
+    /// the Fair's star tokens held
+    #[serde(deserialize_with = "lenient::int")]
     pub tokens: i64,
     /// the grange displays have been judged
+    #[serde(deserialize_with = "lenient::flag")]
     pub judged: bool,
     /// things set out in the farmer's display
+    #[serde(deserialize_with = "lenient::int")]
     pub grange: i64,
-    /// booths by kind (wheel, prizes, grange, tokens ...), with their tiles
+    /// booths by kind (wheel, prizes, grange, tokens ...), with their tiles; a counter by what its tile says
+    /// ("action OpenShop ...")
+    #[serde(deserialize_with = "fest_spots")]
     pub spots: Vec<(String, Pos)>,
+    /// the people at the festival, with their tiles
+    #[serde(deserialize_with = "fest_actors")]
     pub actors: Vec<(String, Pos)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// A booth or a counter at a festival, as the bridge sends it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FestSpot {
+    /// the action its tile has, if any (a counter's `OpenShop ...`)
+    action: Value,
+    /// the booth's kind
+    #[serde(deserialize_with = "lenient::text")]
+    kind: String,
+    /// its tile's column
+    #[serde(deserialize_with = "lenient::int")]
+    x: i64,
+    /// its tile's row
+    #[serde(deserialize_with = "lenient::int")]
+    y: i64,
+}
+
+/// The festival's booths by kind (a counter told by what its tile says: "action OpenShop ..." rather than a booth's
+/// kind).
+fn fest_spots<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Pos)>, D::Error> {
+    let spots = lenient::list::<D, FestSpot>(d)?;
+    Ok(spots.into_iter().map(|t| (if t.action.is_null() { t.kind } else { format!("action {}", t.action.s()) }, (t.x, t.y))).collect())
+}
+
+/// Someone at a festival, as the bridge sends them.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Actor {
+    /// their name
+    #[serde(deserialize_with = "lenient::text")]
+    name: String,
+    /// their tile's column
+    #[serde(deserialize_with = "lenient::int")]
+    x: i64,
+    /// their tile's row
+    #[serde(deserialize_with = "lenient::int")]
+    y: i64,
+}
+
+/// The people at the festival, with their tiles.
+fn fest_actors<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Pos)>, D::Error> {
+    Ok(lenient::list::<D, Actor>(d)?.into_iter().map(|a| (a.name, (a.x, a.y))).collect())
+}
+
+/// A cutscene playing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EventInfo {
+    /// the event's id
+    #[serde(deserialize_with = "lenient::text")]
     pub id: String,
+    /// it can be skipped
+    #[serde(deserialize_with = "lenient::flag")]
     pub skippable: bool,
     /// skipped or finished, and fading out: it goes away by itself (skipping again would start the fade over)
+    #[serde(deserialize_with = "lenient::flag")]
     pub ending: bool,
 }
 
 /// The fishing rod and the fishing minigame.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawFishing")]
 pub struct Fishing {
     /// "" (not fishing), timing (charging the cast), casting, waiting, nibble, reeling, minigame, caught, treasure
     pub phase: String,
+    /// how far the cast being charged would go, 0..1
     pub power: f64,
+    /// the minigame, while it is on
     pub bar: Option<Bar>,
     /// the fish on the line in the minigame (its bare id; empty when the bridge does not say)
     pub fish: String,
 }
 
+/// The rod and the minigame as the bridge sends them (the fish on the line is named inside the minigame's state).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawFishing {
+    /// the rod's phase
+    #[serde(deserialize_with = "lenient::text")]
+    phase: String,
+    /// the cast's power
+    #[serde(deserialize_with = "lenient::float")]
+    power: f64,
+    /// the minigame, while it is on
+    #[serde(deserialize_with = "lenient::opt")]
+    bar: Option<RawBar>,
+}
+
+/// The minigame as the bridge sends it: its state, and the fish's qualified id.
+#[derive(Deserialize)]
+struct RawBar {
+    /// the minigame's state
+    #[serde(flatten)]
+    bar: Bar,
+    /// the fish on the line (a qualified id)
+    #[serde(default, deserialize_with = "lenient::text")]
+    fish_id: String,
+}
+
+impl From<RawFishing> for Fishing {
+    fn from(raw: RawFishing) -> Fishing {
+        let fish = raw.bar.as_ref().map(|b| item::bare(&b.fish_id).to_string()).unwrap_or_default();
+        Fishing { phase: raw.phase, power: raw.power, bar: raw.bar.map(|b| b.bar), fish }
+    }
+}
+
 /// The fishing minigame's state, in the game's own units (pixels on a 568-pixel track, 0 at the top).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Bar {
     /// the fish's position
+    #[serde(deserialize_with = "lenient::float")]
     pub fish: f64,
+    /// the fish's speed (positive: going down)
+    #[serde(deserialize_with = "lenient::float")]
     pub fish_speed: f64,
+    /// where the fish is heading
+    #[serde(deserialize_with = "lenient::float")]
     pub fish_target: f64,
-    /// the green bar's top and height, and its speed (positive: falling)
+    /// the green bar's top
+    #[serde(deserialize_with = "lenient::float")]
     pub bar: f64,
+    /// the green bar's height
+    #[serde(default = "lenient::f::<96>", deserialize_with = "lenient::float")]
     pub height: f64,
+    /// the green bar's speed (positive: falling)
+    #[serde(deserialize_with = "lenient::float")]
     pub speed: f64,
     /// 0..1, caught at 1, lost at 0
+    #[serde(deserialize_with = "lenient::float")]
     pub progress: f64,
+    /// the fish's difficulty (0..110)
+    #[serde(deserialize_with = "lenient::float")]
     pub difficulty: f64,
+    /// the fish is inside the green bar
+    #[serde(deserialize_with = "lenient::flag")]
     pub in_bar: bool,
     /// 0 mixed, 1 dart, 2 smooth, 3 sinker, 4 floater
+    #[serde(deserialize_with = "lenient::int")]
     pub motion: i64,
     /// a sinker's or floater's drift (px/frame, added to the fish's speed)
+    #[serde(deserialize_with = "lenient::float")]
     pub sink: f64,
     /// a treasure chest shown on the track and not yet caught: where (0 or less: none)
+    #[serde(deserialize_with = "lenient::float")]
     pub treasure: f64,
 }
 
-/// Something placed on a tile: a machine, a chest, a stone, a weed, a forage item.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Thing {
-    pub x: i64,
-    pub y: i64,
-    pub id: String,
-    pub name: String,
-    /// machine, forage, stone, weed, twig, chest, sprinkler, scarecrow, container (mine barrels), crabpot, other
-    pub kind: String,
-    /// a machine's product is ready
-    pub ready: bool,
-    pub minutes: i64,
-    /// what a machine holds or has made
-    pub held: Option<String>,
-    /// a crab pot with bait in it
-    pub bait: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Crop {
-    pub seed: String,
-    pub harvest: String,
-    pub phase: i64,
-    pub phases: i64,
-    pub ready: bool,
-    pub dead: bool,
-    pub regrow: i64,
-    pub scythe: bool,
-    pub trellis: bool,
-    pub days_left: i64,
-}
-
-/// A tilled tile.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Dirt {
-    pub x: i64,
-    pub y: i64,
-    pub watered: bool,
-    pub fertilizer: String,
-    pub crop: Option<Crop>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TreeAt {
-    pub x: i64,
-    pub y: i64,
-    /// tree, fruit, stump (what a felled wild tree leaves)
-    pub kind: String,
-    pub stage: i64,
-    pub fruit: i64,
-    pub tapped: bool,
-    /// the game's tree type: 1 oak, 2 maple, 3 pine
-    pub species: String,
-    /// a seed hangs in it, to be shaken down
-    pub seed: bool,
-}
-
-/// A large resource: stump, log, boulder, meteorite (2x2).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Clump {
-    pub x: i64,
-    pub y: i64,
-    pub w: i64,
-    pub h: i64,
-    pub kind: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Being {
-    pub name: String,
-    pub x: i64,
-    pub y: i64,
-    pub health: i64,
-    /// a villager (the other beings in `npcs` are horses, pets, children)
-    pub villager: bool,
-    /// a monster struck down that only a blast ends: a mummy lying crumbled (its health reads nought meanwhile, and
-    /// in ten seconds it stands again, whole)
-    pub downed: bool,
-}
-
-/// The Night Market's submarine as it is now: under water (its door shut from the moment it dives), on its way up,
-/// and lying on the bottom with the curtain drawn back from its pool (only then can a line be cast, or the lever ask
-/// to rise).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Boat {
-    pub submerged: bool,
-    pub ascending: bool,
-    pub fishable: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Animal {
-    pub name: String,
-    pub x: i64,
-    pub y: i64,
-    pub kind: String,
-    pub petted: bool,
-    pub produce: bool,
-}
-
-/// A spot to dig or pan.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Spot {
-    pub x: i64,
-    pub y: i64,
-    /// artifact, seed, panning
-    pub kind: String,
-}
-
-/// What is in the player's location right now.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Place {
-    pub name: String,
-    pub outdoors: bool,
-    pub farm: bool,
-    /// the Mines' floor (1..120), Skull Cavern from 121; 0 elsewhere
-    pub mine_level: i64,
-    /// the Night Market's submarine, when the farmer stands in it
-    pub boat: Boat,
-    pub width: i64,
-    pub height: i64,
-    pub objects: Vec<Thing>,
-    pub dirt: Vec<Dirt>,
-    pub trees: Vec<TreeAt>,
-    /// tiles of grass
-    pub grass: Vec<Pos>,
-    pub clumps: Vec<Clump>,
-    pub npcs: Vec<Being>,
-    pub monsters: Vec<Being>,
-    pub animals: Vec<Animal>,
-    /// items lying on the ground
-    pub debris: Vec<(i64, i64, String)>,
-    pub ladders: Vec<Pos>,
-    pub shafts: Vec<Pos>,
-    pub spots: Vec<Spot>,
-    /// bushes with berries to shake off
-    pub bushes: Vec<Pos>,
-    /// the shipping bin's tile, on the farm
-    pub bin: Option<Pos>,
-}
-
-impl Place {
-    pub fn object_at(&self, x: i64, y: i64) -> Option<&Thing> {
-        self.objects.iter().find(|o| o.x == x && o.y == y)
-    }
-
-    pub fn dirt_at(&self, x: i64, y: i64) -> Option<&Dirt> {
-        self.dirt.iter().find(|d| d.x == x && d.y == y)
-    }
-
-    pub fn npc(&self, name: &str) -> Option<&Being> {
-        self.npcs.iter().find(|n| n.name == name)
-    }
-}
-
-/// The farm's storage: every chest standing there, their contents taken together.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Storage {
-    /// the first chest
-    pub at: Pos,
-    pub items: Vec<Item>,
-    /// the chest each of `items` is in
-    pub homes: Vec<Pos>,
-    /// every chest
-    pub chests: Vec<Pos>,
-}
-
-impl Storage {
-    pub fn parse(v: &Value) -> Option<Storage> {
-        let mut out = Storage::default();
-        for chest in v["chests"].list().iter().filter(|c| c["location"].s() == "Farm") {
-            let at = (chest["x"].int(), chest["y"].int());
-            for item in chest["items"].list().iter().filter_map(Item::parse) {
-                out.items.push(item);
-                out.homes.push(at);
-            }
-            out.chests.push(at);
-        }
-        out.at = *out.chests.first()?;
-        Some(out)
-    }
-
-    /// Slots taken in the chest at `at`.
-    pub fn used(&self, at: Pos) -> usize {
-        self.homes.iter().filter(|h| **h == at).count()
-    }
-
-    /// The chest with the most room.
-    pub fn roomiest(&self) -> Pos {
-        self.chests.iter().copied().min_by_key(|c| self.used(*c)).unwrap_or(self.at)
-    }
-
-    /// Where each of these backpack slots is best put away: with its own kind (so they stack), else in the chest with
-    /// the most room. One entry a chest: (chest, slots).
-    pub fn put_away(&self, world: &World, slots: &[i64]) -> Vec<(Pos, Vec<i64>)> {
-        let mut out: Vec<(Pos, Vec<i64>)> = Vec::new();
-        for &slot in slots {
-            let Some(item) = world.items().find(|i| i.slot == slot) else { continue };
-            let stacks = self.items.iter().zip(&self.homes).find(|(i, _)| i.id == item.id && i.quality == item.quality).map(|(_, h)| *h);
-            let at = stacks.unwrap_or_else(|| self.roomiest());
-            match out.iter_mut().find(|(c, _)| *c == at) {
-                Some((_, v)) => v.push(slot),
-                None => out.push((at, vec![slot])),
-            }
-        }
-        out
-    }
-
-    /// The chest holding an item.
-    pub fn home_of(&self, id: &str) -> Pos {
-        self.items.iter().position(|i| i.id == id).and_then(|i| self.homes.get(i).copied()).unwrap_or(self.at)
-    }
-}
-
-/// The place's two long lists as last read whole, each with the bridge's stamp on it: (the things' stamp, the things,
-/// the tilled ground's stamp, the ground).
-type Kept = (i64, Vec<Thing>, i64, Vec<Dirt>);
-
-thread_local! {
-    /// A farm in crop is a hundred and fifty thousand characters of things and tilled ground at every look, and
-    /// hardly any of it changes from one look to the next. The bridge stamps each list anew when it changes, the bot
-    /// says which stamps it holds ([`held`]), and a list held already is left out of the answer and filled in from
-    /// here.
-    static KEPT: std::cell::RefCell<Kept> = const { std::cell::RefCell::new((0, Vec::new(), 0, Vec::new())) };
-}
-
-/// The stamps of the lists held, for the next look's asking: (things, tilled ground).
-pub fn held() -> (i64, i64) {
-    KEPT.with(|k| {
-        let k = k.borrow();
-        (k.0, k.2)
-    })
-}
-
-/// One of the place's long lists: read from the answer (and kept, when it bears a stamp), or, left out of an answer
-/// that bears the stamp of the list held, that list again.
-fn kept<T: Clone>(list: &Value, stamp: &Value, slot: impl Fn(&mut Kept) -> (&mut i64, &mut Vec<T>), read: impl Fn(&[Value]) -> Vec<T>) -> Vec<T> {
-    let stamp = stamp.as_i64();
-    KEPT.with(|k| {
-        let mut k = k.borrow_mut();
-        let (held, items) = slot(&mut k);
-        if list.is_null() && stamp.is_some() {
-            // (left out: the bridge does so only for the stamp it was told, which is the one held)
-            if stamp != Some(*held) {
-                crate::log_warning!(crate::logging::Logger::new("sdvbot.world"), "a list left out of the state bears stamp {stamp:?}, and the one held is {held}: read as it was");
-            }
-            return items.clone();
-        }
-        let read = read(list.list());
-        if let Some(v) = stamp {
-            *held = v;
-            *items = read.clone();
-        }
-        read
-    })
-}
-
 /// Everything the bot reads before a decision.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct World {
     /// the game's frame counter: stops when the game hangs
+    #[serde(deserialize_with = "lenient::int")]
     pub tick: i64,
     /// a save is loaded and the player is in the world
+    #[serde(deserialize_with = "lenient::flag")]
     pub ready: bool,
     /// on the title screen
+    #[serde(deserialize_with = "lenient::flag")]
     pub title: bool,
     /// the save's own number: what the bot remembers about one farm is not true of another
+    #[serde(deserialize_with = "lenient::text")]
     pub game_id: String,
     /// save folders the title screen offers
+    #[serde(deserialize_with = "lenient::strings")]
     pub saves: Vec<String>,
+    /// the date and time
+    #[serde(rename = "time", deserialize_with = "lenient::nested")]
     pub clock: Clock,
+    /// the farmer
+    #[serde(deserialize_with = "lenient::nested")]
     pub player: Player,
+    /// the backpack's slots, in order (`None`: an empty slot)
+    #[serde(deserialize_with = "item::slots")]
     pub inventory: Vec<Option<Item>>,
+    /// the menu on screen
+    #[serde(deserialize_with = "lenient::opt")]
     pub menu: Option<Menu>,
     /// the bridge's two short lists, numbered: the game's red messages, and the clock's slow ten-minute steps
-    pub watch: Value,
+    #[serde(deserialize_with = "lenient::nested")]
+    pub watch: Watch,
+    /// the cutscene playing
+    #[serde(deserialize_with = "lenient::opt")]
     pub event: Option<EventInfo>,
+    /// the festival under way, with the farmer in it
+    #[serde(deserialize_with = "lenient::opt")]
     pub festival: Option<Fest>,
+    /// the rod and the fishing minigame
+    #[serde(deserialize_with = "lenient::nested")]
     pub fishing: Fishing,
+    /// the location the farmer is in, and what is in it
+    #[serde(deserialize_with = "lenient::nested")]
     pub here: Place,
     /// an arcade game being played (the Prairie King: world, wave, lives, deaths, game over ...), as the bridge
-    /// reports it; null when none is
-    pub minigame: Value,
-    /// the arcade cabinet's saved game: {died, world, wave, lives}, or null
-    pub arcade_save: Value,
-}
-
-fn pos_list(v: &Value) -> Vec<Pos> {
-    v.list().iter().filter_map(|p| match p.list() {
-        [x, y, ..] => Some((x.int(), y.int())),
-        _ => None,
-    }).collect()
+    /// reports it; none when none is
+    #[serde(deserialize_with = "lenient::opt")]
+    pub minigame: Option<Minigame>,
+    /// the arcade cabinet's saved game, if there is one
+    #[serde(deserialize_with = "lenient::opt")]
+    pub arcade_save: Option<ArcadeSave>,
 }
 
 impl World {
+    /// The world as `/state` sends it (a part left out or of another shape reads as its default).
     pub fn parse(v: &Value) -> World {
-        let t = &v["time"];
-        let p = &v["player"];
-        let s = &p["skills"];
-        let h = &v["here"];
-        let menu = (!v["menu"].is_null()).then(|| Menu {
-            kind: v["menu"]["type"].text(),
-            text: v["menu"]["text"].text(),
-            responses: v["menu"]["responses"].list().iter().map(|r| Response { key: r["key"].text(), text: r["text"].text() }).collect(),
-            raw: v["menu"].clone(),
-        });
-        let f = &v["fishing"];
-        let bar = &f["bar"];
-        World {
-            tick: v["tick"].int(),
-            ready: v["ready"].flag(),
-            title: v["title"].flag(),
-            game_id: v["game_id"].text(),
-            saves: v["saves"].strings(),
-            clock: Clock {
-                time: t["time"].int_or(600),
-                day: t["day"].int_or(1),
-                season: Season::parse(t["season"].s()).unwrap_or(Season::Spring),
-                year: t["year"].int_or(1),
-                weather: Weather::parse(t["weather"].s()),
-                tomorrow: Weather::parse(t["tomorrow"].s()),
-                luck: t["luck"].float(),
-                festival: t["festival"].as_str().filter(|f| !f.is_empty()).map(str::to_string),
-                days_played: t["days_played"].int_or(1),
-            },
-            player: Player {
-                name: p["name"].text(),
-                location: p["location"].text(),
-                x: p["x"].int(),
-                y: p["y"].int(),
-                facing: p["facing"].int_or(2),
-                stamina: p["stamina"].float(),
-                max_stamina: p["max_stamina"].float_or(270.0),
-                health: p["health"].int(),
-                max_health: p["max_health"].int_or(100),
-                money: p["money"].int(),
-                purse: p["money"].int(),
-                slot: p["slot"].int(),
-                can_move: p["can_move"].flag(),
-                using_tool: p["using_tool"].flag(),
-                eating: p["eating"].flag(),
-                walking: p["walking"].flag(),
-                riding: p["riding"].flag(),
-                worn: p["worn"].int_or(i64::MAX),
-                rings: p["rings"].strings(),
-                hat: p["hat"].text(),
-                trinket: p["trinket"].text(),
-                trinket_slot: p["trinket_slot"].flag(),
-                horse: p["horse"].is_object().then(|| (p["horse"]["location"].text(), (p["horse"]["x"].int(), p["horse"]["y"].int()), p["horse"]["named"].flag())),
-                buffs: p["buffs"].strings(),
-                buff_speed: p["buff_speed"].float(),
-                skills: Skills {
-                    farming: s["farming"].int(),
-                    fishing: s["fishing"].int(),
-                    foraging: s["foraging"].int(),
-                    mining: s["mining"].int(),
-                    combat: s["combat"].int(),
-                    luck: s["luck"].int(),
-                },
-                house: p["house"].int(),
-                backpack: p["backpack"].int_or(12),
-                deepest_mine: p["deepest_mine"].int(),
-                deepest_skull: p["deepest_skull"].int(),
-                upgrading: p["upgrading"]["tool"].as_str().map(|t| (t.to_string(), p["upgrading"]["days"].int())),
-                house_upgrade_days: p["house_upgrade_days"].int(),
-                flags: p["flags"].strings(),
-            },
-            inventory: v["inventory"].list().iter().map(Item::parse).collect(),
-            menu,
-            watch: v["watch"].clone(),
-            event: (!v["event"].is_null()).then(|| {
-                let e = &v["event"];
-                EventInfo { id: e["id"].text(), skippable: e["skippable"].flag(), ending: e["ending"].flag() }
-            }),
-            festival: (!v["festival"].is_null()).then(|| {
-                let f = &v["festival"];
-                let at = |t: &Value| (t["x"].int(), t["y"].int());
-                Fest {
-                    id: f["id"].text(),
-                    tokens: f["tokens"].int(),
-                    judged: f["judged"].flag(),
-                    grange: f["grange"].int(),
-                    // (a counter is told by what its tile says: "action OpenShop ..." rather than a booth's kind)
-                    spots: f["spots"].list().iter().map(|t| (if t["action"].is_null() { t["kind"].text() } else { format!("action {}", t["action"].s()) }, at(t))).collect(),
-                    actors: f["actors"].list().iter().map(|t| (t["name"].text(), at(t))).collect(),
-                }
-            }),
-            fishing: Fishing {
-                phase: f["phase"].text(),
-                power: f["power"].float(),
-                bar: bar.dict().map(|_| Bar {
-                    fish: bar["fish"].float(),
-                    fish_speed: bar["fish_speed"].float(),
-                    fish_target: bar["fish_target"].float(),
-                    bar: bar["bar"].float(),
-                    height: bar["height"].float_or(96.0),
-                    speed: bar["speed"].float(),
-                    progress: bar["progress"].float(),
-                    difficulty: bar["difficulty"].float(),
-                    in_bar: bar["in_bar"].flag(),
-                    motion: bar["motion"].int(),
-                    sink: bar["sink"].float(),
-                    treasure: bar["treasure"].float(),
-                }),
-                fish: crate::world::item::bare(&bar["fish_id"].text()).to_string(),
-            },
-            minigame: v["minigame"].clone(),
-            arcade_save: v["arcade_save"].clone(),
-            here: Place {
-                name: h["name"].text(),
-                outdoors: h["outdoors"].flag(),
-                farm: h["farm"].flag(),
-                mine_level: h["mine_level"].int(),
-                boat: Boat { submerged: h["submarine"]["submerged"].flag(), ascending: h["submarine"]["ascending"].flag(), fishable: h["submarine"]["fishable"].flag() },
-                width: h["width"].int(),
-                height: h["height"].int(),
-                objects: kept(&h["objects"], &h["objects_v"], |k| (&mut k.0, &mut k.1), |list| {
-                    list.iter()
-                        .map(|o| Thing {
-                            x: o["x"].int(),
-                            y: o["y"].int(),
-                            id: o["id"].text(),
-                            name: o["name"].text(),
-                            kind: o["kind"].text(),
-                            ready: o["ready"].flag(),
-                            minutes: o["minutes"].int(),
-                            held: o["held"].as_str().map(str::to_string),
-                            bait: o["bait"].flag(),
-                        })
-                        .collect()
-                }),
-                dirt: kept(&h["dirt"], &h["dirt_v"], |k| (&mut k.2, &mut k.3), |list| {
-                    list.iter().map(|d| Dirt {
-                        x: d["x"].int(),
-                        y: d["y"].int(),
-                        watered: d["watered"].flag(),
-                        fertilizer: d["fertilizer"].text(),
-                        crop: d["crop"].dict().map(|_| {
-                            let c = &d["crop"];
-                            Crop {
-                                seed: c["seed"].text(),
-                                harvest: c["harvest"].text(),
-                                phase: c["phase"].int(),
-                                phases: c["phases"].int(),
-                                ready: c["ready"].flag(),
-                                dead: c["dead"].flag(),
-                                regrow: c["regrow"].int_or(-1),
-                                scythe: c["scythe"].flag(),
-                                trellis: c["trellis"].flag(),
-                                days_left: c["days_left"].int(),
-                            }
-                        }),
-                    })
-                    .collect()
-                }),
-                trees: h["trees"]
-                    .list()
-                    .iter()
-                    .map(|t| TreeAt { x: t["x"].int(), y: t["y"].int(), kind: t["kind"].text(), stage: t["stage"].int(), fruit: t["fruit"].int(), tapped: t["tapped"].flag(), species: t["species"].text(), seed: t["seed"].flag() })
-                    .collect(),
-                grass: pos_list(&h["grass"]),
-                clumps: h["clumps"]
-                    .list()
-                    .iter()
-                    .map(|c| Clump { x: c["x"].int(), y: c["y"].int(), w: c["w"].int_or(2), h: c["h"].int_or(2), kind: c["kind"].text() })
-                    .collect(),
-                npcs: h["npcs"]
-                    .list()
-                    .iter()
-                    .map(|n| Being { name: n["name"].text(), x: n["x"].int(), y: n["y"].int(), health: 0, villager: n["villager"].flag(), downed: false })
-                    .collect(),
-                monsters: h["monsters"]
-                    .list()
-                    .iter()
-                    .map(|n| Being { name: n["name"].text(), x: n["x"].int(), y: n["y"].int(), health: if n["downed"].flag() || n["immune"].flag() { 0 } else { n["health"].int() }, villager: false, downed: n["downed"].flag() })
-                    .collect(),
-                animals: h["animals"]
-                    .list()
-                    .iter()
-                    .map(|a| Animal { name: a["name"].text(), x: a["x"].int(), y: a["y"].int(), kind: a["type"].text(), petted: a["petted"].flag(), produce: a["produce"].flag() })
-                    .collect(),
-                debris: h["debris"].list().iter().map(|d| (d["x"].int(), d["y"].int(), d["id"].text())).collect(),
-                ladders: pos_list(&h["ladders"]),
-                shafts: pos_list(&h["shafts"]),
-                spots: h["spots"].list().iter().map(|s| Spot { x: s["x"].int(), y: s["y"].int(), kind: s["kind"].text() }).collect(),
-                bushes: h["bushes"].list().iter().map(|b| (b["x"].int(), b["y"].int())).collect(),
-                bin: match h["bin"].list() {
-                    [x, y, ..] => Some((x.int(), y.int())),
-                    _ => None,
-                },
-            },
-        }
+        let mut world: World = lenient::model(v);
+        world.player.purse = world.player.money;
+        world
     }
 
     /// This world as it would be with the chest's things in hand too (to see what could be made or given).
@@ -870,6 +683,7 @@ impl World {
         self.items().filter(|i| i.tool == Some(tool)).max_by_key(|i| i.level)
     }
 
+    /// Empty slots in the backpack.
     pub fn free_slots(&self) -> i64 {
         (self.player.backpack - self.items().count() as i64).max(0)
     }
@@ -902,6 +716,19 @@ pub fn at_home(location: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_tilled_ground_comes_as_its_changes() {
+        World::parse(&json!({"here": {"dirt_v": 20, "dirt": [{"x": 3, "y": 4}, {"x": 5, "y": 6}]}}));
+        // one tile watered, one no longer tilled, one new: against the stamp held
+        let patched = World::parse(&json!({"here": {"dirt_v": 21, "dirt_base": 20, "dirt_delta": [{"x": 3, "y": 4, "watered": true}, {"x": 7, "y": 8}], "dirt_gone": [[5, 6]]}}));
+        let tiles: Vec<(i64, i64, bool)> = patched.here.dirt.iter().map(|d| (d.x, d.y, d.watered)).collect();
+        assert_eq!(tiles, vec![(3, 4, true), (7, 8, false)]);
+        assert_eq!(held().1, 21);
+        // changes against another stamp are not applied: the list held stands
+        let stale = World::parse(&json!({"here": {"dirt_v": 30, "dirt_base": 99, "dirt_delta": [{"x": 9, "y": 9}], "dirt_gone": []}}));
+        assert_eq!(stale.here.dirt.len(), 2);
+    }
+
     #[test]
     fn a_list_left_out_is_the_one_held() {
         let full = World::parse(&json!({"here": {"objects_v": 7, "objects": [{"x": 1, "y": 2, "name": "Chest", "kind": "chest"}], "dirt_v": 9, "dirt": [{"x": 3, "y": 4, "watered": true}]}}));

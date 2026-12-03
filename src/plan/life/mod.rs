@@ -10,29 +10,34 @@ pub mod junimo;
 pub mod notes;
 pub mod romance;
 
-use crate::base::JsonExt;
 use crate::data::perfection::Progress;
 use crate::tasks::home::joja::{JojaForm, COUNTER, STORE};
 use crate::tasks::quest::Between;
 use crate::tasks::town::Press;
-use crate::tasks::{GoTo, Task};
+use crate::tasks::Task;
 use crate::world::World;
 
+/// The logger of the town's and Joja's errands.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.life");
 
 /// What Joja asks for membership, and the gold kept back beyond any purchase of Joja's.
 pub const MEMBERSHIP: i64 = 5_000;
+/// Gold kept back beyond any purchase of Joja's.
 pub const JOJA_CUSHION: i64 = 30_000;
 /// The theater Morris sells once the warehouse is open, and the purse it waits for.
 pub const THEATER: i64 = 500_000;
+/// Gold the purse must hold before the theater is bought.
 pub const THEATER_PURSE: i64 = 520_000;
 /// The movie ticket the box office sells (and its price), and the theater's door on the town's map.
 const TICKET_ID: &str = "809";
+/// What a movie ticket costs at the box office, in gold.
 const TICKET: i64 = 1_000;
+/// The theater's door on the town's map.
 const THEATER_DOOR: (i64, i64) = (52, 19);
 /// The Lost and Found is emptied when it holds a tool or a thing the museum lacks, or this many things; with room
 /// made for so many.
 const LOST_MANY: usize = 6;
+/// Free slots made before the Lost and Found is emptied.
 const LOST_ROOM: i64 = 8;
 /// What is still spent while the theater's gold is put by: the boat's fare, a few seeds, a book.
 pub const SAVING_ALLOWANCE: i64 = 30_000;
@@ -47,8 +52,8 @@ fn unearned(progress: &Progress, name: &str) -> bool {
 /// hundred and twenty thousand for a year and a half after the warehouse opened, spent as it came.) Nothing once the
 /// account has the achievement: the theater serves nothing else.
 pub fn theater_fund(progress: &Progress, purse: i64) -> i64 {
-    let joja = &progress.extra["joja"];
-    if joja["warehouse_event"].flag() && !joja["theater_bought"].flag() && purse * 2 >= THEATER_PURSE && unearned(progress, "Two Thumbs Up") {
+    let joja = &progress.extra.joja;
+    if joja.warehouse_event && !joja.theater_bought && purse * 2 >= THEATER_PURSE && unearned(progress, "Two Thumbs Up") {
         THEATER_PURSE
     } else {
         0
@@ -59,12 +64,12 @@ pub fn theater_fund(progress: &Progress, purse: i64) -> i64 {
 pub const ROUTE_CUSHION: i64 = 2_000;
 
 /// Joja's next purchase on its route: the membership with the first project, then each project in turn.
-fn route_next(joja: &serde_json::Value) -> Option<i64> {
-    if joja["route_done"].flag() {
+fn route_next(joja: &crate::data::extra::Joja) -> Option<i64> {
+    if joja.route_done {
         return None;
     }
     let project = projects_left(joja).first().map(|(_, p)| *p);
-    if joja["member"].flag() {
+    if joja.member {
         project
     } else {
         Some(MEMBERSHIP + project.unwrap_or(0))
@@ -79,7 +84,7 @@ pub fn route_fund(progress: &Progress, purse: i64) -> i64 {
     if !crate::data::bundles::joja_route() {
         return 0;
     }
-    match route_next(&progress.extra["joja"]) {
+    match route_next(&progress.extra.joja) {
         Some(next) if !progress.has("ccPantry") || purse * 2 >= next => next + ROUTE_CUSHION,
         _ => 0,
     }
@@ -107,10 +112,16 @@ pub fn spendable(progress: &Progress, purse: i64) -> i64 {
     if route > 0 {
         out = out.min((purse - route).max(0));
     }
+    let books = crate::plan::goals::books::fund(progress);
+    if books > 0 {
+        out = out.min((purse - books).max(0));
+    }
     out
 }
 /// Prize tickets that make the walk to the mayor's prize machine worth it.
 const PRIZE_TICKETS: i64 = 2;
+/// Slots made free before the machine is pulled (a prize a pull; the same ones stack).
+const PRIZE_ROOM: i64 = 8;
 /// Requests filled for "Good Neighbors" (eight babies: the ninth request's family).
 pub const RACCOON_REQUESTS: i64 = 9;
 /// Gold kept by when a machine's recipe is bought.
@@ -120,9 +131,8 @@ const RECIPE_CUSHION: i64 = 10_000;
 const PROJECT_ORDER: [i64; 5] = [3, 0, 1, 2, 4];
 
 /// The Joja-counted areas not yet done either way: (form button, price).
-fn projects_left(joja: &serde_json::Value) -> Vec<(i64, i64)> {
-    let areas = joja["areas"].list();
-    let mut left: Vec<(i64, i64)> = areas.iter().filter(|a| !a["cc"].flag() && !a["joja"].flag()).map(|a| (a["button"].int(), a["price"].int())).collect();
+fn projects_left(joja: &crate::data::extra::Joja) -> Vec<(i64, i64)> {
+    let mut left: Vec<(i64, i64)> = joja.areas.iter().filter(|a| !a.cc && !a.joja).map(|a| (a.button, a.price)).collect();
     left.sort_by_key(|(b, _)| PROJECT_ORDER.iter().position(|o| o == b).unwrap_or(9));
     left
 }
@@ -130,8 +140,8 @@ fn projects_left(joja: &serde_json::Value) -> Vec<(i64, i64)> {
 /// Is it time to join? When every area Joja counts is done the Community Center's way (membership alone then
 /// finishes the route), or from the second year when the purse buys every project left with gold to spare. On Joja's
 /// route alone (`route`), as soon as the purse pays the membership and the first project.
-pub fn join_now(joja: &serde_json::Value, year: i64, purse: i64, route: bool) -> bool {
-    if !joja["can_join"].flag() || joja["member"].flag() {
+pub fn join_now(joja: &crate::data::extra::Joja, year: i64, purse: i64, route: bool) -> bool {
+    if !joja.can_join || joja.member {
         return false;
     }
     let left = projects_left(joja);
@@ -142,12 +152,17 @@ pub fn join_now(joja: &serde_json::Value, year: i64, purse: i64, route: bool) ->
     left.is_empty() || year >= 2 && purse >= MEMBERSHIP + cost + JOJA_CUSHION
 }
 
-pub fn errands(w: &World, data: &crate::data::GameData, progress: &Progress, storage: Option<&crate::world::Storage>, mem: &mut crate::tasks::Memory, farm: Option<&crate::world::Grid>) -> Vec<Box<dyn Task>> {
+/// The errands of the life around the farm: the Junimo huts, the secret notes, the raccoons, Joja and the theater.
+pub fn errands(
+    w: &World,
+    data: &crate::data::GameData,
+    progress: &Progress,
+    storage: Option<&crate::world::Storage>,
+    mem: &mut crate::tasks::Memory,
+    farm: Option<&crate::world::Grid>,
+) -> Vec<Box<dyn Task>> {
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     let extra = &progress.extra;
-    if extra.is_null() {
-        return out;
-    }
     let all = w.with_stored(storage);
     // the Junimo huts that reap the field: raised one by one, and emptied
     out.extend(junimo::errands(w, &all, progress, mem, farm));
@@ -155,13 +170,19 @@ pub fn errands(w: &World, data: &crate::data::GameData, progress: &Progress, sto
     out.extend(notes::errands(&all, extra));
     // the raccoons: a request a week once they have moved in (nine filled: "Good Neighbors"); what is carried of it
     // goes in, the rest is kept for the next visit
-    let r = &extra["raccoons"];
-    let fed = r["fed"].int();
+    let r = &extra.raccoons;
+    let fed = r.fed;
     // (only with something of it at hand: with nothing to give, the walk to the Forest was made every day)
     let wants: Vec<(String, i64)> = crate::tasks::home::raccoon::wants(extra).into_iter().map(|(id, n)| (crate::tasks::home::raccoon::resolve(&id, &all), n)).collect();
     // (a plain want from one stack of one quality as big as it asks: the note takes nothing less)
-    let can_give = wants.iter().any(|(id, n)| if id.contains(':') { w.items().filter(|i| i.matches_want(id)).map(|i| i.stack).sum::<i64>() >= *n } else { all.items().any(|i| i.bare_id() == id.as_str() && i.stack >= *n) });
-    if progress.has("raccoonMovedIn") && fed < RACCOON_REQUESTS && (fed == 0 || r["days_since_fed"].int() >= 7) && can_give && w.clock.time < 1700 {
+    let can_give = wants.iter().any(|(id, n)| {
+        if id.contains(':') {
+            w.items().filter(|i| i.matches_want(id)).map(|i| i.stack).sum::<i64>() >= *n
+        } else {
+            all.items().any(|i| i.bare_id() == id.as_str() && i.stack >= *n)
+        }
+    });
+    if progress.has("raccoonMovedIn") && fed < RACCOON_REQUESTS && (fed == 0 || r.days_since_fed >= 7) && can_give && w.clock.time < 1700 {
         // (all of it: the note takes a want only from one stack as big as it asks, and qualities do not stack. Five
         // mussels were fetched as three and two of two qualities, and the request took "nothing carried" day after day
         // with seven of one quality in another chest)
@@ -200,7 +221,10 @@ pub fn errands(w: &World, data: &crate::data::GameData, progress: &Progress, sto
     // Mrs. Raccoon's shop, once two requests are filled: the Raccoon Journal ("Well-read") for 999 fiber
     if fed >= 2 && !progress.has("read:Book_WildSeeds") && all.count("Book_WildSeeds") == 0 && all.count("771") >= 999 {
         let shop = crate::tasks::shop::Shopping::new("Raccoon", vec![crate::tasks::shop::Want::id("(O)Book_WildSeeds", 1, 0)]);
-        out.extend(shop.map(|s| Box::new(crate::tasks::Sequence { label: "buy the Raccoon Journal".to_string(), tasks: vec![Box::new(crate::tasks::upkeep::Fetch::new(vec![("771".to_string(), 999)])), Box::new(s)] }) as Box<dyn Task>));
+        out.extend(shop.map(|s| {
+            Box::new(crate::tasks::Sequence { label: "buy the Raccoon Journal".to_string(), tasks: vec![Box::new(crate::tasks::upkeep::Fetch::new(vec![("771".to_string(), 999)])), Box::new(s)] })
+                as Box<dyn Task>
+        }));
     }
     // better rings, a hat, a trinket out of the chests (put on as soon as they are carried)
     if let Some(stored) = storage {
@@ -229,9 +253,8 @@ pub fn errands(w: &World, data: &crate::data::GameData, progress: &Progress, sto
     // a tool thrown away comes back to the Lost and Found at the mayor's, and so do the things given to an order of
     // the board's that ran out unfilled: taken back at once (a hoe lay there a year while the farm went unplanted, and
     // a rare disc the museum lacked lay there among eighteen things)
-    let lost = extra["lost_found"].list();
-    let wanted = lost.iter().any(|i| i["tool"].flag() || progress.museum.is_missing(crate::world::item::bare(i["id"].s())));
-    if wanted || lost.len() >= LOST_MANY {
+    let wanted = extra.lost_found.iter().any(|i| i.tool || progress.museum.is_missing(crate::world::item::bare(&i.id)));
+    if wanted || extra.lost_found.len() >= LOST_MANY {
         let tidy = Box::new(crate::tasks::upkeep::Tidy::with_room(crate::plan::keep::Keep::build(w, data, progress, storage.is_some()), LOST_ROOM));
         let fetch = crate::tasks::Sequence { label: "take back what lies in the Lost and Found".to_string(), tasks: vec![tidy, Box::new(crate::tasks::home::lost::LostAndFound::new())] };
         // (the day's first errand: planned in its turn, the walk there began at seven in the evening, out of time)
@@ -242,16 +265,25 @@ pub fn errands(w: &World, data: &crate::data::GameData, progress: &Progress, sto
     // the prize machine at the mayor's, once two tickets are by (its ninth prize is "Friendship 101", a book of
     // "Well-read"; three mystery boxes before it)
     let tickets = all.count(crate::tasks::home::prize::TICKET);
-    if tickets >= PRIZE_TICKETS && w.clock.time >= 830 && w.clock.time < 2000 {
+    // (the house's hours are the errand's own: asked of the clock when the day is planned, at six, "half past eight or
+    // later" never held, and fourteen tickets lay in the chest)
+    // (and with room in the pack for the prizes, and back for any left lying: fourteen pulls into a full pack left
+    // "Friendship 101" on the mayor's floor)
+    let sweep = !mem.recall(crate::tasks::home::prize::SWEEP).is_null();
+    if (tickets >= PRIZE_TICKETS || sweep) && w.clock.time < 2000 {
+        let keep = crate::plan::keep::Keep::build(w, data, progress, storage.is_some());
+        let tidy = crate::tasks::upkeep::Tidy::with_room(keep, PRIZE_ROOM);
         let fetch = crate::tasks::upkeep::Fetch::optional(vec![(crate::tasks::home::prize::TICKET.to_string(), tickets)]);
-        out.push(Box::new(crate::tasks::Sequence { label: "pull the mayor's prize machine".to_string(), tasks: vec![Box::new(fetch), Box::new(crate::tasks::home::prize::PrizeMachine::new())] }));
+        let pull =
+            crate::tasks::Sequence { label: "pull the mayor's prize machine".to_string(), tasks: vec![Box::new(tidy), Box::new(fetch), Box::new(crate::tasks::home::prize::PrizeMachine::new())] };
+        out.push(Box::new(Between { from: 830, to: 2000, task: Box::new(pull) }));
     }
     // (rain fills the bowl)
     let raining = w.clock.weather.wet();
     if let Some(family) = crate::tasks::home::errand(extra, raining) {
         out.push(Box::new(family));
     }
-    let joja = &extra["joja"];
+    let joja = &extra.joja;
     let purse = w.player.purse;
     let route = crate::data::bundles::joja_route();
     if join_now(joja, w.clock.year, purse, route) {
@@ -260,20 +292,26 @@ pub fn errands(w: &World, data: &crate::data::GameData, progress: &Progress, sto
         // (the store is locked before nine: an errand begun early for the walk waits at its door)
         let join = crate::tasks::quest::Behind { open: 900, door: STORE.to_string(), task: Box::new(join), goto: None };
         out.push(Box::new(Between { from: 900, to: 2100, task: Box::new(join) }));
-    } else if joja["member"].flag() && !joja["route_done"].flag() {
+    } else if joja.member && !joja.route_done {
         let cushion = if route { ROUTE_CUSHION } else { JOJA_CUSHION / 3 };
         if let Some((button, price)) = projects_left(joja).first().copied().filter(|(_, p)| purse >= p + cushion) {
             out.push(Box::new(Between { from: 900, to: 2100, task: Box::new(JojaForm::new(button, price)) }));
         }
-    } else if joja["warehouse_event"].flag() && !joja["theater_bought"].flag() && purse >= THEATER_PURSE && unearned(progress, "Two Thumbs Up") {
+    } else if joja.warehouse_event && !joja.theater_bought && purse >= THEATER_PURSE && unearned(progress, "Two Thumbs Up") {
         let buy = Press::new("buy the movie theater of Morris", STORE, COUNTER, "Yes").costing(THEATER);
         out.push(Box::new(Between { from: 900, to: 2100, task: Box::new(buy) }));
-    } else if joja["theater_bought"].flag() && !joja["theater_seen"].flag() && purse >= TICKET && unearned(progress, "Two Thumbs Up") {
+    } else if joja.theater_bought && !joja.theater_seen && purse >= TICKET && unearned(progress, "Two Thumbs Up") {
         // (its door is no warp but a press of the old Community Center's door, and it lets in only with a ticket,
         // spent on the question it asks: walked to as a place, it was "no route from Town to MovieTheater")
         let mut steps: Vec<Box<dyn Task>> = Vec::new();
         if w.count(TICKET_ID) == 0 {
-            steps.push(Box::new(crate::tasks::isle::stall::Stall::new("buy a movie ticket", "Town", crate::tasks::isle::stall::At::Action("Theater_BoxOffice"), vec![(format!("(O){TICKET_ID}"), 1)], false)));
+            steps.push(Box::new(crate::tasks::isle::stall::Stall::new(
+                "buy a movie ticket",
+                "Town",
+                crate::tasks::isle::stall::At::Action("Theater_BoxOffice"),
+                vec![(format!("(O){TICKET_ID}"), 1)],
+                false,
+            )));
         }
         steps.push(Box::new(Press::new("watch a movie", "Town", THEATER_DOOR, "Yes")));
         out.push(Box::new(Between { from: 900, to: 2000, task: Box::new(crate::tasks::Sequence { label: "walk into the movie theater".to_string(), tasks: steps }) }));
@@ -288,48 +326,18 @@ pub fn errands(w: &World, data: &crate::data::GameData, progress: &Progress, sto
     out
 }
 
-/// A walk into a place, and done there (the theater's lobby is the achievement).
-pub struct Enter {
-    label: String,
-    place: String,
-    goto: GoTo,
-}
-
-impl Enter {
-    pub fn new(label: &str, place: &str) -> Enter {
-        Enter { label: label.to_string(), place: place.to_string(), goto: GoTo::location(place) }
-    }
-}
-
-impl Task for Enter {
-    fn name(&self) -> String {
-        self.label.clone()
-    }
-
-    fn place(&self) -> Option<String> {
-        Some(self.place.clone())
-    }
-
-    fn step(&mut self, ctx: &mut crate::tasks::Ctx) -> crate::tasks::Step {
-        if ctx.world.player.location == self.place {
-            return crate::tasks::Step::Done;
-        }
-        self.goto.step(ctx)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    fn joja(done: [bool; 5], member: bool) -> serde_json::Value {
+    fn joja(done: [bool; 5], member: bool) -> crate::data::extra::Joja {
         let names = ["Vault", "BoilerRoom", "CraftsRoom", "Pantry", "FishTank"];
         let prices = [40000, 15000, 25000, 35000, 20000];
-        json!({
+        crate::base::lenient::model(&json!({
             "can_join": !member, "member": member,
             "areas": (0..5).map(|i| json!({"area": names[i], "cc": done[i], "joja": false, "button": i, "price": prices[i]})).collect::<Vec<_>>()
-        })
+        }))
     }
 
     #[test]

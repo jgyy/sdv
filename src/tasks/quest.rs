@@ -9,8 +9,10 @@ use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::Pos;
 
+/// The log these errands write to.
 static LOG: Logger = Logger::new("sdvbot.quests");
 
+/// The journal as the game shows it now, if it can be read.
 fn journal(ctx: &mut Ctx) -> Option<QuestLog> {
     ctx.game.get("/quests").ok().map(|v| QuestLog::parse(&v))
 }
@@ -18,6 +20,7 @@ fn journal(ctx: &mut Ctx) -> Option<QuestLog> {
 /// The journal's reward button for every finished quest.
 #[derive(Default)]
 pub struct ClaimRewards {
+    /// the reward button has been pressed
     sent: bool,
 }
 
@@ -37,15 +40,22 @@ impl Task for ClaimRewards {
 
 /// Pick up a quest's lost item where it lies (it appears once the farmer is in that location).
 pub struct PickUp {
+    /// the id of the quest
     pub quest: String,
+    /// the id of the lost item
     pub item: String,
+    /// the location it lies in
     pub location: String,
+    /// the tile it lies on
     pub at: Pos,
+    /// the walk to the item, while it lasts
     goto: Option<GoTo>,
+    /// times the item has been clicked
     tries: i64,
 }
 
 impl PickUp {
+    /// Pick up the item of quest `quest` lying on the tile `at` of `location`.
     pub fn new(quest: &str, item: &str, location: &str, at: Pos) -> PickUp {
         PickUp { quest: quest.to_string(), item: item.to_string(), location: location.to_string(), at, goto: None, tries: 0 }
     }
@@ -97,15 +107,22 @@ impl Task for PickUp {
 /// A story quest that ends with the action button on one tile (the bush the shadowy figure hides in): the walk next
 /// to it and the press, until the quest has left the journal.
 pub struct Poke {
+    /// the id of the quest
     quest: String,
+    /// the quest's title, for the log
     title: String,
+    /// the location of the tile
     location: String,
+    /// the tile the action button is pressed next to
     at: Pos,
+    /// the walk to the tile, while it lasts
     goto: Option<GoTo>,
+    /// times the tile has been pressed
     tries: i64,
 }
 
 impl Poke {
+    /// Press the tile `at` of `location` for the quest `quest`, called `title`.
     pub fn new(quest: &str, title: &str, location: &str, at: Pos) -> Poke {
         Poke { quest: quest.to_string(), title: title.to_string(), location: location.to_string(), at, goto: None, tries: 0 }
     }
@@ -154,14 +171,20 @@ impl Task for Poke {
 /// What is carried for an order's drop box (a dumpster, a barrel, a fridge) put into it: the walk to the box, and
 /// the game's own putting-in of everything carried that the order takes.
 pub struct DropOff {
+    /// the special order's key (mostly its giver's name: `Pierre`, `Robin2`)
     order: String,
+    /// the location of the drop box
     location: String,
+    /// the drop box's tile
     at: Pos,
+    /// the walk to the box, while it lasts
     goto: Option<GoTo>,
+    /// times the putting-in has been asked
     tries: i64,
 }
 
 impl DropOff {
+    /// Fill the drop box on the tile `at` of `location` for `order`.
     pub fn new(order: &str, location: &str, at: Pos) -> DropOff {
         DropOff { order: order.to_string(), location: location.to_string(), at, goto: None, tries: 0 }
     }
@@ -178,6 +201,12 @@ impl Task for DropOff {
 
     fn name(&self) -> String {
         format!("fill the drop box of {}'s order", self.order)
+    }
+
+    /// (a box inside a shop is reached only while the shop's door is open: set off from the farm at six for Pierre's,
+    /// the walk had "no route" and the errand was given up for the day)
+    fn not_before(&self) -> Option<i64> {
+        crate::data::calendar::SHOPS.iter().find(|s| s.location == self.location).map(|s| s.open)
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
@@ -204,8 +233,11 @@ impl Task for DropOff {
 /// The gift box a farmhouse comes with (fifteen parsnip seeds; it stood unopened for two seasons): opened by a click,
 /// like any chest. What it holds is handed to the farmer, and the box goes.
 pub struct OpenGift {
+    /// the gift box's tile
     at: Pos,
+    /// the walk to the box, while it lasts
     goto: Option<GoTo>,
+    /// times the box has been clicked
     tries: i64,
 }
 
@@ -215,6 +247,7 @@ pub const GIFT_BOX: &str = "chest";
 pub const GIFT_KEY: &str = "gift_box";
 
 impl OpenGift {
+    /// Open the gift box on the tile `at`.
     pub fn new(at: Pos) -> OpenGift {
         OpenGift { at, goto: None, tries: 0 }
     }
@@ -263,19 +296,28 @@ impl Task for OpenGift {
 /// Walk into `location` carrying `item` between `from` and `to` (hhmm), for the event that finishes quest `quest`,
 /// and wait out the event.
 pub struct CarryIn {
+    /// the id of the quest the event finishes
     pub quest: String,
+    /// the id of the item carried in
     pub item: String,
+    /// the location walked into
     pub location: String,
+    /// the hour (hhmm) the event starts
     pub from: i64,
+    /// the hour (hhmm) the event is given up on
     pub to: i64,
     /// where to wait before the hour (the event starts on walking in, not on being inside)
     pub outside: String,
+    /// the walk to the place, while it lasts
     goto: Option<GoTo>,
+    /// the farmer has walked into the location
     arrived: bool,
+    /// looks spent waiting for the event
     waited: i64,
 }
 
 impl CarryIn {
+    /// Carry `item` into `location` between `from` and `to` (hhmm) for `quest`, waiting at `outside` before the hour.
     pub fn new(quest: &str, item: &str, location: &str, from: i64, to: i64, outside: &str) -> CarryIn {
         CarryIn { quest: quest.to_string(), item: item.to_string(), location: location.to_string(), from, to, outside: outside.to_string(), goto: None, arrived: false, waited: 0 }
     }
@@ -363,8 +405,11 @@ impl Task for CarryIn {
 
 /// A task held to the hours a place is open: not started before `from`, given up at `to`.
 pub struct Between {
+    /// the hour (hhmm) the task may start
     pub from: i64,
+    /// the hour (hhmm) the task is given up
     pub to: i64,
+    /// the task held to those hours
     pub task: Box<dyn Task>,
 }
 
@@ -422,9 +467,13 @@ impl Task for Between {
 /// A task behind a house door shut until `open`: the wait is spent walking up to that door (begun at eight, a call
 /// on Marnie found "no way" to her and was dropped for the day).
 pub struct Behind {
+    /// the hour (hhmm) the door opens
     pub open: i64,
+    /// the location of the door the wait is spent at
     pub door: String,
+    /// the task done once the door is open
     pub task: Box<dyn Task>,
+    /// the walk to the door, while it lasts
     pub goto: Option<GoTo>,
 }
 
@@ -470,7 +519,9 @@ impl Task for Behind {
 /// two of its bundles were finished at one visit).
 #[derive(Default)]
 pub struct RestoreArea {
+    /// the walk to the Community Center, while it lasts
     goto: Option<GoTo>,
+    /// the restoration has been asked for
     sent: bool,
 }
 
@@ -516,9 +567,12 @@ impl Task for RestoreArea {
 /// The Help Wanted board outside Pierre's: its notice of the day taken (the delivery that follows is a visit).
 pub const BOARD: (&str, Pos) = ("Town", (42, 56));
 
+/// Take the day's Help Wanted notice from the board.
 #[derive(Default)]
 pub struct AcceptDaily {
+    /// the walk to the board, while it lasts
     goto: Option<GoTo>,
+    /// times the board has been asked
     tries: i64,
 }
 
@@ -564,14 +618,20 @@ impl Task for AcceptDaily {
 
 /// Use an action tile once (the Skull Cavern's door, which the Skull Key unlocks: that is what its quest asks).
 pub struct Touch {
+    /// what the errand is called in the log
     pub label: String,
+    /// the location of the tile
     pub location: String,
+    /// the tile pressed
     pub at: Pos,
+    /// the walk to the tile, while it lasts
     goto: Option<GoTo>,
+    /// the tile has been pressed
     sent: bool,
 }
 
 impl Touch {
+    /// Press the tile `at` of `location` once, called `label` in the log.
     pub fn new(label: &str, location: &str, at: Pos) -> Touch {
         Touch { label: label.to_string(), location: location.to_string(), at, goto: None, sent: false }
     }
@@ -617,19 +677,25 @@ impl Task for Touch {
 /// The special orders board by the mayor's: one of its orders accepted.
 pub const ORDER_BOARD: (&str, Pos) = ("Town", (62, 93));
 
+/// Take a special order from a board.
 pub struct AcceptOrder {
+    /// the order's key in the game
     pub key: String,
+    /// the walk to the board, while it lasts
     goto: Option<GoTo>,
+    /// times the board has been asked
     tries: i64,
     /// the board it is taken from: the town's, or the one in Mr. Qi's Walnut Room
     board: (String, Pos),
 }
 
 impl AcceptOrder {
+    /// Take the order `key` from the town's board.
     pub fn new(key: &str) -> AcceptOrder {
         AcceptOrder::at(key, ORDER_BOARD.0, ORDER_BOARD.1)
     }
 
+    /// Take the order `key` from the board standing on the tile `board` of the location `place`.
     pub fn at(key: &str, place: &str, board: Pos) -> AcceptOrder {
         AcceptOrder { key: key.to_string(), goto: None, tries: 0, board: (place.to_string(), board) }
     }

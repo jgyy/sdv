@@ -30,24 +30,32 @@ pub const MINE_HOURS: f64 = 30.0;
 pub const BACKPACK_PRICE: i64 = 2000;
 /// Robin's first house upgrade.
 pub const HOUSE_PRICE: i64 = 10_000;
+/// Wood Robin asks for the first house upgrade.
 pub const HOUSE_WOOD: i64 = 450;
 /// While the Mines are shallower than this, every other dry morning is worth a long dive: the elevator remembers only
 /// every fifth floor, so short late visits never get any deeper.
 pub const DIVE_FLOORS: i64 = 80;
 /// The floor iron ore begins on.
 pub const IRON_FLOORS: i64 = 40;
+/// What an hour of a long dive in the Mines is worth.
 pub const DIVE_VALUE: f64 = 1.6;
+/// Hours a long dive in the Mines takes.
 pub const DIVE_HOURS: f64 = 10.0;
 /// How far down a trip for earth crystals walks.
 pub const CRYSTAL_FLOOR: i64 = 20;
 /// Dwarf Scroll I, and the floor the walk down for it ends at.
 const SCROLL_ONE: &str = "96";
+/// The floor the walk down for Dwarf Scroll I ends at.
 const SCROLL_FLOOR: i64 = 40;
+/// What an hour of the walk down for Dwarf Scroll I is worth, beside the visits it gives.
 const SCROLL_VALUE: f64 = 3.5;
 /// Mines floors with a pool, and the fish only found there.
 /// What a block at the hundredth floor's pool is worth while the fish smoker waits for its cave jelly: just under
 /// a round of the ground for the museum.
 const JELLY_VALUE: f64 = 2.9;
+/// The pool the cave jelly is fished for in once the Mines are walked that deep (its floors, 80 to 119, give it).
+const JELLY_FLOOR: i64 = 100;
+/// Mines pools as (first floor, fish found there).
 pub const POOLS: [(i64, &[&str]); 3] = [(20, &["156", "158"]), (60, &["161"]), (100, &["162"])];
 /// Villagers a round of visits is given to choose from.
 pub const ROUND: usize = 16;
@@ -66,7 +74,9 @@ pub const BUNDLE_FORAGE: f64 = 0.85;
 /// water is worth this much an hour, and the round of visits (friendship has years; nothing else can start without
 /// gold) is made only every third day.
 pub const POOR: i64 = 10_000;
+/// What an hour of fishing the richest water is worth while the purse is light.
 pub const POOR_FISHING: f64 = 1.5;
+/// While the purse is light, the round of visits is made every this many days.
 pub const POOR_VISITS_EVERY: i64 = 3;
 /// ... in the first two seasons only: after them the round is made daily, poor or not.
 pub const POOR_VISITS_DAYS: i64 = 56;
@@ -106,16 +116,23 @@ pub fn seed_fund(clock: &crate::world::Clock) -> i64 {
 /// A soak in the bathhouse: below this share of energy (or six tenths of health), what it is worth, and the day the
 /// way to it opens (the third of the first summer).
 pub const SPA_ENERGY: f64 = 0.35;
+/// What an hour of a soak in the bathhouse is worth.
 pub const SPA_VALUE: f64 = 2.2;
+/// Day played from which the railroad (and so the way to the bathhouse) is open.
 pub const RAILROAD_DAY: i64 = 31;
 
 /// A meal at the Saloon: below this share of energy, what it is worth an hour, the gold left in the purse after it,
 /// the most salads at a sitting, and what a salad costs and gives.
 pub const MEAL_ENERGY: f64 = 0.25;
+/// What an hour of a meal at the Saloon is worth.
 pub const MEAL_VALUE: f64 = 2.0;
+/// Gold left in the purse after a meal at the Saloon.
 pub const MEAL_PURSE: i64 = 250;
+/// Salads eaten at one sitting at the Saloon, at most.
 pub const MEAL_MOST: i64 = 2;
+/// What a salad costs at the Saloon, in gold.
 pub const SALAD_COST: i64 = 220;
+/// Energy a salad gives.
 pub const SALAD_ENERGY: f64 = 113.0;
 /// The salad.
 pub const SALAD: &str = "(O)196";
@@ -127,13 +144,25 @@ pub const BERRY_FORAGE: f64 = 2.0;
 /// The bathhouse is not set off for after this (hhmm).
 const SPA_LATEST: i64 = 1630;
 
+/// The kinds of way a block of the day can be spent.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    /// fishing at a place
     Fish(String),
     /// down to `target`, the elevator taking the farmer to `lift` first when given (else as deep as it goes)
-    Mine { target: i64, want_ore: bool, lift: Option<i64> },
+    Mine {
+        /// the floor the trip aims for
+        target: i64,
+        /// the ore in sight is gathered on the way
+        want_ore: bool,
+        /// the floor the elevator takes the farmer to first
+        lift: Option<i64>,
+    },
+    /// a round of visits to these villagers
     Social(Vec<Visit>),
+    /// foraging for these items
     Forage(Vec<String>),
+    /// clearing the farm of wood and stone
     Lumber,
     /// a soak in the bathhouse's pool: energy and health back
     Spa,
@@ -142,7 +171,18 @@ pub enum Kind {
     /// a day in the desert: Sandy's gift, her seeds, the pond's fish wanted
     /// `skull`: a look into the Skull Cavern (the Skull Key's quest is done by walking in)
     /// `dive`: a mine floor to dive to in the Skull Cavern (Qi's challenge asks for its 25th, floor 145)
-    Desert { gift: Option<String>, seeds: Vec<String>, fish: bool, skull: bool, dive: Option<i64> },
+    Desert {
+        /// the gift for Sandy, if any
+        gift: Option<String>,
+        /// the seeds wanted from the Oasis
+        seeds: Vec<String>,
+        /// the pond's fish is wanted
+        fish: bool,
+        /// a look into the Skull Cavern is made
+        skull: bool,
+        /// the Skull Cavern floor to dive to, if any
+        dive: Option<i64>,
+    },
 }
 
 impl Kind {
@@ -159,6 +199,7 @@ impl Kind {
         }
     }
 
+    /// The short word for this kind of activity, as logged.
     pub fn name(&self) -> &'static str {
         match self {
             Kind::Fish(_) => "fish",
@@ -173,8 +214,10 @@ impl Kind {
     }
 }
 
+/// A block of the day the planner can pick: what it is, what it is worth and when it can run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Activity {
+    /// what the block does
     pub kind: Kind,
     /// Perfection points (and gold as points) an hour
     pub value: f64,
@@ -182,10 +225,12 @@ pub struct Activity {
     pub hours: f64,
     /// hours of the day it can run in (hhmm)
     pub from: i64,
+    /// hhmm the block must be over
     pub to: i64,
 }
 
 impl Activity {
+    /// The activity as it reads in the log and as a block's label.
     pub fn label(&self) -> String {
         match &self.kind {
             Kind::Fish(l) => format!("fish at {l}"),
@@ -201,6 +246,7 @@ impl Activity {
     }
 }
 
+/// Gold as points, by the gold worth knob.
 fn gold(g: f64, knobs: &Knobs) -> f64 {
     g / GOLD_PER_POINT * knobs.get("gold_worth")
 }
@@ -225,11 +271,14 @@ pub const HUNT_VALUE: f64 = 1.2;
 /// Iron bars (with the ore for more, five to a bar) below which a trip to the iron floors is worth making, and what
 /// an hour of it is worth: ahead of fishing and visits, behind a quest.
 pub const IRON_STOCK: i64 = 8;
+/// What an hour of the trip to the iron floors is worth.
 pub const IRON_VALUE: f64 = 2.4;
 /// Stone and coal below which the same trip is worth making, and what it is worth every other day (ahead of a round
 /// of visits with every gift in hand).
 pub const STONE_STOCK: i64 = 400;
+/// Coal below which the trip to the Mines for materials is worth making.
 pub const COAL_STOCK: i64 = 20;
+/// What an hour of the trip for stone and coal is worth, every other day.
 pub const MATERIALS_VALUE: f64 = 7.0;
 
 /// Mines floors where each slayer goal's monsters keep, and about how many of them a floor gives: (goal, first floor,
@@ -292,7 +341,16 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
             let v = if now { v.max(FLEETING_FISH) } else { v };
             // a bundle's fish biting here now, or within the hour: the block lasts as long as it bites
             let soon = minutes_of(world.clock.time) + 60;
-            let bites_until = wanted.get(place).into_iter().flatten().filter(|id| bundle_fish.contains(id)).filter_map(|id| data.fish.get(id)).filter_map(|f| f.next_window(world.clock.time)).filter(|(from, _)| minutes_of(*from) <= soon).map(|(_, to)| to).max();
+            let bites_until = wanted
+                .get(place)
+                .into_iter()
+                .flatten()
+                .filter(|id| bundle_fish.contains(id))
+                .filter_map(|id| data.fish.get(id))
+                .filter_map(|f| f.next_window(world.clock.time))
+                .filter(|(from, _)| minutes_of(*from) <= soon)
+                .map(|(_, to)| to)
+                .max();
             if let Some(end) = bites_until {
                 let hours = ((minutes_of(end) - minutes_of(world.clock.time)) as f64 / 60.0).clamp(1.0, BUNDLE_FISH_HOURS);
                 out.push(Activity { kind: Kind::Fish(place.to_string()), value: v.max(BUNDLE_FISH), hours, from: 600, to: end.min(2400) });
@@ -324,8 +382,12 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     // smoked fish wants a smoker too: their first request waited on one)
     let smoked = crate::tasks::home::raccoon::wants(&progress.extra).iter().any(|(id, _)| id.starts_with("SmokedFish"));
     let smoker = (progress.crafting.missing.iter().any(|r| r == "Fish Smoker") || smoked) && progress.known_crafting.iter().any(|r| r == "Fish Smoker");
+    // (the game's own rule, MineShaft.getFish: on floors 80 to 119 a catch that is not the lava eel is the jelly one
+    // time in twenty, luck adding to it; the twentieth floor's pool gave none in twenty-eight bites. So the hundredth
+    // floor's pool once the Mines are walked that deep, the twentieth's until then)
     if smoker && world.count("CaveJelly") == 0 && world.tool(Tool::FishingRod).is_some() && world.player.deepest_mine >= 20 && world.clock.time <= 1800 {
-        out.push(Activity { kind: Kind::Fish("UndergroundMine20".to_string()), value: JELLY_VALUE, hours: 3.0, from: 600, to: 2400 });
+        let floor = if world.player.deepest_mine >= JELLY_FLOOR { JELLY_FLOOR } else { 20 };
+        out.push(Activity { kind: Kind::Fish(format!("UndergroundMine{floor}")), value: JELLY_VALUE, hours: 3.0, from: 600, to: 2400 });
     }
     // mining: deeper floors (the stardrop on 100, the Skull Key on 120), ore, monsters, two skills
     let fit = world.player.health * 10 >= world.player.max_health * 6;
@@ -335,7 +397,14 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let latest = if world.player.deepest_mine >= 120 { 1900 } else { 1800 };
     // (a day of the walk down for the dwarf's scroll is the day's mining: offered beside it, the deep hunt was worth
     // more by the gold it reckons, and the walk for the scroll never came)
-    let scroll_day = progress.museum.is_missing(SCROLL_ONE) && world.count(SCROLL_ONE) == 0 && world.clock.day % 3 == 1 && mines_open(world, progress) && world.player.deepest_mine >= SCROLL_FLOOR && world.tool(Tool::Hoe).is_some() && world.tool(Tool::Pickaxe).is_some() && world.clock.time <= 1500;
+    let scroll_day = progress.museum.is_missing(SCROLL_ONE)
+        && world.count(SCROLL_ONE) == 0
+        && world.clock.day % 3 == 1
+        && mines_open(world, progress)
+        && world.player.deepest_mine >= SCROLL_FLOOR
+        && world.tool(Tool::Hoe).is_some()
+        && world.tool(Tool::Pickaxe).is_some()
+        && world.clock.time <= 1500;
     if mines_open(world, progress) && world.tool(Tool::Pickaxe).is_some() && fit && world.clock.time <= latest && !scroll_day {
         // the way down is long: the stardrop and the Skull Key share their worth over its hours, and the ore on the way
         // pays for the upgrades and sprinklers everything else needs
@@ -430,11 +499,7 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let stone = world.count("390");
     // the first house upgrade (the kitchen, and so every cooked dish) takes 450 wood: worth going for once the gold
     // is near. The wood is also what the coop and barn take, so it is worth more than the kitchen alone.
-    let house = if world.player.house == 0 && world.player.house_upgrade_days <= 0 && world.player.money >= HOUSE_PRICE / 2 && wood < HOUSE_WOOD {
-        per("cooking") * 6.0
-    } else {
-        0.0
-    };
+    let house = if world.player.house == 0 && world.player.house_upgrade_days <= 0 && world.player.money >= HOUSE_PRICE / 2 && wood < HOUSE_WOOD { per("cooking") * 6.0 } else { 0.0 };
     // a coop opens the eggs: a shipped egg, and the many dishes made with them
     let wants_coop = crate::plan::herd::next_housing(progress).is_some_and(|(_, gold, needed, _)| world.player.money >= gold && wood < needed);
     let coop = if wants_coop { per("cooking") * 8.0 } else { 0.0 };
@@ -475,10 +540,13 @@ pub const DESERT_VALUE: f64 = 3.0;
 /// sandfish and scorpion carp. Every third day while any of it is still wanted; planned as the morning's main errand.
 /// Qi's challenge floor (the Skull Cavern's 25th), and the least weapon damage a dive goes with.
 pub const QI_FLOOR: i64 = 145;
+/// The least weapon damage a dive into the Skull Cavern goes with.
 pub const DIVE_DAMAGE: i64 = 30;
 /// Staircases taken on a dive at most; and by a farm with gold to spare, which buys their stone at Robin's.
 pub const DIVE_STAIRCASES: i64 = 8;
+/// Staircases taken on a dive at most by a farm with gold to spare.
 pub const DIVE_STAIRCASES_RICH: i64 = 25;
+/// Gold a farm has before it counts as rich enough to buy staircases for a dive.
 pub const DIVE_RICH: i64 = 400_000;
 /// ... and while the Cryptic Note asks for the cavern's hundredth floor: twenty-five reached its thirty-seventh at
 /// best, a floor a quarter of an hour without one; with this many most of the way down is a staircase a floor.
@@ -498,7 +566,9 @@ pub fn dive_staircases(world: &World, progress: &Progress) -> i64 {
 /// sprinklers) while fewer than so many bars' worth are at hand, and three of the Guild's lists. How deep such a dive
 /// aims (a floor of the Mines' count: the hundredth of the cavern).
 pub const DEEP_FLOOR: i64 = 220;
+/// Iridium bars' worth wanted before the cavern is no longer dived for it.
 const IRIDIUM_WANTED: i64 = 30;
+/// The Guild's monster lists whose targets are found in the Skull Cavern.
 const CAVERN_LISTS: [&str; 3] = ["Mummies", "Serpents", "Dinos"];
 
 /// Is there a reason to dive the Skull Cavern beyond Qi's challenge? (While the museum lacks anything: the cavern's
@@ -508,9 +578,12 @@ pub fn cavern_wanted(all: &World, progress: &Progress) -> bool {
     let lists = progress.monsters.iter().any(|m| CAVERN_LISTS.contains(&m.key.as_str()) && m.killed < m.count);
     // ("Cryptic Note", the secret note's quest: the Skull Cavern's hundredth floor, DEEP_FLOOR)
     let cryptic = progress.quests.has(crate::data::quests::CRYPTIC_NOTE);
-    all.player.has("skull_key") && all.weapon().is_some_and(|w| w.damage >= DIVE_DAMAGE) && (lists || cryptic || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED || !progress.museum.missing.is_empty())
+    all.player.has("skull_key")
+        && all.weapon().is_some_and(|w| w.damage >= DIVE_DAMAGE)
+        && (lists || cryptic || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED || !progress.museum.missing.is_empty())
 }
 
+/// The day in the desert as an activity, when a reason to go is open.
 pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &Keep) -> Option<Activity> {
     use crate::tasks::bus::{BUS_FROM, OASIS_SEEDS, TICKET};
     // (one day in three, the day after the island's: with the island on odd days and the desert on even ones no day
@@ -521,7 +594,13 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
     if world.clock.season == crate::world::Season::Winter && !progress.museum.missing.is_empty() && progress.monsters_left().next().is_none() {
         return None;
     }
-    if !progress.has("ccVault") || world.clock.day % 3 != 2 || world.player.money < TICKET + 2000 || calendar::festival_at(&world.clock, "BusStop") || calendar::festival_at(&world.clock, "Desert") || crate::plan::goals::legend_day(world, progress) {
+    if !progress.has("ccVault")
+        || world.clock.day % 3 != 2
+        || world.player.money < TICKET + 2000
+        || calendar::festival_at(&world.clock, "BusStop")
+        || calendar::festival_at(&world.clock, "Desert")
+        || crate::plan::goals::legend_day(world, progress)
+    {
         return None;
     }
     let sandy = progress.friend("Sandy").is_some_and(|f| !f.maxed());
@@ -532,7 +611,8 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
     let quest_wants = |crop: &str| progress.quests.kept().iter().any(|(id, _)| id == crop) || fridge(crop);
     let skull = progress.quests.has(crate::data::quests::SKULL_KEY) && world.player.has("skull_key");
     // Qi's challenge: the Skull Cavern's 25th floor (healthy and with a weapon that bites)
-    let dive = (progress.quests.has(crate::data::quests::QI_CHALLENGE) && world.player.has("skull_key") && world.weapon().is_some_and(|w| w.damage >= crate::plan::activities::DIVE_DAMAGE)).then_some(QI_FLOOR);
+    let dive = (progress.quests.has(crate::data::quests::QI_CHALLENGE) && world.player.has("skull_key") && world.weapon().is_some_and(|w| w.damage >= crate::plan::activities::DIVE_DAMAGE))
+        .then_some(QI_FLOOR);
     let dive = dive.or(cavern.then_some(DEEP_FLOOR));
     // (Sandy's seeds also for a crop still short of the fifteen shipped that "Polyculture" counts)
     let poly = |crop: &str| progress.crops_shipped.get(crop).is_some_and(|n| *n < crate::plan::goals::honours::POLYCULTURE);
@@ -544,7 +624,9 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
         // where every crop grows all year)
         .filter(|(_, crop, season)| {
             let island = progress.island.perches.iter().any(|p| p.name == "Turtle" && !p.idle);
-            let huts = *crop == crate::plan::life::junimo::STARFRUIT && crate::plan::life::junimo::starfruit_short(world, progress) > world.count("486") && (island || *season == world.clock.season && ripens(crop));
+            let huts = *crop == crate::plan::life::junimo::STARFRUIT
+                && crate::plan::life::junimo::starfruit_short(world, progress) > world.count("486")
+                && (island || *season == world.clock.season && ripens(crop));
             huts || *season == world.clock.season && (progress.shipped.is_missing(crop) || quest_wants(crop) || poly(crop)) && (world.count(crop) == 0 || fridge(crop)) && ripens(crop)
         })
         .map(|(seed, _, _)| seed.to_string())
@@ -564,8 +646,10 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
         return None;
     }
     let gift = if sandy {
-        best_gift(world, data, "Sandy", &|i| keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste("Sandy", &i.id, &data.objects) != Taste::Love || progress.museum.is_missing(&i.id) || keep.for_quest(i))
-            .map(|(i, _)| i.bare_id().to_string())
+        best_gift(world, data, "Sandy", &|i| {
+            keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste("Sandy", &i.id, &data.objects) != Taste::Love || progress.museum.is_missing(&i.id) || keep.for_quest(i)
+        })
+        .map(|(i, _)| i.bare_id().to_string())
     } else {
         None
     };
@@ -611,6 +695,7 @@ fn bundle_forage(world: &World, data: &GameData, progress: &Progress) -> bool {
 const MUSEUM_FORAGE: f64 = 3.0;
 /// The museum's missing things at or below which the dig round is worth [`MUSEUM_FORAGE`]; above it, this much.
 const MUSEUM_LATE: usize = 20;
+/// What a round of foraging is worth for the museum before the dig round is late.
 const MUSEUM_EARLY: f64 = 0.9;
 
 /// Villagers to visit today and the friendship points each visit would give, best first.
@@ -673,6 +758,30 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
     }
     out.sort_by(|a, b| b.1.total_cmp(&a.1));
     out
+}
+
+/// Salads carried down the Mines while a quest waits at their bottom, and the gold kept beside their price.
+pub const PROVISIONS: i64 = 3;
+/// Gold kept in the purse after buying salads for a trip.
+const PROVISIONS_SPARE: i64 = 800;
+/// The same bought on the way to an afternoon's trip (what is left over is the next morning's).
+pub const PROVISIONS_BY_DAY: i64 = 6;
+
+/// The Saloon's salads for tomorrow's trip down the Mines (fifty points of health each, and 113 of energy): from
+/// floor 80 a trip ended "hurt, with nothing to eat" after three floors, twice a day. Bought in the evening, on the
+/// way home from wherever the day ended (the Saloon opens at noon, after the trip has begun).
+pub fn provisions(i: &crate::plan::Inputs, most: i64) -> Option<Box<dyn crate::tasks::Task>> {
+    let w = i.world;
+    let all = w.with_stored(i.storage);
+    // (from floor 80: above it the trips end tired, not hurt)
+    let deep = crate::plan::quests::digging(i.progress) && w.player.deepest_mine >= 80 && (w.tool(Tool::Pickaxe).is_some() || w.player.upgrading.is_some());
+    // (as many as the purse buys with its gold kept back, when not all)
+    let short = (most - all.count(SALAD)).min((w.player.money - PROVISIONS_SPARE) / SALAD_COST);
+    let home = most == PROVISIONS && matches!(w.player.location.as_str(), "Farm" | "FarmHouse");
+    if !deep || short <= 0 || home || w.clock.time >= 2230 || crate::data::calendar::festival_at(&w.clock, "Town") {
+        return None;
+    }
+    crate::tasks::shop::Shopping::new("Saloon", vec![crate::tasks::shop::Want::id(SALAD, short, short * SALAD_COST)]).map(|s| Box::new(s) as Box<dyn crate::tasks::Task>)
 }
 
 #[cfg(test)]

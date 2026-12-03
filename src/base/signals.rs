@@ -5,21 +5,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
+/// Set once the process has been told to stop.
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// When the monotonic clock started (the first time it was read).
 static START: OnceLock<Instant> = OnceLock::new();
 
 /// We were told to stop (Ctrl+C or SIGTERM).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("interrupted")]
 pub struct Interrupted;
 
-impl std::fmt::Display for Interrupted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("interrupted")
-    }
-}
-
-impl std::error::Error for Interrupted {}
-
+/// The signal handler: sets the stop flag and nothing else (all a handler may safely do).
 extern "C" fn on_signal(_: libc::c_int) {
     STOPPED.store(true, Ordering::SeqCst);
 }
@@ -55,6 +51,7 @@ pub fn monotonic() -> f64 {
 /// The game's own count of time (the bridge's pulse: 120 units to a second of the bot's patience, however fast the
 /// game is run), as last heard; and what was counted before a game that started its count again.
 static PULSE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// The pulse counted before the game last started its count again.
 static BEFORE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// The game says how far its count of time has come.

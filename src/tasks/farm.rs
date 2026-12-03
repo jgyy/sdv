@@ -15,18 +15,24 @@ pub const RESERVE: f64 = 0.12;
 /// Below this share no new ground is cleared or tilled (watering what is planted comes first).
 pub const BREAK_GROUND: f64 = 0.35;
 
+/// A kind of work on a farm tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Job {
+    /// Pick a crop, fruit or forage item by hand.
     Harvest,
     /// a crop the scythe harvests (wheat, amaranth ...)
     Scythe,
+    /// Water a crop.
     Water,
     /// fill the watering can at this water tile
     Refill,
     /// a dead crop
     ClearDead,
+    /// Clear debris with this tool.
     Clear(Tool),
+    /// Till the ground with the hoe.
     Till,
+    /// Plant a seed.
     Plant,
 }
 
@@ -137,7 +143,11 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
     // in the evening, when there is no strength left to break it (and a day's growth was lost to that, twice)
     let empty = plot_tiles.iter().filter(|p| world.here.dirt_at(p.0, p.1).is_some_and(|d| d.crop.is_none())).count();
     let afford = (world.player.money.max(0) as usize * 9 / 10) / SEED_PRICE;
-    let mut ahead = if seed.is_none() && world.here.farm && world.clock.time < 900 && world.clock.season != crate::world::Season::Winter && world.clock.days_left() >= 4 { afford.min(crate::plan::farming::sown_a_day(world)).saturating_sub(empty) } else { 0 };
+    let mut ahead = if seed.is_none() && world.here.farm && world.clock.time < 900 && world.clock.season != crate::world::Season::Winter && world.clock.days_left() >= 4 {
+        afford.min(crate::plan::farming::sown_a_day(world)).saturating_sub(empty)
+    } else {
+        0
+    };
     if seed.is_some() || ahead > 0 {
         for &at in plot_tiles {
             if skip.contains(&at) {
@@ -177,12 +187,19 @@ pub fn nearest_water(grid: &Grid, dist: &Distances) -> Option<Pos> {
     grid.refill.iter().copied().chain(open).filter_map(|p| dist.next_to(p).map(|d| (d, p))).min_by_key(|(d, p)| (*d, p.1, p.0)).map(|(_, p)| p)
 }
 
+/// The farm's daily work: harvest, water, clear, till and plant until the deadline.
 pub struct Chores {
+    /// the location worked
     pub location: String,
+    /// the walk to the location or to a job
     goto: Option<GoTo>,
+    /// the job being done and its tile
     job: Option<(Job, Pos)>,
+    /// tries at that job from beside it
     tries: i64,
+    /// tiles given up on
     skip: HashSet<Pos>,
+    /// the game time (hhmm) to stop by
     deadline: i64,
     /// tool uses sent (for the log)
     pub actions: i64,
@@ -190,6 +207,7 @@ pub struct Chores {
     blind: i64,
     /// room being made in a pack the harvest filled, and how often that was done
     tidy: Option<crate::tasks::upkeep::Tidy>,
+    /// times room was made in the pack for the harvest
     tidied: i64,
 }
 
@@ -197,10 +215,12 @@ pub struct Chores {
 const OPEN_GROUND: usize = 20;
 
 impl Chores {
+    /// Chores on the farm.
     pub fn new(deadline: i64) -> Chores {
         Chores::at("Farm", deadline)
     }
 
+    /// Chores on a location, such as the farm or the greenhouse.
     pub fn at(location: &str, deadline: i64) -> Chores {
         Chores { location: location.to_string(), goto: None, job: None, tries: 0, skip: HashSet::new(), deadline, actions: 0, blind: 0, tidy: None, tidied: 0 }
     }
@@ -210,9 +230,7 @@ impl Chores {
         let slot_of = |tool: Tool| world.tool(tool).map(|t| t.slot);
         let step = match job {
             Job::Harvest => Some(interact(at, None)),
-            Job::Scythe | Job::ClearDead | Job::Clear(Tool::Weapon) => {
-                scythe(world).map(|s| use_tool(s.slot, at)).or_else(|| slot_of(Tool::Hoe).map(|s| use_tool(s, at)))
-            }
+            Job::Scythe | Job::ClearDead | Job::Clear(Tool::Weapon) => scythe(world).map(|s| use_tool(s.slot, at)).or_else(|| slot_of(Tool::Hoe).map(|s| use_tool(s, at))),
             Job::Water | Job::Refill => slot_of(Tool::WateringCan).map(|s| use_tool(s, at)),
             Job::Till => slot_of(Tool::Hoe).map(|s| use_tool(s, at)),
             Job::Clear(tool) => slot_of(tool).map(|s| use_tool(s, at)),
@@ -357,7 +375,15 @@ impl Task for Chores {
                 ctx.mem.save();
                 // (for the log: an evening's planting that planted nothing says here why)
                 let tilled = plot_tiles.iter().filter(|p| world.here.dirt_at(p.0, p.1).is_some_and(|d| d.crop.is_none())).count();
-                crate::log_info!(crate::logging::Logger::new("sdvbot.farm"), "chores done: {} tool uses, {free} of {} plot tiles empty ({tilled} of them tilled), seed in hand {:?}, energy {:.0}%, {} tiles skipped", self.actions, plot_tiles.len(), seed.map(|s| s.name.as_str()), world.player.energy() * 100.0, self.skip.len());
+                crate::log_info!(
+                    crate::logging::Logger::new("sdvbot.farm"),
+                    "chores done: {} tool uses, {free} of {} plot tiles empty ({tilled} of them tilled), seed in hand {:?}, energy {:.0}%, {} tiles skipped",
+                    self.actions,
+                    plot_tiles.len(),
+                    seed.map(|s| s.name.as_str()),
+                    world.player.energy() * 100.0,
+                    self.skip.len()
+                );
             }
             return Step::Done;
         };

@@ -15,6 +15,7 @@ pub const DRINKS: [&str; 2] = ["253", "395"];
 pub const FOODS: [&str; 3] = ["226", "215", "732"];
 /// Coffee kept by, and bought this many at a time.
 pub const COFFEE_STOCK: i64 = 12;
+/// Gold one coffee costs at the Saloon.
 const COFFEE_PRICE: i64 = 300;
 /// Gold the farm should have before coffee is bought (it is a convenience, not an investment).
 pub const COFFEE_MONEY: i64 = 40_000;
@@ -53,7 +54,9 @@ pub fn boost_step(w: &World) -> Option<crate::tasks::Step> {
 
 /// A stable (Robin builds it): a horse runs nearly twice as fast as the farmer.
 pub const STABLE_GOLD: i64 = 10_000;
+/// Hardwood Robin asks for the stable.
 pub const STABLE_HARDWOOD: i64 = 100;
+/// Iron bars Robin asks for the stable.
 pub const STABLE_BARS: i64 = 5;
 
 /// Hardwood to gather: the stable's, until it stands.
@@ -100,6 +103,7 @@ pub fn errands(world: &World, progress: &crate::data::perfection::Progress, stor
 /// Drinks carried for a day out.
 const CARRIED: i64 = 4;
 
+/// Buy coffee at the Saloon when the stock of drinks runs low and gold is plentiful.
 fn coffee(world: &World, all: &World, keep: crate::plan::keep::Keep) -> Vec<Box<dyn Task>> {
     let have: i64 = DRINKS.iter().map(|id| all.count(id)).sum();
     if have >= COFFEE_STOCK / 3 || world.player.money < COFFEE_MONEY + CUSHION {

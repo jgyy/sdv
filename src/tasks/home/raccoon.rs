@@ -8,20 +8,27 @@ use serde_json::json;
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 
+/// The log of the raccoon errands.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.raccoon");
 
 /// The raccoons' place, and Mr. Raccoon's name there.
 pub const FOREST: &str = "Forest";
+/// Mr. Raccoon's name in the Forest.
 pub const MR: &str = "Raccoon";
 /// Presses of Mr. Raccoon that open nothing before the errand is left for the day.
 const PRESSES: i64 = 4;
 
 /// Talk to Mr. Raccoon and put what is carried of his request into his note.
 pub struct Request {
+    /// the walk to Mr. Raccoon
     goto: Option<GoTo>,
+    /// presses of Mr. Raccoon so far
     presses: i64,
+    /// whether what is carried has been put in the note
     deposited: bool,
+    /// whether the note has been closed
     closed: bool,
+    /// looks at the note so far
     looked: i64,
     /// looks given the note after the deposit, for a finished request's swipe to run
     waited: i64,
@@ -32,6 +39,7 @@ pub struct Request {
 const SWIPE_LOOKS: i64 = 12;
 
 impl Request {
+    /// The errand with nothing deposited yet.
     pub fn new() -> Request {
         Request { goto: None, presses: 0, deposited: false, closed: false, looked: 0, waited: 0 }
     }
@@ -143,18 +151,26 @@ pub fn inputs_per(kind: &str) -> i64 {
 /// taken out by the machines' tending, and kept in the pack until the request takes it). A machine done with
 /// something else is emptied first.
 pub struct Make {
+    /// the kind of flavoured good wanted (`Jelly`, `Wine` ...)
     pub kind: String,
+    /// the id of what it is made of
     pub of: String,
+    /// the name of the machine it is made in
     machine: &'static str,
+    /// how many of the makings go in
     inputs: i64,
+    /// the walk to the machine
     goto: Option<GoTo>,
+    /// whether the machine has been loaded
     loaded: bool,
+    /// presses of the machine so far
     presses: i64,
     /// the makings carried when they were put in (the load is checked by their count going down)
     before: i64,
 }
 
 impl Make {
+    /// The errand to make `kind` from `of`; `None` when no machine makes that kind.
     pub fn new(kind: &str, of: &str) -> Option<Make> {
         let (machine, inputs) = machine_for(kind)?;
         Some(Make { kind: kind.to_string(), of: of.to_string(), machine, inputs, goto: None, loaded: false, presses: 0, before: 0 })
@@ -238,23 +254,23 @@ impl Task for Make {
 
 /// What the raccoons' current request still wants, from the bridge's report: (bare id, how many) of the plain things
 /// (crab pot catches, slime, geodes...); the flavoured ones (smoked fish, dried fruit, jelly, juice, pickles) as
-/// ("<kind>:<flavour id>", how many).
-pub fn wants(extra: &serde_json::Value) -> Vec<(String, i64)> {
-    use crate::base::JsonExt;
-    let r = &extra["raccoons"];
-    r["wants"]
-        .list()
+/// (`"<kind>:<flavour id>"`, how many).
+pub fn wants(extra: &crate::data::extra::Extra) -> Vec<(String, i64)> {
+    extra
+        .raccoons
+        .wants
         .iter()
-        .filter(|w| !w["done"].flag())
+        .filter(|w| !w.done)
         .map(|w| {
-            let id = w["id"].text();
-            let of = w["of"].text();
-            let n = w["stack"].int_or(1);
             // (a want of any thing of a kind: "five eggs", by the game's category alone)
-            if id.is_empty() && w["category"].int() != 0 {
-                return (format!("{CATEGORY}{}", w["category"].int()), n);
+            if w.id.is_empty() && w.category != 0 {
+                return (format!("{CATEGORY}{}", w.category), w.stack);
             }
-            if of.is_empty() { (id, n) } else { (format!("{id}:{of}"), n) }
+            if w.of.is_empty() {
+                (w.id.clone(), w.stack)
+            } else {
+                (format!("{}:{}", w.id, w.of), w.stack)
+            }
         })
         .collect()
 }
@@ -294,10 +310,13 @@ mod tests {
 
     #[test]
     fn the_request_s_wants_are_read_plain_and_flavoured() {
-        let extra = json!({"raccoons": {"wants": [{"id": "722", "stack": 5, "done": false, "of": ""}, {"id": "SmokedFish", "stack": 1, "of": "136", "done": false}, {"id": "766", "stack": 99, "done": true, "of": ""}]}});
+        let read = |v: serde_json::Value| crate::base::lenient::model::<crate::data::extra::Extra>(&v);
+        let extra = read(
+            json!({"raccoons": {"wants": [{"id": "722", "stack": 5, "done": false, "of": ""}, {"id": "SmokedFish", "stack": 1, "of": "136", "done": false}, {"id": "766", "stack": 99, "done": true, "of": ""}]}}),
+        );
         assert_eq!(wants(&extra), vec![("722".to_string(), 5), ("SmokedFish:136".to_string(), 1)]);
         // five of any egg: by the category, then by the egg most of which is had
-        let eggs = json!({"raccoons": {"wants": [{"id": null, "stack": 5, "category": -5, "of": "", "done": false}]}});
+        let eggs = read(json!({"raccoons": {"wants": [{"id": null, "stack": 5, "category": -5, "of": "", "done": false}]}}));
         assert_eq!(wants(&eggs), vec![("cat:-5".to_string(), 5)]);
         let w = crate::world::World::parse(&json!({"inventory": [
             {"slot": 0, "id": "(O)176", "name": "Egg", "type": "object", "stack": 3, "category": -5},

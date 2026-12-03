@@ -3,8 +3,10 @@
 
 use serde_json::{Map, Value};
 
+/// The empty list `JsonExt::list` gives for anything that is not a list.
 static EMPTY: Vec<Value> = Vec::new();
 
+/// Lenient readers for `serde_json::Value`: a missing or mistyped field reads as a default, not an error.
 pub trait JsonExt {
     /// False for null, false, 0, "", [] and {}.
     fn truthy(&self) -> bool;
@@ -12,7 +14,9 @@ pub trait JsonExt {
     fn int(&self) -> i64;
     /// As [`JsonExt::int`], with `default` for null and anything that is not a number.
     fn int_or(&self, default: i64) -> i64;
+    /// A number as a float; 0.0 for anything else.
     fn float(&self) -> f64;
+    /// As [`JsonExt::float`], with `default` for null and anything that is not a number.
     fn float_or(&self, default: f64) -> f64;
     /// True only for `true` (and non-zero numbers).
     fn flag(&self) -> bool;
@@ -22,7 +26,9 @@ pub trait JsonExt {
     fn text(&self) -> String;
     /// The items of a list, none for anything else.
     fn list(&self) -> &[Value];
+    /// The object's map, `None` for anything that is not an object.
     fn dict(&self) -> Option<&Map<String, Value>>;
+    /// Does the object have this key (with any value, null included)?
     fn has(&self, key: &str) -> bool;
     /// The entries of an object, none for anything else.
     fn entries(&self) -> Box<dyn Iterator<Item = (&String, &Value)> + '_>;

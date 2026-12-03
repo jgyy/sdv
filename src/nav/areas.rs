@@ -15,12 +15,16 @@ fn crossable(grid: &Grid, x: i64, y: i64) -> bool {
 /// The walkable tiles of a grid, numbered by connected area (0: not walkable).
 #[derive(Clone, Debug)]
 pub struct Areas {
+    /// width of the grid in tiles
     w: i64,
+    /// height of the grid in tiles
     h: i64,
+    /// the area number of each tile, row by row
     id: Vec<u32>,
 }
 
 impl Areas {
+    /// The areas of a grid.
     pub fn new(grid: &Grid) -> Areas {
         let (w, h) = (grid.w, grid.h);
         let mut id = vec![0u32; (w * h).max(0) as usize];
@@ -47,6 +51,7 @@ impl Areas {
         Areas { w, h, id }
     }
 
+    /// The area number of a tile (0: not walkable, or outside the grid).
     fn at(&self, (x, y): Pos) -> u32 {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
             self.id[(y * self.w + x) as usize]

@@ -8,6 +8,7 @@ use crate::tasks::{busy, place, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Pos, TreeAt};
 
+/// The tapper's item id.
 pub const TAPPER: &str = "(BC)105";
 /// Where the bot remembers the tappers it set: a list of tree species.
 pub const KEY: &str = "tappers";
@@ -17,6 +18,7 @@ pub const KEY: &str = "tappers";
 pub const SPECIES: [&str; 4] = ["1", "2", "3", "13"];
 /// The mystic tree's seed, and how far down the grove's row from its first tree it is set.
 pub const MYSTIC_SEED: &str = "MysticTreeSeed";
+/// How many tiles down the grove's row from its first tree the mystic seed is set.
 pub const MYSTIC_OFF: i64 = 4;
 
 /// Species already tapped, as remembered.
@@ -46,12 +48,15 @@ pub fn forget_lost(world: &crate::world::World, mem: &mut crate::tasks::Memory) 
 pub const GROVE: &str = "grove";
 /// The day the grove was last planted, and the days a fed seed takes before it bears a tapper.
 pub const GROVE_SOWN: &str = "grove_sown";
+/// Days a fed seed takes before it bears a tree a tapper can be set on.
 pub const GROVE_DAYS: i64 = 6;
 /// Noted once no tapped tree stands off the grove.
 pub const GROVE_MOVED: &str = "grove_moved";
 /// Each kind's seed (oak, maple, pine), and the feed that has a seed grown in five days.
 pub const SEEDS: [(&str, &str); 3] = [("1", "(O)309"), ("2", "(O)310"), ("3", "(O)311")];
+/// The tree feed's item id, which has a seed grown in five days.
 pub const TREE_FEED: &str = "(O)805";
+/// Where the bot remembers which grove trees have been fed.
 const GROVE_FED: &str = "grove_fed";
 
 /// The grove's tiles, as remembered.
@@ -104,8 +109,11 @@ pub fn ready(mem: &crate::tasks::Memory, day: i64) -> bool {
 /// every one not yet grown.
 #[derive(Default)]
 pub struct PlantGrove {
+    /// the walk to the grove, while it lasts
     goto: Option<GoTo>,
+    /// tries at each grove tile
     tries: std::collections::HashMap<Pos, i64>,
+    /// seeds set so far
     planted: i64,
 }
 
@@ -138,7 +146,7 @@ impl Task for PlantGrove {
         let tree_at = |p: &Pos| w.here.trees.iter().find(|t| (t.x, t.y) == *p && t.kind != "fruit");
         // a seed of each kind that has no tree in the grove yet, into the first free tile
         for (species, seed) in SEEDS {
-            if tiles.iter().filter_map(|p| tree_at(p)).any(|t| t.species == species) {
+            if tiles.iter().filter_map(tree_at).any(|t| t.species == species) {
                 continue;
             }
             let Some(slot) = w.slot_of(seed) else { continue };
@@ -180,9 +188,13 @@ impl Task for PlantGrove {
 /// rest bring the tree and its stump down. The tappers are kept for the grove's trees.
 #[derive(Default)]
 pub struct FellTapped {
+    /// the walk to the tree, while it lasts
     goto: Option<GoTo>,
+    /// the tree being felled
     target: Option<Pos>,
+    /// blows given to the tree in hand
     blows: i64,
+    /// trees felled so far
     felled: i64,
     /// the tree in hand has had its tapper emptied
     emptied: bool,
@@ -286,12 +298,16 @@ pub fn spared(trees: &[TreeAt], near: Pos, grove: &[Pos]) -> Vec<Pos> {
 /// Put the tapper carried on a farm tree.
 #[derive(Default)]
 pub struct SetTapper {
+    /// the walk to the tree, while it lasts
     goto: Option<GoTo>,
+    /// the tree the tapper is set on: its tile and species
     target: Option<(Pos, String)>,
+    /// tries at setting the tapper
     tries: i64,
 }
 
 impl SetTapper {
+    /// Put the tapper carried on the nearest tree that qualifies.
     pub fn new() -> SetTapper {
         SetTapper::default()
     }

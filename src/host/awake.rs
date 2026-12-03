@@ -11,8 +11,10 @@ use std::process::{Child, Command, Stdio};
 use crate::logging::Logger;
 use crate::{log_info, log_warning};
 
+/// The logger of this module.
 static LOG: Logger = Logger::new("sdvbot.awake");
 
+/// The reason given for holding the lock.
 const WHY: &str = "Playing Stardew Valley";
 
 /// The helpers that can hold a lock: (program, its arguments before the command it runs).
@@ -24,12 +26,14 @@ fn helpers() -> Vec<(&'static str, Vec<String>)> {
     ]
 }
 
+/// Whether a program is found on the `PATH`.
 fn on_path(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
 /// The locks held; dropped (or the bot gone), they are released.
 pub struct KeepAwake {
+    /// the helper processes holding the locks
     children: Vec<Child>,
 }
 

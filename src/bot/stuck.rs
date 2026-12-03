@@ -13,6 +13,8 @@ use super::*;
 const STILL_GAME: f64 = 5.0;
 /// Standstills written down for a task that stands by on purpose, before the log is left alone.
 const STILL_LINES: i64 = 3;
+/// Questions an errand asks again and again on purpose (by the words they hold).
+const ON_PURPOSE: [&str; 1] = ["Qi Coins"];
 /// Times the same dialogue may come up under one errand in a day before the errand counts as going round in circles.
 const SAME_BOX_TODAY: u32 = 2;
 
@@ -42,7 +44,13 @@ impl Bot {
             other => {
                 let name = other.map_or_else(String::new, |(name, _)| name);
                 if self.stalls.stood(false) <= STILL_LINES {
-                    log_warning!(LOG, "stuck: {real:.1}s ({game:.0}s of the game's) without moving at {} {at:?} during \"{name}\" (stands by; evening {}, block {:?}, waiting: {waiting:?})", p.location, self.daylog.evening, self.block.as_ref().map(|b| &b.0));
+                    log_warning!(
+                        LOG,
+                        "stuck: {real:.1}s ({game:.0}s of the game's) without moving at {} {at:?} during \"{name}\" (stands by; evening {}, block {:?}, waiting: {waiting:?})",
+                        p.location,
+                        self.daylog.evening,
+                        self.block.as_ref().map(|b| &b.0)
+                    );
                 }
                 None
             }
@@ -59,6 +67,11 @@ impl Bot {
         }
         self.last_box = text.clone();
         let text = text?;
+        // (a question asked again on purpose is no loop: the casino's counter sells its coins a hundred at a time, and
+        // the rarecrow's ten thousand dropped the whole day in the desert at the third asking)
+        if ON_PURPOSE.iter().any(|q| text.contains(q)) {
+            return None;
+        }
         if self.boxes.0 != world.clock.days_played {
             self.boxes = (world.clock.days_played, std::collections::HashMap::new());
         }
@@ -85,7 +98,7 @@ impl Bot {
 
     /// Is a dialogue box still opening? (Only so long: a locked door's notice can say it is for ever, and clicks.)
     pub(super) fn still_opening(&mut self, world: &World) -> bool {
-        if !world.menu.as_ref().is_some_and(|m| m.raw["opening"].flag()) {
+        if !world.menu.as_ref().is_some_and(|m| m.opening) {
             self.opening_looks = 0;
             return false;
         }
@@ -186,7 +199,8 @@ impl Bot {
         }
         self.walk_at = None;
         // (with what stands about: a jam with a monster at the farmer's elbow is a fight, one with nothing near is the map's)
-        let near: Vec<String> = world.here.monsters.iter().filter(|m| distance(pos, (m.x, m.y)) <= 3).map(|m| format!("{} {:?} {}hp{}", m.name, (m.x, m.y), m.health, if m.downed { " down" } else { "" })).collect();
+        let near: Vec<String> =
+            world.here.monsters.iter().filter(|m| distance(pos, (m.x, m.y)) <= 3).map(|m| format!("{} {:?} {}hp{}", m.name, (m.x, m.y), m.health, if m.downed { " down" } else { "" })).collect();
         let things: Vec<String> = world.here.objects.iter().filter(|o| distance(pos, (o.x, o.y)) <= 1).map(|o| format!("{} {:?}", o.name, (o.x, o.y))).collect();
         // (a truffle a pig dug up since the map was read, an egg laid in a doorway: what lies in the way and can be
         // picked up is picked up, and the map read again. Ended and begun again, the walk ran into it five times a day)
@@ -210,7 +224,7 @@ impl Bot {
         let fishing = !reeling && (!world.fishing.phase.is_empty() || held.is_some_and(|i| i.tool == Some(Tool::FishingRod)));
         // (nor at the arcade cabinet: its errand waits out the machine and its own questions, and freed there
         // every third of a second the farmer was never let reach the cabinet again)
-        let arcade = !world.minigame.is_null() || self.current.as_ref().is_some_and(|t| t.name() == "play the Prairie King" || t.name() == "leave the arcade cabinet");
+        let arcade = world.minigame.is_some() || self.current.as_ref().is_some_and(|t| t.name() == "play the Prairie King" || t.name() == "leave the arcade cabinet");
         // (a walk asked for while the player cannot move is frozen too: it never begins, and nothing else frees it)
         if !(p.using_tool || !p.can_move) || (p.walking && p.can_move) || fishing || !world.ready || arcade {
             self.frozen_since = None;
@@ -221,20 +235,18 @@ impl Bot {
         // a monster's hit can leave a swing unfinished, and monsters do not wait (but a meal takes a few seconds)
         // (and a stardrop far longer: the one in the chest on floor 100 was "freed" ten seconds into being eaten, and
         // its thirty-four points of energy for good never came)
-        let patience = if p.eating { self.args.unstick_after.max(EATING_PATIENCE) } else if world.here.mine_level > 0 { self.args.unstick_after.min(MINE_PATIENCE) } else { self.args.unstick_after };
+        let patience = if p.eating {
+            self.args.unstick_after.max(EATING_PATIENCE)
+        } else if world.here.mine_level > 0 {
+            self.args.unstick_after.min(MINE_PATIENCE)
+        } else {
+            self.args.unstick_after
+        };
         if now - since < patience {
             return None;
         }
         self.frozen_since = None;
-        log_warning!(
-            LOG,
-            "the player has been frozen for {:.0}s at {} {:?} (using a tool: {}, can move: {}); freeing it",
-            now - since,
-            p.location,
-            p.pos(),
-            p.using_tool,
-            p.can_move
-        );
+        log_warning!(LOG, "the player has been frozen for {:.0}s at {} {:?} (using a tool: {}, can move: {}); freeing it", now - since, p.location, p.pos(), p.using_tool, p.can_move);
         Some(Step::Act(crate::client::Action::bare("unstick")))
     }
 
@@ -280,5 +292,4 @@ impl Bot {
             }
         }
     }
-
 }

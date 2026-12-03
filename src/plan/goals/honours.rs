@@ -11,6 +11,7 @@ pub const POLYCULTURE: i64 = 15;
 /// What Robin asks for the farmhouse's second enlargement (the nursery: "Living Large", and room for the two children
 /// of "Full House").
 pub const NURSERY_GOLD: i64 = 50_000;
+/// Hardwood Robin asks for the second enlargement of the farmhouse.
 pub const NURSERY_HARDWOOD: i64 = 150;
 
 /// The crops still short of fifteen shipped: (bare id, how many shipped).
@@ -58,9 +59,9 @@ pub fn standing(a: &Achievement, all: &World, progress: &Progress) -> String {
         }
         "Joja Co. Member Of The Year" => {
             // (the mixed route: the Center's bundles until the membership, Joja's projects for the rest; see plan::life)
-            let joja = &progress.extra["joja"];
-            let areas = joja["areas"].as_array().map(|a| a.iter().filter(|x| x["cc"].as_bool() == Some(true) || x["joja"].as_bool() == Some(true)).count()).unwrap_or(0);
-            format!("{} member; {areas} of 5 of the Joja areas done (by the Center's bundles or Joja's projects)", if joja["member"].as_bool() == Some(true) { "a" } else { "not yet a" })
+            let joja = &progress.extra.joja;
+            let areas = joja.areas.iter().filter(|a| a.cc || a.joja).count();
+            format!("{} member; {areas} of 5 of the Joja areas done (by the Center's bundles or Joja's projects)", if joja.member { "a" } else { "not yet a" })
         }
         "A Distant Shore" => format!("the boat takes 200 hardwood, 5 iridium bars and 5 battery packs: {} hardwood, {} bars, {} packs at hand", all.count("709"), all.count("337"), all.count("787")),
         _ => String::new(),
@@ -76,6 +77,28 @@ pub fn report(all: &World, progress: &Progress) -> Vec<String> {
         out.push(format!("  still to earn: {} ({}){}", a.name, a.what, if how.is_empty() { String::new() } else { format!(": {how}") }));
     }
     out
+}
+
+/// Cherry bombs for a dive into the Skull Cavern: a mummy struck down rises again in ten seconds unless a blast ends
+/// it, and the hundred of them the Adventurer's Guild asks for count only when ended. So many are carried on a dive;
+/// what each is made of (copper ore, coal), and the coal left alone for everything else.
+pub const BOMBS_A_DIVE: i64 = 8;
+/// ... and by a farm with gold to spare, which blasts its way down (see `Mining::blast`): bombs proper, of four iron
+/// ore and a lump of coal each, the ore and coal bought at Clint's when less than a dive's worth is by.
+pub const BOMBS_RICH: i64 = 40;
+/// Coal kept for everything else when bombs are made.
+const BOMB_COAL_KEPT: i64 = 10;
+/// Bombs for a dive: (how many the chests and the pack hold already, how many more to craft first, of which recipe,
+/// made of which ore).
+pub fn bombs_for_dive(all: &World, progress: &Progress) -> (i64, i64, &'static str, &'static str) {
+    let had: i64 = crate::tasks::mine::BOMBS.iter().map(|id| all.count(id)).sum();
+    let knows = |name: &str| progress.known_crafting.iter().any(|r| r == name);
+    let rich = all.player.money >= crate::plan::activities::DIVE_RICH;
+    // (the bomb proper when it is known and its iron is by; else the cherry bomb, of copper)
+    let (recipe, ore, most) = if rich && knows("Bomb") && all.count("380") >= 4 { ("Bomb", "380", BOMBS_RICH) } else { ("Cherry Bomb", "378", BOMBS_A_DIVE) };
+    let short = (most - had).max(0);
+    let craft = if knows(recipe) { short.min(all.count(ore) / 4).min((all.count("382") - BOMB_COAL_KEPT).max(0)) } else { 0 };
+    (had.min(most), craft, recipe, ore)
 }
 
 #[cfg(test)]

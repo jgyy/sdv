@@ -3,16 +3,16 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
-
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::Pos;
 
+/// The log of the Lost and Found errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.lost");
 
 /// The mayor's house, and the Lost and Found box in it.
 pub const MANOR: &str = "ManorHouse";
+/// The Lost and Found box in the mayor's house.
 pub const BOX: Pos = (4, 5);
 /// The hours the mayor's door is open (`LockedDoorWarp ... 830 2200`).
 pub const OPENS: i64 = 830;
@@ -23,14 +23,18 @@ const PRESSES: i64 = 4;
 
 /// Open the Lost and Found and take everything in it.
 pub struct LostAndFound {
+    /// the walk to the box
     goto: Option<GoTo>,
+    /// presses of the box so far
     presses: i64,
+    /// whether everything has been taken out
     grabbed: bool,
     /// the tools already taken out of the box
     taken: Vec<String>,
 }
 
 impl LostAndFound {
+    /// The errand with nothing taken yet.
     pub fn new() -> LostAndFound {
         LostAndFound { goto: None, presses: 0, grabbed: false, taken: Vec::new() }
     }
@@ -56,7 +60,7 @@ impl Task for LostAndFound {
         crate::log_info!(LOG, "the Lost and Found shows a {} ({:?}; choices {:?})", menu.kind, menu.text, menu.responses.iter().map(|r| r.key.as_str()).collect::<Vec<_>>());
         // (the box asks first what is to be looked at: the things it holds, "CheckDonations")
         if menu.responses.iter().any(|r| r.key == "CheckDonations") && !self.grabbed {
-            if menu.raw["opening"].flag() {
+            if menu.opening {
                 return Some(Step::Wait(0.2));
             }
             return Some(Step::act("answer", json!({ "key": "CheckDonations" })));
@@ -69,7 +73,7 @@ impl Task for LostAndFound {
         // then the tools, then the rest, as many as it holds of each)
         if menu.kind == "ShopMenu" && !self.grabbed {
             let progress = ctx.progress;
-            let mut lost: Vec<(String, bool)> = progress.extra["lost_found"].list().iter().map(|i| (i["id"].text(), i["tool"].flag())).collect();
+            let mut lost: Vec<(String, bool)> = progress.extra.lost_found.iter().map(|i| (i.id.clone(), i.tool)).collect();
             lost.sort_by_key(|(id, tool)| (!progress.museum.is_missing(crate::world::item::bare(id)), !*tool));
             if let Some((id, tool)) = lost.into_iter().find(|(id, _)| !self.taken.contains(id)) {
                 crate::log_info!(LOG, "taking {id} back out of the Lost and Found");

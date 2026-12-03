@@ -10,7 +10,9 @@ use crate::world::Pos;
 
 /// Where the row's tiles are remembered, how many trees it holds, and how far apart they stand.
 pub const ROW: &str = "orchard_row";
+/// Fruit trees held in the orchard's row.
 pub const TREES: i64 = 6;
+/// Tiles between two trees of the row.
 const APART: i64 = 3;
 /// What every tree planted is remembered under, followed by its sapling's id.
 const PLANTED: &str = "orchard_";
@@ -29,7 +31,7 @@ fn planted(mem: &Memory) -> Vec<(String, Pos)> {
     mem.keep
         .iter()
         .filter(|(k, _)| k.starts_with(PLANTED) && k[PLANTED.len()..].chars().all(|c| c.is_ascii_digit()) && k.len() > PLANTED.len())
-        .filter_map(|(k, v)| crate::tasks::plot::from_json(&serde_json::json!([v])).first().map(|p| (k.clone(), *p)))
+        .filter_map(|(k, v)| crate::base::lenient::tile(v).ok().flatten().as_ref().map(|p| (k.clone(), *p)))
         .collect()
 }
 
@@ -42,10 +44,12 @@ pub fn lay_row(mem: &mut Memory, farm: &Grid, near: Pos, taken: &HashSet<Pos>) -
     }
     let clear = crate::tasks::plot::keep_clear(farm);
     let open = |p: Pos| {
-        (-1..=1).all(|dx| (-1..=1).all(|dy| {
-            let q = (p.0 + dx, p.1 + dy);
-            farm.diggable(q.0, q.1) && matches!(farm.at(q.0, q.1), Tile::Soil | Tile::Grass | Tile::Weed) && !taken.contains(&q) && !clear.contains(&q)
-        }))
+        (-1..=1).all(|dx| {
+            (-1..=1).all(|dy| {
+                let q = (p.0 + dx, p.1 + dy);
+                farm.diggable(q.0, q.1) && matches!(farm.at(q.0, q.1), Tile::Soil | Tile::Grass | Tile::Weed) && !taken.contains(&q) && !clear.contains(&q)
+            })
+        })
     };
     let mut best: Option<(i64, Vec<Pos>)> = None;
     for y in 2..farm.h - 2 {
@@ -88,10 +92,12 @@ pub fn move_shut(mem: &mut Memory, farm: &Grid, taken: &HashSet<Pos>) -> Option<
     avoid.extend(bad);
     let open = |p: Pos| {
         !tiles.contains(&p)
-            && (-1..=1).all(|dx| (-1..=1).all(|dy| {
-                let q = (p.0 + dx, p.1 + dy);
-                farm.diggable(q.0, q.1) && matches!(farm.at(q.0, q.1), Tile::Soil | Tile::Grass | Tile::Weed) && !avoid.contains(&q) && !clear.contains(&q)
-            }))
+            && (-1..=1).all(|dx| {
+                (-1..=1).all(|dy| {
+                    let q = (p.0 + dx, p.1 + dy);
+                    farm.diggable(q.0, q.1) && matches!(farm.at(q.0, q.1), Tile::Soil | Tile::Grass | Tile::Weed) && !avoid.contains(&q) && !clear.contains(&q)
+                })
+            })
     };
     let first = tiles.iter().map(|p| p.0).min()?;
     let last = tiles.iter().map(|p| p.0).max()?;
@@ -125,13 +131,18 @@ pub fn strays(mem: &Memory) -> Vec<(String, Pos)> {
 /// A sapling set down off the row, taken up again (the axe) so that its kind can be planted in the row. One that has
 /// grown stays where it is: the farmer's own trees are not felled.
 pub struct Uproot {
+    /// the memory key of the sapling
     key: String,
+    /// the tile it stands on
     at: Pos,
+    /// the walk to it, once begun
     goto: Option<GoTo>,
+    /// axe blows struck so far
     blows: i64,
 }
 
 impl Uproot {
+    /// Take up the sapling remembered under `key` at `at`.
     pub fn new(key: &str, at: Pos) -> Uproot {
         Uproot { key: key.to_string(), at, goto: None, blows: 0 }
     }
@@ -200,7 +211,7 @@ const UNDER_GLASS: &str = "glass_";
 /// The trees under the glass, shaken for their fruit (nothing else ever walks in there: a banana tree bore for
 /// three seasons with its three bananas hanging, and the obelisk waiting for ten).
 pub fn pick_under_glass(mem: &Memory) -> Vec<Box<dyn Task>> {
-    let trees: Vec<Pos> = mem.keep.iter().filter(|(k, _)| k.starts_with(UNDER_GLASS)).filter_map(|(_, v)| crate::tasks::plot::from_json(&serde_json::json!([v])).first().copied()).collect();
+    let trees: Vec<Pos> = mem.keep.iter().filter(|(k, _)| k.starts_with(UNDER_GLASS)).filter_map(|(_, v)| crate::base::lenient::tile(v).ok().flatten().as_ref().copied()).collect();
     trees.into_iter().map(|at| Box::new(crate::tasks::town::HoeAt::new("pick the fruit under the glass", "Greenhouse", at).by_hand()) as Box<dyn Task>).collect()
 }
 
@@ -209,7 +220,7 @@ pub fn tropical(all: &crate::world::World, mem: &Memory, built: bool) -> Option<
     if !built {
         return None;
     }
-    let taken: Vec<Pos> = mem.keep.iter().filter(|(k, _)| k.starts_with(UNDER_GLASS)).filter_map(|(_, v)| crate::tasks::plot::from_json(&serde_json::json!([v])).first().copied()).collect();
+    let taken: Vec<Pos> = mem.keep.iter().filter(|(k, _)| k.starts_with(UNDER_GLASS)).filter_map(|(_, v)| crate::base::lenient::tile(v).ok().flatten().as_ref().copied()).collect();
     let at = GLASS.iter().copied().find(|p| !taken.contains(p))?;
     // (a second of a kind lying by goes in beside the first: two banana trees fill the obelisk's ten twice as fast)
     let key = |sapling: &str| [format!("{UNDER_GLASS}{sapling}"), format!("{UNDER_GLASS}{sapling}b")].into_iter().find(|k| mem.recall(k).is_null());
@@ -218,33 +229,6 @@ pub fn tropical(all: &crate::world::World, mem: &Memory, built: bool) -> Option<
     plant.sapling = true;
     plant.remember = Some(key);
     Some(crate::plan::milestones::fetching(vec![(sapling.to_string(), 1)], Box::new(plant)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn the_row_is_a_line_and_fills_from_one_end() {
-        let rows: Vec<String> = (0..12).map(|y| if y == 0 || y == 11 { "#".repeat(30) } else { format!("#{}#", ",".repeat(28)) }).collect();
-        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
-        let farm = Grid::from_rows("Farm", &refs);
-        let mut mem = Memory::default();
-        let taken: HashSet<Pos> = (1..29).map(|x| (x, 2)).collect();
-        let tiles = lay_row(&mut mem, &farm, (27, 9), &taken);
-        assert_eq!(tiles.len(), 6);
-        assert!(tiles.windows(2).all(|p| p[1].0 - p[0].0 == 3 && p[1].1 == p[0].1), "{tiles:?}");
-        assert!(tiles.iter().all(|p| p.1 >= 4), "clear of what is taken, with a tile to spare: {tiles:?}");
-        assert_eq!(lay_row(&mut mem, &farm, (2, 2), &taken), tiles, "laid out once");
-        // a tree remembered on the row's first tile: the next is planted beside it; one remembered elsewhere is a stray
-        assert_eq!(next_spot(&mem), Some(tiles[0]));
-        mem.note("orchard_628", json!([tiles[0].0, tiles[0].1]));
-        mem.note("orchard_629", json!([20, 9]));
-        mem.note("orchard_again", json!(true));
-        assert_eq!(next_spot(&mem), Some(tiles[1]));
-        assert_eq!(strays(&mem), vec![("orchard_629".to_string(), (20, 9))]);
-    }
 }
 
 /// A tile for a fruit tree: open ground off the plot and the paths, nothing growing or standing within two tiles.
@@ -274,7 +258,8 @@ pub fn plant_one(world: &crate::world::World, progress: &crate::data::perfection
     };
     // (a tree is planted for a fruit the collection lacks, or again where the orchard was cut down: `ORCHARD_AGAIN`)
     let again = !mem.recall(crate::plan::milestones::ORCHARD_AGAIN).is_null();
-    let next = order.iter().map(|i| &crate::plan::milestones::ORCHARD[*i]).find(|(sapling, fruit, _)| (again || progress.shipped.is_missing(fruit)) && mem.recall(&format!("orchard_{sapling}")).is_null());
+    let next =
+        order.iter().map(|i| &crate::plan::milestones::ORCHARD[*i]).find(|(sapling, fruit, _)| (again || progress.shipped.is_missing(fruit)) && mem.recall(&format!("orchard_{sapling}")).is_null());
     let Some(&(sapling, _, price)) = next else { return };
     let id = format!("(O){sapling}");
     let held = world.count(&id) > 0;
@@ -304,4 +289,31 @@ pub fn plant_one(world: &crate::world::World, progress: &crate::data::perfection
     }
     tasks.push(Box::new(plant));
     out.push(Box::new(crate::tasks::Sequence { label: "plant a fruit tree".to_string(), tasks }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_row_is_a_line_and_fills_from_one_end() {
+        let rows: Vec<String> = (0..12).map(|y| if y == 0 || y == 11 { "#".repeat(30) } else { format!("#{}#", ",".repeat(28)) }).collect();
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let farm = Grid::from_rows("Farm", &refs);
+        let mut mem = Memory::default();
+        let taken: HashSet<Pos> = (1..29).map(|x| (x, 2)).collect();
+        let tiles = lay_row(&mut mem, &farm, (27, 9), &taken);
+        assert_eq!(tiles.len(), 6);
+        assert!(tiles.windows(2).all(|p| p[1].0 - p[0].0 == 3 && p[1].1 == p[0].1), "{tiles:?}");
+        assert!(tiles.iter().all(|p| p.1 >= 4), "clear of what is taken, with a tile to spare: {tiles:?}");
+        assert_eq!(lay_row(&mut mem, &farm, (2, 2), &taken), tiles, "laid out once");
+        // a tree remembered on the row's first tile: the next is planted beside it; one remembered elsewhere is a stray
+        assert_eq!(next_spot(&mem), Some(tiles[0]));
+        mem.note("orchard_628", json!([tiles[0].0, tiles[0].1]));
+        mem.note("orchard_629", json!([20, 9]));
+        mem.note("orchard_again", json!(true));
+        assert_eq!(next_spot(&mem), Some(tiles[1]));
+        assert_eq!(strays(&mem), vec![("orchard_629".to_string(), (20, 9))]);
+    }
 }

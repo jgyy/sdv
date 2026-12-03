@@ -6,54 +6,61 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::lenient;
 use crate::world::item::bare;
 
-#[derive(Clone, Debug, PartialEq)]
+/// One slot of a bundle: the item it takes, how many and of what quality.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BundleItem {
     /// bare id; "-1" for gold
     pub id: String,
+    /// how many (the gold, for a gold slot)
     pub count: i64,
     /// minimum quality: 0 normal, 1 silver, 2 gold, 4 iridium
     pub quality: i64,
 }
 
 impl BundleItem {
+    /// Is it a slot of gold (the Vault's)?
     pub fn is_gold(&self) -> bool {
         self.id == "-1"
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// A bundle of the Community Center.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bundle {
+    /// the game's number for it
     pub index: i64,
     /// Pantry, Crafts Room, Fish Tank, Boiler Room, Bulletin Board, Vault, Abandoned Joja Mart
     pub area: String,
+    /// its name
     pub name: String,
+    /// its slots
     pub items: Vec<BundleItem>,
     /// slots that must be filled to complete it
     pub required: i64,
 }
 
 /// The save's bundles, by index.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BundleSet(pub Vec<Bundle>);
 
 impl BundleSet {
+    /// The bundles as the bridge sends them: the game's own text for each, by `area/index`.
     pub fn parse(v: &Value) -> BundleSet {
-        let mut out: Vec<Bundle> = v
-            .entries()
+        let mut out: Vec<Bundle> = lenient::string_entries(v)
+            .unwrap_or_default()
+            .into_iter()
             .filter_map(|(key, text)| {
                 let (area, index) = key.split_once('/')?;
-                let fields: Vec<&str> = text.s().split('/').collect();
+                let fields: Vec<&str> = text.split('/').collect();
                 let words: Vec<&str> = fields.get(2).unwrap_or(&"").split_whitespace().collect();
-                let items: Vec<BundleItem> = words
-                    .chunks(3)
-                    .filter(|c| c.len() == 3)
-                    .map(|c| BundleItem { id: bare(c[0]).to_string(), count: c[1].parse().unwrap_or(1), quality: c[2].parse().unwrap_or(0) })
-                    .collect();
+                let items: Vec<BundleItem> =
+                    words.chunks(3).filter(|c| c.len() == 3).map(|c| BundleItem { id: bare(c[0]).to_string(), count: c[1].parse().unwrap_or(1), quality: c[2].parse().unwrap_or(0) }).collect();
                 let required = fields.get(4).and_then(|r| r.trim().parse::<i64>().ok()).filter(|r| *r > 0).unwrap_or(items.len() as i64);
                 Some(Bundle { index: index.parse().ok()?, area: area.to_string(), name: fields.first().unwrap_or(&"").to_string(), items, required })
             })
@@ -62,6 +69,7 @@ impl BundleSet {
         BundleSet(out)
     }
 
+    /// A bundle by its index.
     pub fn get(&self, index: i64) -> Option<&Bundle> {
         self.0.iter().find(|b| b.index == index)
     }
@@ -70,15 +78,19 @@ impl BundleSet {
 /// A bundle with which of its slots are filled.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BundleState<'a> {
+    /// the bundle
     pub bundle: &'a Bundle,
+    /// which of its slots are filled
     pub done: Vec<bool>,
 }
 
 impl BundleState<'_> {
+    /// How many of its slots are filled.
     pub fn filled(&self) -> i64 {
         self.done.iter().filter(|d| **d).count() as i64
     }
 
+    /// Are enough of its slots filled to complete it?
     pub fn complete(&self) -> bool {
         self.filled() >= self.bundle.required
     }
@@ -119,11 +131,7 @@ pub fn held(area: &str) -> bool {
 /// Every incomplete bundle and what it still wants, from the filled slots `/progress` reports (bundle index -> slots).
 /// (Bundles of held areas ([`held`]) are left out: nothing is gathered or kept for them.)
 pub fn states<'a>(set: &'a BundleSet, filled: &HashMap<i64, Vec<bool>>) -> Vec<BundleState<'a>> {
-    set.0
-        .iter()
-        .filter(|b| !held(&b.area))
-        .map(|b| BundleState { bundle: b, done: filled.get(&b.index).cloned().unwrap_or_else(|| vec![false; b.items.len()]) })
-        .collect()
+    set.0.iter().filter(|b| !held(&b.area)).map(|b| BundleState { bundle: b, done: filled.get(&b.index).cloned().unwrap_or_else(|| vec![false; b.items.len()]) }).collect()
 }
 
 /// Every item some incomplete bundle wants: bare id -> (count, minimum quality, bundle index), the largest need first.

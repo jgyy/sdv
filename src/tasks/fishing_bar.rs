@@ -6,11 +6,12 @@
 //! over the next [`HORIZON`] frames. The first move of the sequence that keeps the fish inside the bar longest wins.
 //! Decisions already sent but not yet applied (the answer reaching the game a frame late) are played first.
 //!
-//! [`Sim`] is the game's own minigame (`BobberBar.update`), so the tests measure catch rates across difficulties,
+//! `Sim` is the game's own minigame (`BobberBar.update`), so the tests measure catch rates across difficulties,
 //! fish behaviours and how many frames late each answer arrives.
 
 use std::collections::VecDeque;
 
+#[cfg(test)]
 use crate::base::Random;
 use crate::world::Bar;
 
@@ -27,6 +28,7 @@ pub const MARGIN: f64 = 0.5;
 /// Frames between the switches of a two-switch plan are tried in steps of this.
 pub const STRIDE: usize = 3;
 
+/// The fish's and bar's downward acceleration for a frame, with the button held or not and the fish in the bar or not.
 fn gravity(hold: bool, in_bar: bool) -> f64 {
     let g = if hold { -0.25 } else { 0.25 };
     if in_bar {
@@ -63,6 +65,7 @@ fn margin(fish: f64, bar: f64, height: f64) -> f64 {
 }
 
 /// The bar's top that puts the fish in the middle of the zone that counts as inside it.
+#[cfg(test)]
 pub fn target_top(fish: f64, height: f64) -> f64 {
     // inside when fish - 16 >= top - 32 and fish + 12 <= top - 32 + height, i.e. top in [fish + 44 - height, fish + 16]
     (fish + 30.0 - height / 2.0).clamp(0.0, TRACK - height)
@@ -132,6 +135,7 @@ pub struct Controller {
 }
 
 impl Controller {
+    /// A controller that answers `delay` frames behind the state it sees.
     pub fn new(delay: usize) -> Controller {
         Controller { delay, sent: VecDeque::new() }
     }
@@ -162,6 +166,7 @@ impl Controller {
 }
 
 /// The game's fishing minigame, frame by frame.
+#[cfg(test)]
 pub struct Sim {
     pub rng: Random,
     pub difficulty: f64,
@@ -179,6 +184,7 @@ pub struct Sim {
     pub in_bar: bool,
 }
 
+#[cfg(test)]
 impl Sim {
     pub fn new(seed: i128, difficulty: f64, motion: i64, fishing_level: i64) -> Sim {
         let height = 96.0 + fishing_level as f64 * 8.0;
@@ -285,6 +291,7 @@ impl Sim {
 }
 
 /// Play one minigame with the controller seeing each state `delay` frames late. True if the fish was caught.
+#[cfg(test)]
 pub fn play(seed: i128, difficulty: f64, motion: i64, level: i64, delay: usize) -> bool {
     let mut sim = Sim::new(seed, difficulty, motion, level);
     let mut controller = Controller::new(delay);

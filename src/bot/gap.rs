@@ -17,6 +17,7 @@ const GAP_WORTH: i64 = 10;
 const ARRIVE_EARLY: i64 = 5;
 /// Fishing fills a wait of this many minutes and more, and ends this long before the hour (the walk from the water).
 const FISH_WORTH: i64 = 50;
+/// Minutes before the hour at which a fishing filler ends (the walk from the water).
 const FISH_WALK: i64 = 20;
 /// A filler over in less than this (game minutes) found nothing to do: its kind is not tried again today.
 const QUICK: i64 = 10;
@@ -84,13 +85,16 @@ impl Bot {
             ("clear", Box::new(Lumber::clean("Farm", time_of(now + spare), plan::CLEAN_MORNING_RESERVE)))
         } else if let Some(place) = water.filter(|_| rod && spare >= FISH_WORTH && !self.gap_tried.contains("fish")) {
             ("fish", Box::new(Fishing::new(&place, time_of(now + spare + ARRIVE_EARLY - FISH_WALK))))
-        } else if let Some(place) = std::iter::once(here.clone()).filter(|_| world.here.outdoors).chain(outside_door).find(|l| !crate::data::calendar::festival_at(&world.clock, l)).filter(|_| !self.gap_tried.contains("forage") && world.free_slots() >= 1) {
+        } else {
             // (anywhere else: what lies about outdoors where the farmer is, or outside the door the errand goes in by,
             // and its dig spots, rather than ten minutes and more stood at a shut door. Indoors there is nothing:
             // "forage in SeedShop" was over at once, and the Saloon's door was stood at for twenty minutes)
+            let place = std::iter::once(here.clone())
+                .filter(|_| world.here.outdoors)
+                .chain(outside_door)
+                .find(|l| !crate::data::calendar::festival_at(&world.clock, l))
+                .filter(|_| !self.gap_tried.contains("forage") && world.free_slots() >= 1)?;
             ("forage", Box::new(crate::tasks::forage::Forage::new(vec![place], time_of(now + spare))))
-        } else {
-            return None;
         };
         log_info!(LOG, "\"{}\" opens at {open}: {spare} minutes to spare, for \"{}\"", next.name(), task.name());
         self.gap = Some((kind, now));

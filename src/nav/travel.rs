@@ -34,8 +34,11 @@ pub fn minutes(steps: i64) -> i64 {
 /// Steps from every tile of a location to one place in it (`u32::MAX`: no way).
 #[derive(Clone, Debug)]
 pub struct Field {
+    /// width of the location in tiles
     w: i64,
+    /// height of the location in tiles
     h: i64,
+    /// the steps from each tile, row by row
     steps: Vec<u32>,
 }
 
@@ -112,10 +115,12 @@ const MAX_FIELDS: usize = 4000;
 /// Fields worked out so far, by location and place, with the grid they were worked out on.
 #[derive(Default)]
 pub struct Fields {
+    /// the fields by location, place and whether the walk ends beside it, with the grid each was worked out on
     cache: HashMap<(String, Pos, bool), (*const Grid, Rc<Field>)>,
 }
 
 impl Fields {
+    /// The field of steps to a place, from the cache when it was worked out on the same grid.
     pub fn get(&mut self, grid: &Rc<Grid>, at: Pos, beside: bool) -> Rc<Field> {
         let key = (grid.name.clone(), at, beside);
         let ptr = Rc::as_ptr(grid);
@@ -132,28 +137,24 @@ impl Fields {
         self.cache.insert(key, (ptr, f.clone()));
         f
     }
-
-    pub fn len(&self) -> usize {
-        self.cache.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.cache.is_empty()
-    }
 }
 
 /// Where a walk is going: a location, or a tile in it (to stand on, or next to).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Goal {
+    /// the location to reach
     pub location: String,
+    /// the tile to reach, and whether standing beside it will do
     pub tile: Option<(Pos, bool)>,
 }
 
 impl Goal {
+    /// Any way in to a location.
     pub fn location(name: &str) -> Goal {
         Goal { location: name.to_string(), tile: None }
     }
 
+    /// A tile of a location, or the tile beside it.
     pub fn tile(name: &str, at: Pos, beside: bool) -> Goal {
         Goal { location: name.to_string(), tile: Some((at, beside)) }
     }
@@ -162,16 +163,22 @@ impl Goal {
 /// The way and the steps to a goal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Way {
+    /// the exits taken one after another
     pub links: Vec<Link>,
+    /// the steps the walk takes in all
     pub steps: i64,
 }
 
 /// Finds ways with true step costs. `grids` gives a location's tiles (`None`: unknown, priced by straight lines);
 /// `allowed(location, exit)` says whether an exit may be taken now (shut doors, festival ground ...).
 pub struct Travel<'a> {
+    /// the exits and doors between locations
     pub graph: &'a WorldGraph,
+    /// gives a location's tiles
     pub grids: &'a mut dyn FnMut(&str) -> Option<Rc<Grid>>,
+    /// the fields worked out so far
     pub fields: &'a mut Fields,
+    /// whether an exit may be taken now
     pub allowed: &'a dyn Fn(&Link) -> bool,
 }
 
@@ -248,6 +255,7 @@ impl Travel<'_> {
     }
 
     /// Steps from one place to another (`None`: no way).
+    #[cfg(test)]
     pub fn steps(&mut self, start: &str, pos: Pos, goal: &Goal, time: i64) -> Option<i64> {
         self.way(start, pos, goal, time).map(|w| w.steps)
     }
@@ -266,8 +274,7 @@ pub fn tour(n: usize, cost: &dyn Fn(usize, usize) -> i64) -> Vec<usize> {
     let mut order: Vec<usize> = Vec::with_capacity(n);
     let mut left: Vec<usize> = (0..n).collect();
     let mut at = n;
-    while !left.is_empty() {
-        let (i, _) = left.iter().enumerate().min_by_key(|(_, s)| cost(at, **s)).unwrap();
+    while let Some((i, _)) = left.iter().enumerate().min_by_key(|(_, s)| cost(at, **s)) {
         at = left.swap_remove(i);
         order.push(at);
     }
@@ -281,7 +288,12 @@ pub const AT_STOP_MIN: i64 = 4;
 /// A tour of stops that move about (villagers on their schedules): ordered by where each stands now, then again by
 /// where each will be when the tour reaches it, twice. `spot(stop, minutes from now)` is where a stop will be then;
 /// `way(from, to)` the steps between two places (`None`: no way). Returns the order and its steps.
-pub fn moving_tour(n: usize, start: &(String, Pos), spot: &mut dyn FnMut(usize, i64) -> Option<(String, Pos)>, way: &mut dyn FnMut(&(String, Pos), &(String, Pos)) -> Option<i64>) -> (Vec<usize>, i64) {
+pub fn moving_tour(
+    n: usize,
+    start: &(String, Pos),
+    spot: &mut dyn FnMut(usize, i64) -> Option<(String, Pos)>,
+    way: &mut dyn FnMut(&(String, Pos), &(String, Pos)) -> Option<i64>,
+) -> (Vec<usize>, i64) {
     let mut at: Vec<Option<(String, Pos)>> = (0..n).map(|i| spot(i, 0)).collect();
     let mut order: Vec<usize> = Vec::new();
     let mut steps = 0;
@@ -337,6 +349,7 @@ pub fn length(order: &[usize], start: usize, cost: &dyn Fn(usize, usize) -> i64)
     sum
 }
 
+/// Improve the order of stops by trying reversed stretches and moved stops, until none shortens the path.
 fn improve(order: &mut Vec<usize>, start: usize, cost: &dyn Fn(usize, usize) -> i64) {
     let mut best = length(order, start, cost);
     // (costs are not symmetric across doors with hours, so every candidate is priced in full)
@@ -377,11 +390,6 @@ fn improve(order: &mut Vec<usize>, start: usize, cost: &dyn Fn(usize, usize) -> 
             break;
         }
     }
-}
-
-/// Is this tile one the farmer stands on? (For tests and the simulator's sanity checks.)
-pub fn standable(grid: &Grid, p: Pos) -> bool {
-    grid.at(p.0, p.1).passable()
 }
 
 #[cfg(test)]

@@ -16,8 +16,7 @@ use crate::world::{Item, ItemKind, Pos, Season, Storage, Tool, World};
 
 /// Categories never sold: they build, craft, fish or grow something. (Fertilizers and tackle are not among them: the
 /// bot puts neither to use, and each crowds a slot.)
-pub const KEEP_CATEGORIES: [i64; 7] =
-    [category::SEEDS, category::BAIT, category::METAL, category::BUILDING, category::CRAFTING, category::MONSTER_LOOT, category::EQUIPMENT];
+pub const KEEP_CATEGORIES: [i64; 7] = [category::SEEDS, category::BAIT, category::METAL, category::BUILDING, category::CRAFTING, category::MONSTER_LOOT, category::EQUIPMENT];
 
 /// Materials kept whatever their category: wood, stone, hardwood, fiber, coal, clay, sap, ores, bars, refined quartz,
 /// battery packs, quartz, earth crystal, frozen tear, fire quartz, coral, clam, cactus fruit, coconut, banana and
@@ -25,10 +24,44 @@ pub const KEEP_CATEGORIES: [i64; 7] =
 /// category of their own, and one went out with the shipping the day it was bought).
 /// And Pierre's pantry goods, bought for dishes still to be cooked: two dishes may want one each.
 pub const KEEP_IDS: [&str; 41] = [
-    "178", "245", "246", "247", "419", "423", "388", "390", "709", "771", "382", "330", "92", "378", "380", "384", "386", "334", "335", "336", "337", "338", "787", "80", "86", "84", "82",
-    "393", "372", "90", "88", "417", "347", "710",
+    "178",
+    "245",
+    "246",
+    "247",
+    "419",
+    "423",
+    "388",
+    "390",
+    "709",
+    "771",
+    "382",
+    "330",
+    "92",
+    "378",
+    "380",
+    "384",
+    "386",
+    "334",
+    "335",
+    "336",
+    "337",
+    "338",
+    "787",
+    "80",
+    "86",
+    "84",
+    "82",
+    "393",
+    "372",
+    "90",
+    "88",
+    "417",
+    "347",
+    "710",
     // (mussels, seventy-five of them the island trader's price for a mango sapling; dragon's teeth and magma caps)
-    "719", "852", "851",
+    "719",
+    "852",
+    "851",
     // (bananas: ten for the island's obelisk)
     "91",
     // (prize tickets, for the mayor's prize machine: worth a gold piece each, every one went into the bin)
@@ -44,8 +77,8 @@ pub const KEEP_IDS: [&str; 41] = [
 /// (Not the torch: the jack-o-lantern is made of one and a pumpkin, and thrown away the moment it was made the
 /// lantern never was.)
 pub const JUNK_IDS: [&str; 23] = [
-    "(O)322", "(O)323", "(O)324", "(O)298", "(O)325", "(O)328", "(O)401", "(O)329", "(O)331", "(O)333", "(O)293", "(O)840", "(O)841", "(O)405", "(O)407", "(O)409",
-    "(O)411", "(O)415", "(O)463", "(O)464", "(BC)146", "(BC)37", "(BC)38",
+    "(O)322", "(O)323", "(O)324", "(O)298", "(O)325", "(O)328", "(O)401", "(O)329", "(O)331", "(O)333", "(O)293", "(O)840", "(O)841", "(O)405", "(O)407", "(O)409", "(O)411", "(O)415", "(O)463",
+    "(O)464", "(BC)146", "(BC)37", "(BC)38",
 ];
 
 /// Never used by the bot though not big craftables: cherry bombs.
@@ -60,6 +93,7 @@ const STARTER_SWORD: &str = "(W)0";
 const ROD_IDS: [&str; 5] = ["(T)TrainingRod", "(T)BambooPole", "(T)FiberglassRod", "(T)IridiumRod", "(T)AdvancedIridiumRod"];
 /// What a chest holds, and how full it may get before it is cleared out.
 pub const CHEST_SLOTS: usize = 36;
+/// Slots of a chest taken before it is crowded and must be cleared out.
 pub const CHEST_CROWDED: usize = CHEST_SLOTS - 4;
 
 /// Pierre's pantry goods, bought on purpose for a dish: they stay in the pack until it is cooked.
@@ -68,9 +102,9 @@ const PANTRY_IDS: [&str; 5] = ["245", "246", "247", "419", "423"];
 /// Sweet gem berry and rare seed: not even a first one is shipped.
 const STARDROP_IDS: [&str; 2] = ["417", "347"];
 
-/// Acorn, maple seed, pine cone, mahogany seed.
 /// The island's fossils: skull, spine, tail, leg, ribs, snake skull, snake vertebrae, mummified bat and frog.
 pub const FOSSILS: [&str; 9] = ["820", "821", "822", "823", "824", "825", "826", "827", "828"];
+/// Seeds that grow trees: acorn, maple seed, pine cone, mahogany seed and mossy seed.
 pub const TREE_SEEDS: [&str; 5] = ["309", "310", "311", "292", "MossySeed"];
 
 /// Food kept for the Mines (a day down there with the first sword costs a hundred health and more; ten spring onions
@@ -85,14 +119,18 @@ const FOOD_WORTH: i64 = 5;
 pub const GIFTS: i64 = 3;
 /// Cheap items many villagers like, kept by to give (so many in all, and of one kind), if worth no more than this.
 const STOCK: i64 = 60;
+/// Cheap items kept by to give, in all.
 const STOCK_KIND: i64 = 15;
+/// Gold the most a cheap item kept by to give may be worth.
 const STOCK_PRICE: i64 = 250;
+/// Villagers that must like an item before it is kept by to give.
 const STOCK_LIKERS: usize = 6;
 /// Backpack slots a day of gathering wants free (the morning's harvest alone takes four or five).
 pub const ROOM: i64 = 6;
 /// Below this priority an item is shipped rather than carried when there is no chest to put it in.
 const SPARE: i64 = 40;
 
+/// What is kept, and what is carried, in the pack and the chests, as worked out from the world and the progress.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Keep {
     /// bare id -> how many to keep
@@ -114,14 +152,14 @@ pub struct Keep {
     pub statue: bool,
     /// the best weapon carried (its id): the only one that never leaves the pack
     pub best_weapon: Option<String>,
-    /// the raccoons' flavoured wants as "<kind>:<made of>" (a smoked fish of a bass...): kept in the pack until given
+    /// the raccoons' flavoured wants as `"<kind>:<made of>"` (a smoked fish of a bass...): kept in the pack until given
     pub flavored: Vec<String>,
 }
 
-/// Thrown away: crafted junk and the trash fished up.
 /// Items the game will not throw away (the trash can refuses them): never junk, so they are shipped or kept.
 pub const CANNOT_TRASH: [&str; 2] = ["(O)463", "(O)464"];
 
+/// Is the item junk to be thrown away (crafted junk and the trash fished up)?
 pub fn junk(item: &Item) -> bool {
     if CANNOT_TRASH.contains(&item.id.as_str()) {
         return false;
@@ -134,8 +172,11 @@ pub const TROPHIES: [&str; 1] = ["(BC)164"];
 
 /// Ancient fruit and its seeds; the seeds held below which fruit goes into the seed makers, and the fruit kept for them.
 pub const ANCIENT_FRUIT: &str = "454";
+/// Item id of ancient seeds.
 pub const ANCIENT_SEEDS: &str = "499";
+/// Ancient seeds held below which ancient fruit goes into the seed makers.
 pub const ANCIENT_STOCK: i64 = 30;
+/// Ancient fruit kept for the seed makers.
 pub const ANCIENT_KEPT: i64 = 10;
 
 /// The seeds a tub o' flowers is made of: tulip bulb, jazz, poppy and summer spangle.
@@ -229,7 +270,8 @@ impl Keep {
         }
         // one gold-starred thing to eat for the Luau's soup, put by from mid-spring until the day (summer 11), while
         // the governor's best word is still to be had
-        let soup_due = !progress.achievements.iter().any(|a| a.name == "An Unforgettable Soup" && a.earned) && (world.clock.season == Season::Spring && world.clock.day >= 15 || world.clock.season == Season::Summer && world.clock.day <= 11);
+        let soup_due = !progress.achievements.iter().any(|a| a.name == "An Unforgettable Soup" && a.earned)
+            && (world.clock.season == Season::Spring && world.clock.day >= 15 || world.clock.season == Season::Summer && world.clock.day <= 11);
         if let Some(best) = world.items().filter(|i| soup_due && crate::tasks::fest::luau::fit(i)).max_by_key(|i| i.price) {
             want(&mut counts, best.bare_id(), 1);
             starred.entry(best.bare_id().to_string()).or_insert(2);
@@ -276,6 +318,14 @@ impl Keep {
                         want(&mut counts, id, *n);
                     }
                 }
+            }
+        }
+        // (and, tight or not, the void mayonnaise of the strange bun and the egg it is made of: five thousand gold at
+        // Krobus's, and shipped at 275 whenever the pack was tight, forty-one eggs were bought in a season)
+        if progress.cooking.missing.iter().any(|d| d == "Strange Bun") && progress.known_cooking.iter().any(|d| d == "Strange Bun") {
+            want(&mut counts, "308", 1);
+            if world.count("308") == 0 {
+                want(&mut counts, "305", 1);
             }
         }
         // "any egg", "any milk" ...: a few of whatever is carried of that sort, for the dishes still to cook
@@ -358,11 +408,8 @@ impl Keep {
         // (and only what is cheap for the strength it gives: the Saloon's salad gives 113 for 220 gold, and a bass that
         // sells for a hundred gives 37. Thirty fish were held back from the bin as "food" in a week spent fishing for
         // the price of a pickaxe)
-        let mut edible: Vec<&Item> = world
-            .items()
-            .filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && i.category != category::SEEDS && beyond(i) > 0)
-            .filter(|i| i.price <= i.edibility * FOOD_WORTH)
-            .collect();
+        let mut edible: Vec<&Item> =
+            world.items().filter(|i| i.edibility > 0 && i.kind == ItemKind::Object && i.category != category::SEEDS && beyond(i) > 0).filter(|i| i.price <= i.edibility * FOOD_WORTH).collect();
         edible.sort_by_key(|i| -(i.edibility * 100 / i.price.max(1)));
         // (with the Saloon's dish by the dozen in the pack nothing else is carried to eat: cranberries, algae,
         // blackberries and a miner's treat each held a slot of a pack that was full all day)
@@ -395,7 +442,12 @@ impl Keep {
             // wait in a chest for each other)
             // (nor the taro tubers bought for the greenhouse's bed: ninety-two of them, bought in winter for the solar
             // panel's order, went into the bin the same evening as seed out of season)
-            .filter(|i| i.is_seed() && !TUB_SEEDS.contains(&i.bare_id()) && !(matches!(i.bare_id(), "831" | "833") && crate::plan::goals::panel::wanted(progress)) && data.crops.by_seed(i.bare_id()).is_some_and(|c| too_late(c) && !c.grows_in(season.next())))
+            .filter(|i| {
+                i.is_seed()
+                    && !TUB_SEEDS.contains(&i.bare_id())
+                    && !(matches!(i.bare_id(), "831" | "833") && crate::plan::goals::panel::wanted(progress))
+                    && data.crops.by_seed(i.bare_id()).is_some_and(|c| too_late(c) && !c.grows_in(season.next()))
+            })
             .map(|i| i.bare_id().to_string())
             .collect();
         let quest = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
@@ -429,6 +481,7 @@ impl Keep {
         STARDROP_IDS.contains(&id) && !self.statue
     }
 
+    /// Is this the first of its kind to be shipped?
     fn first_of_its_kind(&self, id: &str) -> bool {
         id.starts_with("(O)") && self.unshipped.iter().any(|u| u == bare(id))
     }
@@ -464,7 +517,13 @@ impl Keep {
             let giftable = unwanted && !stale && item.price <= STOCK_PRICE && likers() >= STOCK_LIKERS;
             // (one of each thing put by for the Fair's grange display stays until the fall is out)
             let shown = matches!(season, Season::Summer | Season::Fall) && crate::tasks::fest::KINDS.contains(&item.category) && crate::tasks::fest::grange_points(item) >= FAIR_POINTS;
-            let take = if giftable { (held - STOCK_KIND).max(0) } else if shown { held - 1 } else { held };
+            let take = if giftable {
+                (held - STOCK_KIND).max(0)
+            } else if shown {
+                held - 1
+            } else {
+                held
+            };
             if (stale || unwanted) && take > 0 && !out.iter().any(|(o, _)| o == id) {
                 out.push((id.to_string(), take));
             }
@@ -530,6 +589,7 @@ impl Keep {
         self.quest.iter().any(|q| q == item.bare_id())
     }
 
+    /// Is the item to be kept, rather than sold or given away?
     pub fn keeps(&self, item: &Item) -> bool {
         Keep::always(item) || self.counts.get(item.bare_id()).is_some_and(|n| *n > 0) || self.raccoons_want(item)
     }
@@ -551,7 +611,14 @@ impl Keep {
             .filter(|(n, _)| storage.homes.get(*n).map_or(storage.at, |h| *h) == at)
             .map(|(_, i)| i)
             .filter(|i| !TROPHIES.contains(&i.id.as_str()))
-            .filter(|i| junk(i) || i.id == STARTER_SWORD && world.items().any(|w| w.name == "Claymore") || i.kind == ItemKind::Furniture || i.kind == ItemKind::BigCraftable && !PLACED_IDS.contains(&i.id.as_str()) && !crate::plan::economy::RARECROWS.contains(&i.id.as_str()) || UNUSED_IDS.contains(&i.id.as_str()) || rank(&i.id).is_some_and(|r| best.is_some_and(|b| r <= b)))
+            .filter(|i| {
+                junk(i)
+                    || i.id == STARTER_SWORD && world.items().any(|w| w.name == "Claymore")
+                    || i.kind == ItemKind::Furniture
+                    || i.kind == ItemKind::BigCraftable && !PLACED_IDS.contains(&i.id.as_str()) && !crate::plan::economy::RARECROWS.contains(&i.id.as_str())
+                    || UNUSED_IDS.contains(&i.id.as_str())
+                    || rank(&i.id).is_some_and(|r| best.is_some_and(|b| r <= b))
+            })
             .map(|i| i.slot)
             .collect()
     }
@@ -579,7 +646,13 @@ impl Keep {
             category::TACKLE => 75,
             _ if item.kind != ItemKind::Object => 20,
             // (and what makes the farmer faster: it is taken on the way)
-            _ if self.food.iter().any(|f| f == item.bare_id()) || PANTRY_IDS.contains(&item.bare_id()) || crate::plan::speed::DRINKS.contains(&item.bare_id()) || crate::plan::speed::FOODS.contains(&item.bare_id()) => 80,
+            _ if self.food.iter().any(|f| f == item.bare_id())
+                || PANTRY_IDS.contains(&item.bare_id())
+                || crate::plan::speed::DRINKS.contains(&item.bare_id())
+                || crate::plan::speed::FOODS.contains(&item.bare_id()) =>
+            {
+                80
+            }
             category::METAL => 50,
             _ if matches!(item.bare_id(), "388" | "709" | "382") => 45,
             // stone is everywhere on the farm: the first material to go

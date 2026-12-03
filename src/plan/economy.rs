@@ -1,24 +1,32 @@
 //! Gold for the gold clock and the obelisks: more machines turning the farm's spares into artisan goods (jam and
 //! pickles, wine and juice sell for two to three times the crop). Once the milestones' two jars and kegs stand, more
 //! preserves jars and kegs are made and set down, one a day while their materials are at hand, up to [`MOST`] each.
-//! Also what is bought of Clint: ore to smelt at home ([`ore_to_buy`]) and the tools' upgrades ([`upgrade_choice`]).
+//! Also what is bought of Clint: ore to smelt at home ([`ore_to_buy`]) and the tools' upgrades (`upgrade_choice`).
 
 use std::collections::HashSet;
 
 use crate::data::perfection::Progress;
 use crate::data::GameData;
 use crate::plan::keep::Keep;
-use crate::plan::milestones::{fetching, free_spot, from_chest};
+use crate::plan::milestones::{claimed, fetching, free_spot, from_chest, with_spoken, CUSHION, FULL_PACK_DAYS};
+use crate::tasks::crabpot::{self, SetPot, TendPots, SITES};
 use crate::tasks::craft::{Craft, Place};
+use crate::tasks::shop::Shopping;
+use crate::tasks::shop::Want;
 use crate::tasks::upkeep::Tidy;
 use crate::tasks::{plot, Memory, Sequence, Task};
 use crate::world::map::{Grid, Tile};
-use crate::tasks::shop::Want;
 use crate::world::{Pos, Storage, Tool, World};
 
 /// The machines made beyond the first ones: (remembered as, recipe, item, at most). The dehydrator and the fish
 /// smoker make the shipping collection's dried and smoked goods and what the raccoons ask for; a few of each do.
-const MORE: [(&str, &str, &str, usize); 5] = [("jar", "Preserves Jar", "(BC)15", MOST), ("keg", "Keg", "(BC)12", MOST), ("dehydrator", "Dehydrator", "(BC)Dehydrator", 3), ("smoker", "Fish Smoker", "(BC)FishSmoker", 2), ("seedmaker", "Seed Maker", "(BC)25", 2)];
+const MORE: [(&str, &str, &str, usize); 5] = [
+    ("jar", "Preserves Jar", "(BC)15", MOST),
+    ("keg", "Keg", "(BC)12", MOST),
+    ("dehydrator", "Dehydrator", "(BC)Dehydrator", 3),
+    ("smoker", "Fish Smoker", "(BC)FishSmoker", 2),
+    ("seedmaker", "Seed Maker", "(BC)25", 2),
+];
 /// Of each, at most.
 /// (Thirty: at twelve, a field of 260 tiles sent its melons and starfruit raw to the bin, a jar turning a melon's 250
 /// gold into 550 and a starfruit's 750 into 1,550.)
@@ -36,7 +44,7 @@ pub fn extra_machines(mem: &Memory) -> Vec<(String, Pos)> {
     for (kind, _, _, _) in MORE {
         for n in 3..=MOST {
             let k = key(kind, n);
-            if let Some(p) = plot::from_json(&serde_json::json!([mem.recall(&k)])).first() {
+            if let Some(p) = mem.recall_tile(&k).as_ref() {
                 out.push((k, *p));
             }
         }
@@ -50,6 +58,7 @@ pub const FURNACES: usize = 10;
 /// Loads of ore waiting (five of a kind) for each furnace standing before another is worth its copper.
 const BACKLOG: i64 = 2;
 
+/// Memory key of the nth extra furnace.
 fn furnace_key(n: usize) -> String {
     format!("furnace_extra{n}")
 }
@@ -60,11 +69,20 @@ pub fn furnaces(mem: &Memory) -> usize {
 }
 
 /// Another furnace, while ore piles up faster than those standing smelt it (or one is lying in a chest).
-fn more_furnaces(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: &Grid, taken: &HashSet<Pos>, spoken: &mut Vec<(String, i64)>) -> Option<Box<dyn Task>> {
+fn more_furnaces(
+    world: &World,
+    data: &GameData,
+    progress: &Progress,
+    storage: Option<&Storage>,
+    mem: &mut Memory,
+    farm: &Grid,
+    taken: &HashSet<Pos>,
+    spoken: &mut Vec<(String, i64)>,
+) -> Option<Box<dyn Task>> {
     const ITEM: &str = "(BC)13";
     for n in 2..=FURNACES {
         let k = furnace_key(n);
-        if plot::from_json(&serde_json::json!([mem.recall(&k)])).first().is_some_and(|p| farm.at(p.0, p.1) != Tile::Object) {
+        if mem.recall_tile(&k).as_ref().is_some_and(|p| farm.at(p.0, p.1) != Tile::Object) {
             mem.forget(&k);
         }
     }
@@ -127,7 +145,8 @@ fn rarecrow(world: &World, storage: Option<&Storage>, mem: &Memory, farm: Option
 
 /// Recipes the other shops sell (the Saloon's and Robin's are looked at by the milestones): (shop, recipes there).
 /// (And the Dwarf's in the Mines, once his speech is understood, and Krobus's in the sewer.)
-const RECIPE_SHOPS: [(&str, &[&str]); 4] = [("SeedShop", &["Dehydrator", "Grass Starter"]), ("FishShop", &["Fish Smoker"]), ("Dwarf", &["Weathered Floor", "Big Stone Chest"]), ("ShadowShop", &["Crystal Floor", "Wicked Statue"])];
+const RECIPE_SHOPS: [(&str, &[&str]); 4] =
+    [("SeedShop", &["Dehydrator", "Grass Starter"]), ("FishShop", &["Fish Smoker"]), ("Dwarf", &["Weathered Floor", "Big Stone Chest"]), ("ShadowShop", &["Crystal Floor", "Wicked Statue"])];
 /// Gold kept back when buying them.
 const RECIPE_MONEY: i64 = 20_000;
 
@@ -160,6 +179,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     out
 }
 
+/// Plans for more machines on the farm, placed on free tiles.
 fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: Option<&Grid>, spoken: &mut Vec<(String, i64)>) -> Vec<Box<dyn Task>> {
     let Some(farm) = farm else { return Vec::new() };
     // a machine lost to a crash or a restart is forgotten
@@ -323,11 +343,12 @@ pub fn pickaxe_short(all: &World) -> Option<i64> {
 
 /// The tool to have upgraded now, if any: the pickaxe first (deeper floors, faster ore), the axe when the Secret Woods
 /// log needs steel, the watering can and hoe only when Clint keeping them two days costs no crops.
+#[cfg(test)]
 pub fn upgrade_choice(world: &World) -> Option<(String, i64, &'static str)> {
     upgrade_soon(world, 0)
 }
 
-/// [`upgrade_choice`], counting `coming` more bars: those the furnaces were filled for last evening, which are
+/// `upgrade_choice`, counting `coming` more bars: those the furnaces were filled for last evening, which are
 /// taken out on the morning's round before the walk to Clint's. (Planned at dawn by the bars in the chests alone,
 /// the steel axe waited a day with three iron bars lying finished in the furnaces.)
 pub fn upgrade_soon(world: &World, coming: i64) -> Option<(String, i64, &'static str)> {
@@ -338,6 +359,7 @@ pub fn upgrade_soon(world: &World, coming: i64) -> Option<(String, i64, &'static
 /// Iridium bars spoken for by the boat's anchor (5) and the obelisks (10, 5, 20).
 pub const IRIDIUM_HELD: i64 = 40;
 
+/// The next tool upgrade to buy, as (tool, gold, kind), if one can be started now.
 fn upgrade_any(world: &World, coming: i64) -> Option<(String, i64, &'static str)> {
     if world.player.upgrading.is_some() {
         return None;
@@ -358,7 +380,17 @@ fn upgrade_any(world: &World, coming: i64) -> Option<(String, i64, &'static str)
     // nine blows a tree), and the rest
     let axe = |below: i64| world.tool(Tool::Axe).is_some_and(|a| a.level < below);
     // (and the pan, last: every tool at its best is part of "equip everything")
-    let order = [(Tool::Axe, axe(1)), (Tool::Pickaxe, frost), (Tool::Axe, axe(2)), (Tool::Pickaxe, true), (Tool::Axe, axe(3)), (Tool::WateringCan, quiet), (Tool::Hoe, quiet), (Tool::Axe, true), (Tool::Pan, quiet)];
+    let order = [
+        (Tool::Axe, axe(1)),
+        (Tool::Pickaxe, frost),
+        (Tool::Axe, axe(2)),
+        (Tool::Pickaxe, true),
+        (Tool::Axe, axe(3)),
+        (Tool::WateringCan, quiet),
+        (Tool::Hoe, quiet),
+        (Tool::Axe, true),
+        (Tool::Pan, quiet),
+    ];
     for (tool, now) in order {
         // (short of gold, only the pickaxe and the axe: the tools the Mines and the farm's clearing wait on)
         let clearing = matches!(tool, Tool::Pickaxe | Tool::Axe);
@@ -384,7 +416,10 @@ fn upgrade_any(world: &World, coming: i64) -> Option<(String, i64, &'static str)
 /// Marlon's swords worth their gold: (the Mines floor that puts it on his shelf, name, price, its mean blow, gold kept
 /// back). The starting sword's blows of three take seven to a slime, and every one of the slime's lands meanwhile:
 /// the Silver Saber as soon as floor 20 is reached pays for itself in food not eaten and floors not turned back on.
-const SWORDS: [(i64, &str, i64, i64, i64); 3] = [(20, "Silver Saber", 750, 11, 500), (45, "Claymore", 2000, 26, 1000), (120, "Lava Katana", 25_000, 59, crate::plan::milestones::CUSHION * 10)];
+/// (And the Obsidian Edge from floor 90: the Claymore's slow blows took fifteen to a tiger slime of the volcano, and
+/// a floor of it lasted past its cut of an hour and a half while the farmer was worn down between meals.)
+const SWORDS: [(i64, &str, i64, i64, i64); 4] =
+    [(20, "Silver Saber", 750, 11, 500), (45, "Claymore", 2000, 26, 1000), (90, "Obsidian Edge", 9_000, 37, 3_000), (120, "Lava Katana", 25_000, 59, crate::plan::milestones::CUSHION * 10)];
 
 /// The sword to buy at the Adventurer's Guild: the best on sale that hits clearly harder than the one carried.
 pub fn sword_to_buy(world: &World) -> Option<(&'static str, i64)> {
@@ -402,3 +437,105 @@ pub fn boots_to_buy(world: &World) -> Option<(&'static str, i64)> {
     let (_, name, price, ..) = BOOTS.iter().rev().find(|(floor, _, price, worth, kept)| world.player.deepest_mine >= *floor && *worth > world.player.worn && world.player.money >= price + kept)?;
     Some((name, *price))
 }
+
+/// Slots freed before the machines' inputs are fetched.
+pub const MACHINE_ROOM: i64 = 6;
+/// What each processing machine takes, in the order tried: (the name it is remembered under, inputs).
+const FED: [(&str, &[&str]); 4] = [("cheese_press", &["184", "186", "436", "438"]), ("mayonnaise", &["176", "180", "174", "182", "442", "305", "107"]), ("loom", &["440"]), ("oil_maker", &["430"])];
+
+/// One stored input for each standing machine that has none in the backpack.
+pub fn machine_inputs(w: &World, storage: Option<&Storage>, mem: &Memory) -> Vec<(String, i64)> {
+    let Some(storage) = storage else { return Vec::new() };
+    FED.iter()
+        .filter(|(key, inputs)| !mem.recall(key).is_null() && inputs.iter().all(|id| w.count(id) == 0))
+        .filter_map(|(_, inputs)| inputs.iter().find(|id| storage.items.iter().any(|i| i.is(id))))
+        .map(|id| (id.to_string(), 1))
+        .collect()
+}
+
+// Crab pots: set along the shores, emptied and baited each day, more made or bought as the purse allows.
+
+/// Most crab pots kept.
+pub const POTS: usize = SITES.len();
+/// And while short of gold.
+const POOR_POTS: usize = 3;
+
+/// The crab pots' errands: walk the pots set already, set the ones in hand, and come by more (made, or bought).
+pub fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &Memory, spoken: &mut Vec<(String, i64)>, out: &mut Vec<Box<dyn Task>>) {
+    let pots = crabpot::placed(mem.recall(crabpot::KEY));
+    let all = world.with_stored(storage);
+    let bait = all.count(crabpot::BAIT);
+    // bait for a few days of every pot
+    // (one walk to Willy's for bait, not two: the rod's fifty and the pots' forty were bought two hours apart)
+    let catch_wanted = crabpot::CATCH.iter().any(|id| progress.fish.is_missing(id)) || crate::plan::goals::kitchen::shellfish_wanted(&all, data, progress);
+    if !pots.is_empty() && catch_wanted && bait < pots.len() as i64 * 2 && world.player.money >= 500 && !out.iter().any(|t| t.name().contains(crabpot::BAIT)) {
+        // (a fortnight's worth when the purse allows: forty at a time were a walk to the beach every other day)
+        let (n, budget) = if world.player.money >= 4000 { (300, 1600) } else { (40, 250) };
+        if let Some(s) = Shopping::new("FishShop", vec![Want::id(crabpot::BAIT, n, budget)]) {
+            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+            out.push(Box::new(Sequence { label: s.name(), tasks: vec![tidy, Box::new(s)] }));
+        }
+    }
+    // (the round takes much of a morning and a pot holds its catch: every other day while their catch is still wanted
+    // for the collection, every fourth once it is only gold)
+    // (once it is only gold, not at all: three shores are three hours' walking for eight catches worth a hundred gold
+    // each, less than an hour with the rod; a trash-collecting order off the board is what brings the round back)
+    let wanted = catch_wanted || progress.quests.kept().iter().any(|(id, _)| ["168", "169", "170", "171", "172"].contains(&id.as_str()));
+    if !pots.is_empty() && wanted && world.clock.day % 2 == 1 {
+        // (a round for each shore: the forest's pond is a step from the farm and an hour from the beach, and walked as
+        // one round the pots took beach, forest and the way back to town, 360 steps of it for the one pot)
+        let mut shores: Vec<String> = pots.iter().map(|(l, _)| l.clone()).collect();
+        shores.sort();
+        shores.dedup();
+        for shore in shores {
+            let here: Vec<(String, Pos)> = pots.iter().filter(|(l, _)| *l == shore).cloned().collect();
+            // (room first: a catch that does not fit in the pack stays in its pot, and the round tries it again and again)
+            let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+            let round = fetching(vec![("685".to_string(), here.len() as i64)], Box::new(TendPots::new(here)));
+            out.push(Box::new(Sequence { label: format!("tend the crab pots at {shore}"), tasks: vec![tidy, round] }));
+        }
+    }
+    // (short of gold, three: two in the sea and one in fresh water catch every kind in time, and a pot pays its
+    // fifteen hundred back in a month, where a sprinkler's iron does in a week)
+    let most = if crate::plan::activities::poor(world) { POOR_POTS } else { POTS };
+    let spare = (most - pots.len().min(most)) as i64;
+    // a full pack takes no pot it does not already carry: none is planned, rather than fetched and refused every morning
+    let room = world.free_slots() > 0 || world.count(crabpot::CRAB_POT) > 0;
+    // the sites whose shore took no pot lately are left out of the rota
+    let dry = crabpot::dry(mem, world.clock.days_played);
+    let usable: Vec<&str> = SITES.iter().copied().filter(|s| !dry.iter().any(|d| d == s)).collect();
+    // and not while a fetch of one found no room in the pack lately
+    let no_room = mem.recall("no_room").get(crabpot::CRAB_POT.trim_start_matches("(O)")).and_then(|d| d.as_i64()).is_some_and(|d| world.clock.days_played - d < FULL_PACK_DAYS);
+    let have = if room && !no_room && !usable.is_empty() { all.count(crabpot::CRAB_POT).min(spare) } else { 0 };
+    for n in 0..have {
+        let site = usable[(pots.len() as i64 + n) as usize % usable.len()];
+        // (the morning's harvest may have filled the pack)
+        let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+        let set = fetching(vec![("710".to_string(), 1)], Box::new(SetPot::new(site)));
+        out.push(Box::new(Sequence { label: set.name(), tasks: vec![tidy, set] }));
+    }
+    // a pot in hand that could not be set today is no reason to come by another
+    if have > 0 || spare == 0 || all.count(crabpot::CRAB_POT) > 0 {
+        return;
+    }
+    // one more a day
+    let recipe = data.recipes.get("Crab Pot", false).filter(|_| progress.known_crafting.iter().any(|r| r == "Crab Pot"));
+    // (made at home only with gold to spare: a pot takes three iron bars, three sprinklers' worth)
+    // (and not out of bars spoken for: a pot made in the morning took three of the five iron bars the steel axe was
+    // carried to Clint's with that afternoon, and he would not take the axe)
+    match recipe.filter(|r| !crate::plan::activities::poor(world) && from_chest(world, storage, &claimed(&r.ingredients, spoken)).is_some()) {
+        Some(r) => {
+            *spoken = with_spoken(&r.ingredients, spoken);
+            out.push(fetching(r.ingredients.clone(), Box::new(Craft::new("Crab Pot", false, 1))))
+        }
+        None if world.player.skills.fishing >= 3 && world.player.money >= POT_PRICE + CUSHION * 2 => {
+            if let Some(s) = Shopping::new("FishShop", vec![Want::id(crabpot::CRAB_POT, 1, POT_PRICE)]) {
+                out.push(Box::new(s));
+            }
+        }
+        None => {}
+    }
+}
+
+/// What a crab pot costs at Willy's.
+const POT_PRICE: i64 = 1500;

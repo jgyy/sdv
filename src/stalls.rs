@@ -9,6 +9,7 @@ use crate::logging::Logger;
 use crate::world::{Pos, World};
 use crate::{log_info, log_warning};
 
+/// The logger of this module.
 static LOG: Logger = Logger::new("sdvbot.stalls");
 
 /// Real seconds standing still before it counts.
@@ -23,6 +24,7 @@ const REPEATS_BY_NATURE: [&str; 10] = ["use_tool", "fish_hold", "hook", "cast", 
 /// Actions that do not count as something done on the spot.
 const STILL_ALL_THE_SAME: [&str; 7] = ["walk", "walk_to", "step", "unstick", "face", "menu_close", "warp"];
 
+/// Watches for the farmer standing about doing nothing and for actions that repeat, for the log.
 #[derive(Default)]
 pub struct Stalls {
     /// a walk under way that has not moved: where, since when (real seconds)
@@ -31,17 +33,21 @@ pub struct Stalls {
     idle: Option<(String, Pos, f64)>,
     /// the task and the last action meanwhile
     task: String,
+    /// the task's last action
     last: String,
     /// the last action sent and how many times in a row
     repeat: (String, i64),
     /// how many of each watched item (what the quests ask for) the pack held at the last look
     held: std::collections::HashMap<String, i64>,
+    /// walks that stood still, and idling, reported so far
     pub stalls: i64,
+    /// actions repeated too often, reported so far
     pub repeats: i64,
     /// the farmer on one tile with nothing done: where, since when by the wall clock and by the bot's own
     stand: Option<(String, Pos, f64, f64)>,
     /// how often that was said of this spot, and whether the game took an action since the last look
     said: i64,
+    /// whether the game took an action since the last look
     acted: bool,
     /// the farmer on one tile behind a menu, a cutscene or a freeze: where, since when (both clocks), and what it was
     held_up: Option<(String, Pos, f64, f64, String)>,
@@ -50,6 +56,7 @@ pub struct Stalls {
     /// the looks since the last tally, by task: (seconds of the bot's own thinking, looks, seconds in requests made
     /// while deciding, those requests), and when the last tally was written
     think: std::collections::HashMap<String, (f64, i64, f64, i64)>,
+    /// when the last tally was written
     tallied: f64,
     /// the rule the user set (2026-12-02): never ten of the game's minutes on one tile doing nothing. Where, since
     /// which game minute, and whether it was said
@@ -119,14 +126,22 @@ impl Stalls {
         // (waiting by nature: a line in the water, a meal, the night, a soak)
         let resting = !world.ready || world.title || !world.fishing.phase.is_empty() || p.eating || world.clock.time >= 2400 || p.location == crate::tasks::upkeep::POOL.0;
         // (what shows on screen and holds the farmer: timed apart, and written down when it ends)
-        let shown = world.menu.as_ref().map(|m| format!("menu {}", m.kind)).or_else(|| world.event.as_ref().map(|_| "a cutscene".to_string())).or_else(|| (!p.can_move).then(|| "cannot move".to_string()));
+        let shown =
+            world.menu.as_ref().map(|m| format!("menu {}", m.kind)).or_else(|| world.event.as_ref().map(|_| "a cutscene".to_string())).or_else(|| (!p.can_move).then(|| "cannot move".to_string()));
         let here = (p.location.clone(), p.pos());
         let on = |l: &str, pos: &Pos| *l == here.0 && *pos == here.1;
         let kept = self.held_up.as_ref().is_some_and(|(l, pos, _, _, what)| on(l, pos) && shown.as_deref() == Some(what.as_str()));
         if !kept {
             if let Some((loc, pos, since_real, since, what)) = self.held_up.take() {
                 if real - since_real > STALL_SECS && now - since > least {
-                    log_warning!(LOG, "still: {:.1}s ({:.0}s of the game's) on one tile at {loc} {pos:?} behind {what}, during \"{}\" (last action {})", real - since_real, now - since, self.task, self.last);
+                    log_warning!(
+                        LOG,
+                        "still: {:.1}s ({:.0}s of the game's) on one tile at {loc} {pos:?} behind {what}, during \"{}\" (last action {})",
+                        real - since_real,
+                        now - since,
+                        self.task,
+                        self.last
+                    );
                 }
             }
             self.held_up = shown.clone().filter(|_| !resting).map(|what| (here.0.clone(), here.1, real, now, what));
@@ -137,7 +152,7 @@ impl Stalls {
             if !same {
                 self.said = 0;
             }
-            self.stand = (!excused).then(|| (here.0, here.1, real, now));
+            self.stand = (!excused).then_some((here.0, here.1, real, now));
             return None;
         }
         let (_, _, since_real, since) = self.stand.as_mut()?;
@@ -157,7 +172,17 @@ impl Stalls {
         let p = &world.player;
         // (nor held by the game: the bus home sets the farmer down at the stop with the clock run on; a farmer frozen
         // for real has a watch of its own)
-        let busy = !world.ready || world.title || !world.fishing.phase.is_empty() || p.eating || p.using_tool || p.walking || !p.can_move || world.menu.is_some() || world.event.is_some() || world.clock.time >= 2400 || world.clock.festival.is_some();
+        let busy = !world.ready
+            || world.title
+            || !world.fishing.phase.is_empty()
+            || p.eating
+            || p.using_tool
+            || p.walking
+            || !p.can_move
+            || world.menu.is_some()
+            || world.event.is_some()
+            || world.clock.time >= 2400
+            || world.clock.festival.is_some();
         // (the bus home's own ride: the farmer sits at its door while the drive runs the clock on, free to move as far
         // as the game says)
         let busy = busy || p.location == "BusStop" && p.pos() == BUS_DOOR;
@@ -174,7 +199,7 @@ impl Stalls {
                 None
             }
             _ => {
-                self.lingering = (!busy).then(|| (here.0, here.1, now, false));
+                self.lingering = (!busy).then_some((here.0, here.1, now, false));
                 None
             }
         }
@@ -208,7 +233,13 @@ impl Stalls {
         if now - self.tallied > TALLY_SECS {
             let mut all: Vec<(String, (f64, i64, f64, i64))> = self.think.drain().collect();
             all.sort_by(|a, b| (b.1 .0 + b.1 .2).total_cmp(&(a.1 .0 + a.1 .2)));
-            let said: Vec<String> = all.iter().take(7).map(|(task, (think, looks, asked, requests))| format!("\"{task}\" {looks} looks, thinking {:.0}ms ({:.2}ms each), {requests} requests {:.0}ms", think * 1e3, think * 1e3 / (*looks).max(1) as f64, asked * 1e3)).collect();
+            let said: Vec<String> = all
+                .iter()
+                .take(7)
+                .map(|(task, (think, looks, asked, requests))| {
+                    format!("\"{task}\" {looks} looks, thinking {:.0}ms ({:.2}ms each), {requests} requests {:.0}ms", think * 1e3, think * 1e3 / (*looks).max(1) as f64, asked * 1e3)
+                })
+                .collect();
             if self.tallied > 0.0 {
                 log_info!(LOG, "looks in the last {:.0}s: {}", now - self.tallied, said.join("; "));
             }
@@ -219,7 +250,14 @@ impl Stalls {
         let slow = secs - asked > SLOW_SECS / 2.0 || worst_secs > SLOW_SECS / 2.0 || asked / requests.max(1) as f64 > 0.05;
         if secs > SLOW_SECS && slow {
             self.stalls += 1;
-            log_warning!(LOG, "slow: a look took {secs:.1}s ({requests} requests took {:.1}s of it, the slowest {slowest} {:.1}s) during \"{}\" (last action {})", asked, worst_secs, self.task, self.last);
+            log_warning!(
+                LOG,
+                "slow: a look took {secs:.1}s ({requests} requests took {:.1}s of it, the slowest {slowest} {:.1}s) during \"{}\" (last action {})",
+                asked,
+                worst_secs,
+                self.task,
+                self.last
+            );
         }
     }
 
@@ -241,7 +279,8 @@ impl Stalls {
         self.last = said.chars().take(120).collect();
         // (something done on the spot, a thing crafted, taken, bought or picked, is no standstill; a walk that goes
         // nowhere and a click on nothing are)
-        if !crate::client::failed(answer) && answer["did"].as_bool() != Some(false) && !STILL_ALL_THE_SAME.contains(&action.name.as_str()) {
+        let reply = crate::client::Answer::of(answer);
+        if !reply.refused() && reply.did != Some(false) && !STILL_ALL_THE_SAME.contains(&action.name.as_str()) {
             self.acted = true;
         }
         if REPEATS_BY_NATURE.contains(&action.name.as_str()) {

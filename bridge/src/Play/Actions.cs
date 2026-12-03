@@ -226,7 +226,7 @@ namespace SdvBotBridge
                 w = Game1.currentLocation.isCollidingWithWarp(box, P);
             }
             if (w == null)
-                return Util.Error("no warp here");
+                return Hands.Rune() ?? Util.Error("no warp here");
             P.warpFarmer(w);
             return Util.Ok($"to {w.TargetName}");
         }

@@ -4,17 +4,17 @@
 
 pub mod errands;
 pub mod farm;
+pub mod fest;
 pub mod fish;
-pub mod forage;
 pub mod fishing_bar;
+pub mod forage;
 pub mod goto;
+pub mod home;
 pub mod isle;
 pub mod menus;
 pub mod mine;
 pub mod plot;
 pub mod quest;
-pub mod fest;
-pub mod home;
 pub mod town;
 
 pub use errands::{bus, crabpot, craft, donate, livestock, shop, social, tapper, upkeep};
@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use serde_json::{json, Value};
 
-use crate::base::{self, JsonExt};
+use crate::base;
 use crate::client::{Action, Game, GameUnavailable};
 use crate::data::perfection::Progress;
 use crate::data::GameData;
@@ -50,6 +50,7 @@ pub enum Step {
 }
 
 impl Step {
+    /// An action to send: its name and parameters.
     pub fn act(name: &str, params: Value) -> Step {
         Step::Act(Action::new(name, params))
     }
@@ -59,6 +60,7 @@ impl Step {
 pub trait Task {
     /// For the log: "farm chores", "fish at Beach until 17:00".
     fn name(&self) -> String;
+    /// The next step, given what the bot sees now.
     fn step(&mut self, ctx: &mut Ctx) -> Step;
     /// The game time (hhmm) to give up by, done or not.
     fn deadline(&self) -> Option<i64> {
@@ -128,6 +130,7 @@ pub trait Task {
         false
     }
 
+    /// What to do about the menu on screen (`None`: the bot's usual handling of it).
     fn on_menu(&mut self, _ctx: &mut Ctx) -> Option<Step> {
         None
     }
@@ -148,10 +151,13 @@ pub trait Task {
 /// Grids and the world graph, fetched when first needed and again after the bot changes a location.
 #[derive(Default)]
 pub struct Maps {
+    /// each location's grid, by name, as last fetched
     grids: HashMap<String, Rc<Grid>>,
+    /// locations whose grid is to be fetched again (the bot changed something there)
     stale: HashSet<String>,
     /// each grid's connected areas, worked out when first needed
     areas: HashMap<String, Rc<Areas>>,
+    /// the world graph, once fetched
     graph: Option<Rc<WorldGraph>>,
     /// doors that would not open today: (location, tile)
     shut: HashMap<(String, Pos), i64>,
@@ -161,7 +167,7 @@ pub struct Maps {
     /// back at every step onto it)
     avoid: HashSet<(String, Pos)>,
     /// where each villager is: (when it was asked, the answer)
-    npcs: Option<(f64, Rc<Value>)>,
+    npcs: Option<(f64, Rc<crate::world::Npcs>)>,
     /// step fields of the places walks go to, for true walking costs
     fields: Fields,
     /// locations whose tiles the game would not give today (walks through them are priced by straight lines)
@@ -195,7 +201,11 @@ impl Maps {
         let Some(key) = menu.responses.iter().find(|r| r.key == stop).map(|r| r.key.clone()) else {
             // (said, to be fixed: the Mines' cart asked "Choose destination:" three times over)
             if !menu.responses.is_empty() {
-                crate::log_warning!(crate::logging::Logger::new("sdvbot.goto"), "the cart's question has no answer {stop:?} among {:?}", menu.responses.iter().map(|r| r.key.as_str()).collect::<Vec<_>>());
+                crate::log_warning!(
+                    crate::logging::Logger::new("sdvbot.goto"),
+                    "the cart's question has no answer {stop:?} among {:?}",
+                    menu.responses.iter().map(|r| r.key.as_str()).collect::<Vec<_>>()
+                );
             }
             return None;
         };
@@ -203,11 +213,12 @@ impl Maps {
         Some(Step::act("answer", json!({ "key": key })))
     }
 
+    /// A location's grid: the one held, or fetched from the game when there is none or it is stale.
     pub fn grid(&mut self, game: &mut dyn Game, name: &str) -> Result<Rc<Grid>, GameUnavailable> {
         if self.stale.remove(name) || !self.grids.contains_key(name) {
             let v = game.map(name)?;
             if crate::client::failed(&v) {
-                return Err(GameUnavailable(format!("no map of {name}: {}", v["error"].text())));
+                return Err(GameUnavailable(format!("no map of {name}: {}", crate::client::refusal(&v))));
             }
             let mut grid = Grid::parse(&v);
             // a private room's door is walked through by a friend of its owners, a plain door by anyone
@@ -290,6 +301,7 @@ impl Maps {
         self.avoid.clear();
     }
 
+    /// A villager could not be got to in this location today: it is left out for the rest of the day.
     pub fn bar(&mut self, location: &str) {
         self.barred.insert(location.to_string());
     }
@@ -309,6 +321,7 @@ impl Maps {
         self.avoid.iter().filter(|(l, _)| l == location).map(|(_, p)| *p).collect()
     }
 
+    /// Is this location left out today (see `bar`)?
     pub fn barred(&self, location: &str) -> bool {
         self.barred.contains(location)
     }
@@ -325,21 +338,23 @@ impl Maps {
         self.shut.iter().filter(|(_, at)| now - **at < SHUT_MINUTES).map(|(k, _)| k.clone()).collect()
     }
 
+    /// The world graph (fetched from the game the first time).
     pub fn graph(&mut self, game: &mut dyn Game) -> Result<Rc<WorldGraph>, GameUnavailable> {
-        if self.graph.is_none() {
-            let v = game.graph()?;
-            self.graph = Some(Rc::new(WorldGraph::parse(&v)));
+        if let Some(graph) = &self.graph {
+            return Ok(graph.clone());
         }
-        Ok(self.graph.clone().unwrap())
+        let graph = Rc::new(WorldGraph::parse(&game.graph()?));
+        self.graph = Some(graph.clone());
+        Ok(graph)
     }
 
     /// Every villager's whereabouts, at most `max_age` seconds old.
-    pub fn npcs(&mut self, game: &mut dyn Game, max_age: f64) -> Result<Rc<Value>, GameUnavailable> {
+    pub fn npcs(&mut self, game: &mut dyn Game, max_age: f64) -> Result<Rc<crate::world::Npcs>, GameUnavailable> {
         let now = base::clock();
         match &self.npcs {
             Some((at, v)) if now - at <= max_age => Ok(v.clone()),
             _ => {
-                let v = Rc::new(game.npcs()?);
+                let v = Rc::new(crate::world::Npcs::parse(&game.npcs()?));
                 self.npcs = Some((now, v.clone()));
                 Ok(v)
             }
@@ -368,22 +383,25 @@ pub struct Memory {
     pub failures: HashMap<String, i64>,
     /// kept for good: the farm plot, the machine area, notes
     pub keep: serde_json::Map<String, Value>,
+    /// where it is saved (none: nowhere)
     path: Option<PathBuf>,
 }
 
 impl Memory {
+    /// What was kept for good, read from `path` (nothing when it cannot be read).
     pub fn load(path: Option<&Path>) -> Memory {
-        let keep = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let keep = path.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<serde_json::Map<String, Value>>(&t).ok()).unwrap_or_default();
         Memory { keep, path: path.map(Path::to_path_buf), ..Memory::default() }
     }
 
+    /// Write what is kept for good to its file (by way of a temporary file, so a crash never leaves half of it).
     pub fn save(&self) {
         if let Some(p) = &self.path {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let tmp = p.with_extension("tmp");
-            if std::fs::write(&tmp, Value::Object(self.keep.clone()).to_string()).is_ok() {
+            if serde_json::to_string(&self.keep).is_ok_and(|text| std::fs::write(&tmp, text).is_ok()) {
                 let _ = std::fs::rename(tmp, p);
             }
         }
@@ -418,31 +436,59 @@ impl Memory {
         }
     }
 
+    /// Has this been given up for today?
     pub fn given_up(&self, key: &str) -> bool {
         self.today.contains(key)
     }
 
+    /// Keep a note for good.
     pub fn note(&mut self, key: &str, value: Value) {
         self.keep.insert(key.to_string(), value);
     }
 
+    /// Drop a note kept for good.
     pub fn forget(&mut self, key: &str) {
         self.keep.remove(key);
     }
 
+    /// A note kept for good (null when there is none).
     pub fn recall(&self, key: &str) -> &Value {
         self.keep.get(key).unwrap_or(&Value::Null)
+    }
+
+    /// Keep a note for good: a model, written as its JSON.
+    pub fn note_as<T: serde::Serialize>(&mut self, key: &str, value: &T) {
+        if let Ok(v) = serde_json::to_value(value) {
+            self.note(key, v);
+        }
+    }
+
+    /// A tile kept for good as `[x, y]` (`None` when there is none, or it is not a tile).
+    pub fn recall_tile(&self, key: &str) -> Option<Pos> {
+        crate::base::lenient::tile(self.recall(key)).ok().flatten()
+    }
+
+    /// A note kept for good, read as a model (`None` when there is none, or it is of another shape).
+    pub fn recall_as<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        T::deserialize(self.recall(key)).ok()
     }
 }
 
 /// Everything a task sees when asked for its next step.
 pub struct Ctx<'a> {
+    /// the world as last read
     pub world: &'a World,
+    /// the game's content
     pub data: &'a GameData,
+    /// Perfection and the rest of `/progress`
     pub progress: &'a Progress,
+    /// the planner's settings this season
     pub knobs: &'a Knobs,
+    /// the grids and the world graph
     pub maps: &'a mut Maps,
+    /// what the bot remembers
     pub mem: &'a mut Memory,
+    /// the bridge, for what a task asks of it directly
     pub game: &'a mut dyn Game,
 }
 
@@ -458,6 +504,7 @@ impl Ctx<'_> {
         self.grid(&name)
     }
 
+    /// The world graph.
     pub fn graph(&mut self) -> Result<Rc<WorldGraph>, GameUnavailable> {
         self.maps.graph(self.game)
     }
@@ -488,8 +535,7 @@ impl Ctx<'_> {
     /// A villager's stops today by their schedule: (time, location, tile), in order.
     pub fn npc_schedule(&mut self, name: &str) -> Vec<(i64, String, Pos)> {
         let Ok(all) = self.maps.npcs(self.game, 5.0) else { return Vec::new() };
-        let me = all["npcs"].list().iter().find(|n| n["name"].s() == name).cloned().unwrap_or_default();
-        me["schedule"].list().iter().map(|e| (e[0].int(), e[1].text(), (e[2].int(), e[3].int()))).collect()
+        all.get(name).map(|n| n.schedule.clone()).unwrap_or_default()
     }
 
     /// Where a villager is now: (location, tile).
@@ -498,7 +544,7 @@ impl Ctx<'_> {
             return Ok(Some((self.world.player.location.clone(), (n.x, n.y))));
         }
         let all = self.maps.npcs(self.game, 5.0)?;
-        Ok(all["npcs"].list().iter().find(|n| n["name"].s() == name).map(|n| (n["location"].text(), (n["x"].int(), n["y"].int()))))
+        Ok(all.get(name).map(|n| (n.location.clone(), (n.x, n.y))))
     }
 }
 
@@ -586,7 +632,9 @@ pub fn wait_at_door(ctx: &mut Ctx, goto: &mut Option<GoTo>, location: &str) -> S
 
 /// A list of tasks done one after another.
 pub struct Sequence {
+    /// what it is called in the log
     pub label: String,
+    /// the tasks still to do, in order
     pub tasks: Vec<Box<dyn Task>>,
 }
 
@@ -657,7 +705,9 @@ impl Task for Sequence {
 
 /// A short task done first (a word with a villager met on the way), then the task it interrupted goes on as before.
 pub struct Interrupt {
+    /// the short task, until it is done
     pub first: Option<Box<dyn Task>>,
+    /// the task it interrupted
     pub then: Box<dyn Task>,
 }
 
@@ -727,7 +777,9 @@ impl Task for Interrupt {
 
 /// A task held back until `at` (hhmm): it stays behind the errand it depends on, which waits for a shop to open.
 pub struct Waits {
+    /// the time it waits for (hhmm)
     pub at: i64,
+    /// the task held back
     pub task: Box<dyn Task>,
 }
 

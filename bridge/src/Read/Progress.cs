@@ -158,6 +158,13 @@ namespace SdvBotBridge
                     flags.Add($"read:{book}");
             if (Utility.getDaysOfBooksellerThisSeason().Contains(Game1.dayOfMonth))
                 flags.Add("booksellerToday");
+            // (and in how many days he comes next this season, for the gold put by for his books; his random book is
+            // sold from the third year)
+            var bookDays = Utility.getDaysOfBooksellerThisSeason().Where(d => d >= Game1.dayOfMonth).ToList();
+            if (bookDays.Count > 0)
+                flags.Add($"booksellerIn{bookDays.Min() - Game1.dayOfMonth}");
+            if (Game1.year >= 3)
+                flags.Add("yearThree");
             // the island's journal scraps read (the tenth says where an ostrich egg is buried), and that egg dug up
             int scraps = p.secretNotesSeen.Count(n => n >= 1001 && n <= 1011);
             flags.Add($"journalScraps{scraps}");

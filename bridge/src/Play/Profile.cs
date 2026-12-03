@@ -49,7 +49,7 @@ namespace SdvBotBridge
                 yield return (m, nameof(AfterPlace));
             foreach (var m in Named(typeof(Multiplayer), "UpdateEarly", "UpdateLate"))
                 yield return (m, nameof(After));
-            foreach (var t in new[] { typeof(GameLocation), typeof(Farm), typeof(MineShaft), typeof(Town), typeof(Forest), typeof(Mountain), typeof(Beach), typeof(AnimalHouse), typeof(FarmHouse), typeof(Desert) })
+            foreach (var t in new[] { typeof(GameLocation), typeof(Farm), typeof(MineShaft), typeof(Town), typeof(Forest), typeof(Mountain), typeof(Beach), typeof(AnimalHouse), typeof(FarmHouse), typeof(Desert), typeof(VolcanoDungeon), typeof(IslandLocation), typeof(IslandNorth), typeof(IslandSouth), typeof(IslandWest) })
                 foreach (var m in Named(t, "UpdateWhenCurrentLocation", "updateEvenIfFarmerIsntHere"))
                     yield return (m, nameof(After));
             foreach (var m in Named(typeof(Farmer), "Update"))
@@ -57,6 +57,10 @@ namespace SdvBotBridge
             foreach (var m in Named(typeof(FarmAnimal), "updateWhenCurrentLocation", "updateWhenNotCurrentLocation"))
                 yield return (m, nameof(After));
             foreach (var m in Named(typeof(NPC), "update"))
+                yield return (m, nameof(After));
+            foreach (var m in Named(typeof(StardewValley.Monsters.Monster), "update", "behaviorAtGameTick", "updateMovement"))
+                yield return (m, nameof(After));
+            foreach (var m in Named(typeof(Game1), "updateWeather", "updateCursorTileHint"))
                 yield return (m, nameof(After));
             foreach (var m in Named(typeof(StardewValley.TerrainFeatures.HoeDirt), "tickUpdate"))
                 yield return (m, nameof(After));

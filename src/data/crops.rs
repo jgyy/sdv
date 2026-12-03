@@ -2,32 +2,42 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::{lenient, JsonExt};
 use crate::data::Objects;
 use crate::world::item::bare;
 use crate::world::Season;
 
-#[derive(Clone, Debug, PartialEq)]
+/// A crop, by its seed: when it grows, how long it takes, what it yields and what that sells for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CropInfo {
     /// the seed's bare id
     pub seed: String,
+    /// the seed's name
     pub seed_name: String,
     /// the harvest's bare id
     pub harvest: String,
+    /// the harvest's name
     pub harvest_name: String,
+    /// the seasons it grows in
     pub seasons: Vec<Season>,
     /// days in each growth phase
     pub phases: Vec<i64>,
     /// days between harvests once grown (-1: harvested once)
     pub regrow: i64,
+    /// the fewest items a harvest gives
     pub min_stack: i64,
+    /// the most items a harvest gives
     pub max_stack: i64,
     /// chance of each extra harvest item
     pub extra: f64,
+    /// harvested with the scythe
     pub scythe: bool,
+    /// grows on a trellis (it cannot be walked through)
     pub trellis: bool,
+    /// a paddy crop (grows faster near water)
     pub paddy: bool,
     /// shops that sell the seed, with their price
     pub shops: HashMap<String, i64>,
@@ -36,6 +46,7 @@ pub struct CropInfo {
 }
 
 impl CropInfo {
+    /// Days from planting to the first harvest (at least 1).
     pub fn grow_days(&self) -> i64 {
         self.phases.iter().sum::<i64>().max(1)
     }
@@ -51,6 +62,7 @@ impl CropInfo {
         (total - off).max(1)
     }
 
+    /// Does it grow in this season?
     pub fn grows_in(&self, season: Season) -> bool {
         self.seasons.contains(&season)
     }
@@ -109,42 +121,93 @@ impl CropInfo {
 }
 
 /// Every crop, by seed.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Every crop, by its seed's bare id.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Crops(pub HashMap<String, CropInfo>);
 
+/// A crop as the bridge sends it (its names and its harvest's price come from Data/Objects).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawCrop {
+    /// what it yields (an id)
+    #[serde(deserialize_with = "lenient::string")]
+    harvest: String,
+    /// the seasons it grows in
+    #[serde(deserialize_with = "crate::world::seasons")]
+    seasons: Vec<Season>,
+    /// days in each growth phase
+    #[serde(deserialize_with = "phases")]
+    phases: Vec<i64>,
+    /// days between harvests (-1: harvested once)
+    #[serde(default = "lenient::n::<-1>", deserialize_with = "lenient::int")]
+    regrow: i64,
+    /// the fewest items a harvest gives
+    #[serde(default = "lenient::n::<1>", deserialize_with = "lenient::int")]
+    min: i64,
+    /// the most items a harvest gives
+    #[serde(default = "lenient::n::<1>", deserialize_with = "lenient::int")]
+    max: i64,
+    /// chance of each extra item
+    #[serde(deserialize_with = "lenient::float")]
+    extra: f64,
+    /// harvested with the scythe
+    #[serde(deserialize_with = "lenient::flag")]
+    scythe: bool,
+    /// grows on a trellis
+    #[serde(deserialize_with = "lenient::flag")]
+    trellis: bool,
+    /// a paddy crop
+    #[serde(deserialize_with = "lenient::flag")]
+    paddy: bool,
+    /// shops that sell the seed, with their price
+    #[serde(deserialize_with = "lenient::ints")]
+    shops: HashMap<String, i64>,
+}
+
+/// The days of the growth phases (the game's "never" phase, 99999, and empty ones left out).
+fn phases<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
+    Ok(Value::deserialize(d)?.list().iter().map(JsonExt::int).filter(|p| *p > 0 && *p < 99999).collect())
+}
+
 impl Crops {
+    /// The crops as the bridge sends them (an object of crops by seed), named and priced from Data/Objects.
     pub fn parse(v: &Value, objects: &Objects) -> Crops {
+        let table: lenient::Table<RawCrop> = lenient::model(v);
         Crops(
-            v.entries()
+            table
+                .0
+                .into_iter()
                 .map(|(seed, c)| {
-                    let harvest = bare(c["harvest"].s()).to_string();
+                    let harvest = bare(&c.harvest).to_string();
                     let info = CropInfo {
-                        seed: seed.clone(),
-                        seed_name: objects.name(seed),
+                        seed_name: objects.name(&seed),
                         harvest_name: objects.name(&harvest),
                         sell: objects.price(&harvest),
+                        seed: seed.clone(),
                         harvest,
-                        seasons: c["seasons"].list().iter().filter_map(|s| Season::parse(s.s())).collect(),
-                        phases: c["phases"].list().iter().map(|p| p.int()).filter(|p| *p > 0 && *p < 99999).collect(),
-                        regrow: c["regrow"].int_or(-1),
-                        min_stack: c["min"].int_or(1),
-                        max_stack: c["max"].int_or(1),
-                        extra: c["extra"].float(),
-                        scythe: c["scythe"].flag(),
-                        trellis: c["trellis"].flag(),
-                        paddy: c["paddy"].flag(),
-                        shops: c["shops"].entries().map(|(s, p)| (s.clone(), p.int())).collect(),
+                        seasons: c.seasons,
+                        phases: c.phases,
+                        regrow: c.regrow,
+                        min_stack: c.min,
+                        max_stack: c.max,
+                        extra: c.extra,
+                        scythe: c.scythe,
+                        trellis: c.trellis,
+                        paddy: c.paddy,
+                        shops: c.shops,
                     };
-                    (seed.clone(), info)
+                    (seed, info)
                 })
                 .collect(),
         )
     }
 
+    /// A crop by its seed's id (qualified or bare).
     pub fn by_seed(&self, seed: &str) -> Option<&CropInfo> {
         self.0.get(bare(seed))
     }
 
+    /// The crop that yields this item (qualified or bare id).
     pub fn by_harvest(&self, harvest: &str) -> Option<&CropInfo> {
         let h = bare(harvest);
         self.0.values().find(|c| c.harvest == h)

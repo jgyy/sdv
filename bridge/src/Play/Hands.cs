@@ -44,6 +44,22 @@ namespace SdvBotBridge
             return new JObject { ["status"] = "ok", ["touched"] = what, ["held"] = held };
         }
 
+        /// <summary>A rune on the ground under the farmer ("TouchAction MagicWarp ..." or "Warp ..."), taken as a step
+        /// onto it would take it: one set down on it by a warp is never carried by it (the witch's swamp lands whoever
+        /// comes by the cave's rune on the rune home, and "warp" there was "no warp here" until two in the morning).
+        /// Null when there is no such rune.</summary>
+        public static JObject Rune()
+        {
+            var loc = Game1.currentLocation;
+            var at = P.TilePoint;
+            string what = loc?.doesTileHaveProperty(at.X, at.Y, "TouchAction", "Back");
+            if (string.IsNullOrEmpty(what) || !(what.StartsWith("MagicWarp ") || what.StartsWith("Warp ")))
+                return null;
+            loc.lastTouchActionLocation = Vector2.Zero;
+            loc.performTouchAction(what, P.getStandingPosition());
+            return Util.Ok($"by the rune: {what}");
+        }
+
         /// <summary>The forge's work on the thing in one backpack slot with one of the thing in another (a galaxy soul
         /// into the galaxy sword), for the cinder shards the forge asks: the forge screen's own check, price and
         /// result. At the volcano's forge, or with a mini-forge carried (set down, it is the same forge).</summary>

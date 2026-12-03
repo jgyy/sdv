@@ -139,17 +139,38 @@ namespace SdvBotBridge
         /// <summary>Pictures a second, as set.</summary>
         public static int Fps => (int)Math.Round(1000.0 / frameMs);
 
-        /// <summary>Pictures a second: the screen's own rate (0), or as told. (Only with the updates run from here:
-        /// the game's own loop makes one update for every picture.)</summary>
+        /// <summary>Pictures a second where lava flows (the volcano's floors and caldera, the Mines' fiery floors):
+        /// every tile of lava is drawn anew for each picture, and at the screen's 165 a second the drawing took the time
+        /// the updates wanted, the picture stuttered and the game's clock slowed. The pictures asked for, and those set
+        /// now.</summary>
+        private const int LavaFps = 60;
+        private static int askedFps;
+        private static bool lavaNow;
+
+        /// <summary>Is this a place whose lava makes every picture dear?</summary>
+        private static bool Lava(GameLocation loc)
+        {
+            return loc is StardewValley.Locations.VolcanoDungeon || loc?.Name == "Caldera" || loc is StardewValley.Locations.MineShaft shaft && shaft.getMineArea() == 80;
+        }
+
+        /// <summary>Pictures a second: the screen's own rate (0), or as told; sixty at most where lava flows. (Only with
+        /// the updates run from here: the game's own loop makes one update for every picture.)</summary>
         public static int Frame(int fps)
+        {
+            askedFps = fps;
+            return ApplyFrame();
+        }
+
+        private static int ApplyFrame()
         {
             if (!patched || GameRunner.instance == null)
                 return 60;
             try
             {
-                if (fps <= 0)
-                    fps = ScreenRate();
+                int fps = askedFps <= 0 ? ScreenRate() : askedFps;
                 fps = Math.Clamp(fps < 30 ? 60 : fps, 30, 360);
+                if (lavaNow)
+                    fps = Math.Min(fps, LavaFps);
                 GameRunner.instance.TargetElapsedTime = TimeSpan.FromSeconds(1.0 / fps);
                 frameMs = 1000.0 / fps;
             }
@@ -158,6 +179,17 @@ namespace SdvBotBridge
                 ModEntry.Log.Log($"the frame rate stays as it is: {ex.Message}", LogLevel.Warn);
             }
             return Fps;
+        }
+
+        /// <summary>Into a place with lava, or out of one: the pictures' rate set again.</summary>
+        private static void CheckLava()
+        {
+            bool lava = Context.IsWorldReady && Lava(Game1.currentLocation);
+            if (lava != lavaNow)
+            {
+                lavaNow = lava;
+                ApplyFrame();
+            }
         }
 
         /// <summary>Game1.Update as the game ships it, without this patch (Harmony writes its body).</summary>
@@ -173,6 +205,7 @@ namespace SdvBotBridge
         /// events back (the game saves or loads) it runs at the game's own pace.</summary>
         private static bool Prefix(ref GameTime gameTime)
         {
+            CheckLava();
             double now = real.Elapsed.TotalMilliseconds;
             double gone = Math.Min(now - frameAt, 100.0);
             frameAt = now;

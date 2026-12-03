@@ -9,8 +9,6 @@
 
 use std::collections::HashSet;
 
-use serde_json::json;
-
 use crate::data::perfection::Progress;
 use crate::data::GameData;
 use crate::plan::keep::Keep;
@@ -30,7 +28,9 @@ pub struct Make {
     pub key: &'static str,
     /// ... and one set today, until the next morning gathers it
     pending: &'static str,
+    /// the item id of the sprinkler
     pub item: &'static str,
+    /// the name of its crafting recipe
     pub recipe: &'static str,
     /// blocks at most
     pub most: usize,
@@ -70,11 +70,30 @@ pub const IRIDIUM: Make = Make {
     recipe: "Iridium Sprinkler",
     most: 120,
     reach: &[
-        (-2, -2), (-1, -2), (0, -2), (1, -2), (2, -2),
-        (-2, -1), (-1, -1), (0, -1), (1, -1), (2, -1),
-        (-2, 0), (-1, 0), (1, 0), (2, 0),
-        (-2, 1), (-1, 1), (0, 1), (1, 1), (2, 1),
-        (-2, 2), (-1, 2), (0, 2), (1, 2), (2, 2),
+        (-2, -2),
+        (-1, -2),
+        (0, -2),
+        (1, -2),
+        (2, -2),
+        (-2, -1),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (2, -1),
+        (-2, 0),
+        (-1, 0),
+        (1, 0),
+        (2, 0),
+        (-2, 1),
+        (-1, 1),
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (-2, 2),
+        (-1, 2),
+        (0, 2),
+        (1, 2),
+        (2, 2),
     ],
     beside: &[(5, 0), (-5, 0), (0, 5), (0, -5)],
 };
@@ -88,7 +107,9 @@ pub const PER_DAY: usize = 8;
 /// Gold kept back when ore is bought for sprinklers, and what the ore and coal for one costs at Clint's in the first
 /// year (twice that from the second).
 const ORE_CUSHION: i64 = 3000;
+/// What the ore and coal for a quality sprinkler cost at Clint's in the first year, in gold.
 const QUALITY_COST: i64 = 3100;
+/// What the ore and coal for a basic sprinkler cost at Clint's in the first year, in gold.
 const BASIC_COST: i64 = 1450;
 /// The same with the copper bar at hand: the iron ore and a lump of coal.
 const IRON_COST: i64 = 800;
@@ -112,12 +133,14 @@ impl Make {
         format!("{}{}_{}", self.pending, c.0, c.1)
     }
 
+    /// Is the recipe of this sprinkler known?
     fn known(&self, progress: &Progress) -> bool {
         progress.known_crafting.iter().any(|r| r == self.recipe)
     }
 }
 
 /// The eight tiles a quality sprinkler at `c` waters.
+#[cfg(test)]
 pub fn watered(c: Pos) -> Vec<Pos> {
     QUALITY.watered(c)
 }
@@ -160,7 +183,7 @@ pub fn reconcile(mem: &mut Memory, farm: &Grid) -> usize {
         let set: Vec<String> = mem.keep.keys().filter(|k| k.starts_with(make.pending)).cloned().collect();
         let mut all = make.placed(mem);
         for key in set {
-            if let Some(p) = plot::from_json(&json!([mem.recall(&key)])).first() {
+            if let Some(p) = mem.recall_tile(&key).as_ref() {
                 if !all.contains(p) {
                     all.push(*p);
                 }
@@ -187,13 +210,6 @@ pub fn reconcile(mem: &mut Memory, farm: &Grid) -> usize {
     fed.len()
 }
 
-/// Sprinklers standing and those the kinds known may still add: (standing, room left).
-pub fn field(progress: &Progress, mem: &Memory) -> (usize, usize) {
-    let standing = MAKES.iter().map(|m| m.placed(mem).len()).sum();
-    let room = MAKES.iter().filter(|m| m.known(progress)).map(|m| m.most.saturating_sub(m.placed(mem).len())).sum();
-    (standing, room)
-}
-
 /// Bars to have smelted for the field's next sprinklers, beyond what is at hand: (copper, iron, gold), for as many
 /// sprinklers of the best kind known as the gold pays ore for (a few a day).
 pub fn bars_wanted(all: &World, progress: &Progress, mem: &Memory) -> (i64, i64, i64) {
@@ -203,7 +219,13 @@ pub fn bars_wanted(all: &World, progress: &Progress, mem: &Memory) -> (i64, i64,
     let room = (make.most - make.placed(mem).len()) as i64 - all.count(make.item);
     // (copper bars lying by: only the iron is bought)
     let coppers = all.count("334") + all.count("378") / 5;
-    let cost = if make.recipe == QUALITY.recipe { QUALITY_COST } else if coppers > 0 { IRON_COST } else { BASIC_COST } * year;
+    let cost = if make.recipe == QUALITY.recipe {
+        QUALITY_COST
+    } else if coppers > 0 {
+        IRON_COST
+    } else {
+        BASIC_COST
+    } * year;
     let cushion = if crate::plan::activities::poor(all) { POOR_CUSHION } else { ORE_CUSHION };
     let n = ((all.player.money - cushion) / cost).clamp(0, PER_DAY as i64).min(room.max(0));
     let n = if make.recipe != QUALITY.recipe && coppers > 0 { n.min(coppers) } else { n };
@@ -305,6 +327,7 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn field_of_soil() -> Grid {
         let rows: Vec<String> = (0..12).map(|y| if y == 0 || y == 11 { "#".repeat(14) } else { format!("#{}#", ",".repeat(12)) }).collect();

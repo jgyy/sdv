@@ -8,10 +8,12 @@ use crate::tasks::use_tool;
 const NEAR: i64 = 3;
 /// Seconds a monster keeping its distance is stood and waited for, and for how long it is then left be.
 const STAND: f64 = 3.0;
+/// Real seconds a monster that kept its distance is left be, after it was waited for.
 const TRUCE: f64 = 20.0;
 /// Blows that take nothing off a monster before it is left be.
 const SHRUGGED: i64 = 4;
 
+/// Watches for monsters near the farmer and decides the blow or the turn towards one.
 #[derive(Default)]
 pub struct Guard {
     /// standing to meet a monster since then
@@ -89,6 +91,7 @@ impl Guard {
 }
 
 impl Bot {
+    /// The blow or turn the guard calls for, if a monster is near.
     pub(super) fn guard(&mut self, world: &World) -> Option<Step> {
         let now = self.now();
         self.guard.step(world, now)

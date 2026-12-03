@@ -18,6 +18,7 @@ use crate::world::map::distance;
 pub const TICKET: i64 = 500;
 /// Pam drives the bus between these hours (hhmm).
 pub const BUS_FROM: i64 = 1000;
+/// The bus stops running at this hour (hhmm).
 pub const BUS_UNTIL: i64 = 1700;
 /// The desert bus's door (asked from the tile below it), and looks at the game while the bus drives.
 pub const DESERT_BUS_DOOR: crate::world::Pos = (18, 26);
@@ -33,7 +34,9 @@ pub const TRIP_LATEST_START: i64 = 1530;
 /// "there" with the farmer still in its seat, half a map from the door, and Sandy, the cavern and the bus home were
 /// all "no route" from there. Four days in the desert of five ended at the bus stop.)
 const RIDE_TICKS: i64 = 2400;
+/// The game's ticks the farmer is given to be set down once the bus has arrived.
 const ARRIVAL_TICKS: i64 = 1800;
+/// How near the bus door, in steps, the farmer stands when set down.
 const SET_DOWN: i64 = 4;
 /// A day in the desert starts by this (hhmm): it is the day's main errand.
 pub const TRIP_START_BY: i64 = 1200;
@@ -47,21 +50,29 @@ const PAM_LATE: i64 = 1300;
 /// Tries at the ticket machine (or the bus) before giving up for the day.
 const TRIES: i64 = 4;
 
+/// A ride on the bus, to the desert or back home.
 pub struct TakeBus {
+    /// going to the desert, not home
     pub to_desert: bool,
+    /// the walk to the bus or ticket machine, while it lasts
     goto: Option<GoTo>,
+    /// how many times the ticket machine or the bus has been asked
     asked: i64,
+    /// the game's question has been answered yes
     answered: bool,
     /// the game's tick when the question was answered, and when the bus was first seen to have arrived
     answered_at: Option<i64>,
+    /// the game's tick when the bus was first seen to have arrived
     arrived_at: Option<i64>,
 }
 
 impl TakeBus {
+    /// A ride to the desert when `to_desert` is set, else the ride home.
     pub fn new(to_desert: bool) -> TakeBus {
         TakeBus { to_desert, goto: None, asked: 0, answered: false, answered_at: None, arrived_at: None }
     }
 
+    /// Where the ride starts and where it ends, as location names.
     fn ends(&self) -> (&'static str, &'static str) {
         if self.to_desert {
             ("BusStop", "Desert")
@@ -202,9 +213,10 @@ impl Task for TakeBus {
     }
 }
 
-/// Sandy's seeds for crops the collection still lacks: (seed name, harvest id), and how many of each.
+/// Sandy's seeds for crops the collection still lacks: (seed name, harvest id, the season it grows in).
 pub const OASIS_SEEDS: [(&str, &str, crate::world::Season); 3] =
     [("Rhubarb Seeds", "252", crate::world::Season::Spring), ("Starfruit Seeds", "268", crate::world::Season::Summer), ("Beet Seeds", "284", crate::world::Season::Fall)];
+/// How many seeds of a crop the collection lacks are bought from Sandy.
 pub const SEED_SAMPLE: i64 = 12;
 /// ... and of a crop of which fifteen are to be shipped.
 pub const SEED_POLY: i64 = 18;
@@ -212,6 +224,7 @@ pub const SEED_POLY: i64 = 18;
 /// A day out in the desert, until `until` (hhmm): the gift fetched first, the bus, Sandy, her seeds, forage, fishing in
 /// the pond, the bus home. Each step ends by its own time; the bus home always comes last, whatever happened before.
 pub struct DesertTrip {
+    /// the day's steps in order, each with the hour (hhmm) it is cut short at, if any
     steps: Vec<(Box<dyn Task>, Option<i64>)>,
     /// the trip never got to the desert: nothing more to do there
     gave_up: bool,
@@ -331,7 +344,8 @@ impl DesertTrip {
             self.steps.insert(at, (Box::new(crate::tasks::town::HoeAt::new("dig up the doll a secret note tells of", "Desert", (40, 55))), Some(TRIP_UNTIL)));
         }
         let wants = if troves > 0 { vec![("(O)275".to_string(), troves)] } else { Vec::new() };
-        self.steps.insert(at, (Box::new(crate::tasks::isle::stall::Stall::new("barter with the desert's trader", "Desert", crate::tasks::isle::stall::At::Tile(TRADER), wants, recipe)), Some(TRIP_UNTIL)));
+        self.steps
+            .insert(at, (Box::new(crate::tasks::isle::stall::Stall::new("barter with the desert's trader", "Desert", crate::tasks::isle::stall::At::Tile(TRADER), wants, recipe)), Some(TRIP_UNTIL)));
         self
     }
 
@@ -377,20 +391,27 @@ const DIG_UNTIL: i64 = 1230;
 const SHARD: &str = "74";
 /// The casino's rarecrow, its price in Qi coins, and what a hundred coins cost in gold.
 pub const CASINO_RARECROW: &str = "(BC)126";
+/// What the casino's rarecrow costs, in Qi coins.
 const CASINO_COINS: i64 = 10_000;
+/// What the casino's rarecrow costs, in gold at a thousand gold a hundred coins.
 pub const CASINO_GOLD: i64 = 100_000;
 /// The casino's coin counter (pressed from below it).
 const COIN_COUNTER: crate::world::Pos = (12, 4);
 
 /// Qi coins bought at the casino's counter, a hundred for a thousand gold at each asking.
 pub struct ClubCoins {
+    /// hundreds of coins to buy
     hundreds: i64,
+    /// hundreds of coins bought so far
     bought: i64,
+    /// times the counter has been pressed
     presses: i64,
+    /// the walk to the counter, while it lasts
     goto: Option<GoTo>,
 }
 
 impl ClubCoins {
+    /// Buy `hundreds` hundreds of Qi coins.
     pub fn new(hundreds: i64) -> ClubCoins {
         ClubCoins { hundreds, bought: 0, presses: 0, goto: None }
     }
@@ -444,10 +465,15 @@ impl Task for ClubCoins {
 /// The desert trader's counter (the game's own tile for it), what is bartered there, and the museum's things an
 /// artifact trove may hold. Iridium bars left at home when ten go for the totem's recipe.
 const TRADER: crate::world::Pos = (41, 24);
+/// The omni geode's item id.
 const OMNI: &str = "749";
+/// The iridium bar's item id.
 const IRIDIUM_BAR: &str = "337";
+/// Iridium bars left at home when ten go for the totem's recipe.
 const BARS_LEFT: i64 = 15;
+/// Ids of the museum's things an artifact trove may hold.
 const TROVE_HOLDS: [&str; 9] = ["101", "106", "109", "112", "116", "118", "119", "124", "125"];
+/// The galaxy sword's item id.
 pub const GALAXY_SWORD: &str = "(W)4";
 /// Steps onto the tile between the pillars before it is given up.
 const PILLAR_STEPS: i64 = 4;
@@ -456,7 +482,9 @@ const PILLAR_STEPS: i64 = 4;
 /// the galaxy sword given.
 #[derive(Default)]
 pub struct Pillars {
+    /// the walk to the pillars, while it lasts
     goto: Option<GoTo>,
+    /// steps made onto the tile between the pillars
     steps: i64,
 }
 

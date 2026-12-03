@@ -7,8 +7,8 @@ use crate::world::{Item, ItemKind, World};
 /// Rings, best first, for a farmer who mines, fights and forages: the iridium band (light, reach and a tenth more
 /// strength), then what keeps him alive and quick.
 pub const RINGS: [&str; 30] = [
-    "(O)527", "(O)888", "(O)811", "(O)522", "(O)859", "(O)863", "(O)524", "(O)810", "(O)887", "(O)862", "(O)861", "(O)839", "(O)860", "(O)526", "(O)534", "(O)533", "(O)532", "(O)531", "(O)530", "(O)529", "(O)523",
-    "(O)521", "(O)519", "(O)517", "(O)525", "(O)520", "(O)518", "(O)516", "(O)528", "(O)880",
+    "(O)527", "(O)888", "(O)811", "(O)522", "(O)859", "(O)863", "(O)524", "(O)810", "(O)887", "(O)862", "(O)861", "(O)839", "(O)860", "(O)526", "(O)534", "(O)533", "(O)532", "(O)531", "(O)530",
+    "(O)529", "(O)523", "(O)521", "(O)519", "(O)517", "(O)525", "(O)520", "(O)518", "(O)516", "(O)528", "(O)880",
 ];
 
 /// Where a ring stands in [`RINGS`] (lower is better; unknown rings last).

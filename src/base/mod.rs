@@ -1,6 +1,7 @@
 //! Small helpers every module uses: reading the game's JSON, a seeded random number generator, the clocks and
 //! stopping cleanly on Ctrl+C or SIGTERM.
 
+pub mod lenient;
 pub mod random;
 pub mod signals;
 pub mod value;
@@ -21,18 +22,7 @@ pub fn local_timestamp() -> String {
     unsafe { libc::localtime_r(&secs, &mut tm) };
     let off = tm.tm_gmtoff;
     let (sign, off) = if off < 0 { ('-', -off) } else { ('+', off) };
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec,
-        sign,
-        off / 3600,
-        off % 3600 / 60
-    )
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, sign, off / 3600, off % 3600 / 60)
 }
 
 /// The user's home directory.

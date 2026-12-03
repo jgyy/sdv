@@ -13,27 +13,36 @@ use crate::tasks::{Memory, Task};
 use crate::world::map::{Grid, Tile};
 use crate::world::{Pos, World};
 
+/// The logger of the Junimo huts.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.junimo");
 
 /// Where the chosen sites are remembered (the top-left tile of each hut).
 pub const SITES: &str = "junimo_sites";
 /// Huts at most, and the least of the plot a further one must reap that no other does.
 pub const HUTS: usize = 8;
+/// The least of the plot a further hut must reap that no other does, in tiles.
 const WORTH: usize = 60;
 /// A hut is three tiles wide and two deep; its Junimos reap the seventeen by seventeen tiles about its bottom middle.
 const WIDE: i64 = 3;
+/// Tiles a hut is deep.
 const DEEP: i64 = 2;
+/// Tiles its Junimos reach to each side of the bottom middle of the hut.
 const REACH: i64 = 8;
 /// A plot smaller than this is not worth huts yet.
 const LEAST_PLOT: usize = 200;
 /// What a hut takes beside its gold, and the gold, and what is kept in the purse beside it.
 pub const STARFRUIT: &str = "268";
+/// Starfruit each hut takes.
 pub const STARFRUIT_A_HUT: i64 = 9;
+/// What a hut takes beside its gold as (item id, how many).
 const MAKINGS: [(&str, i64); 3] = [("390", 200), (STARFRUIT, STARFRUIT_A_HUT), ("771", 100)];
+/// Gold a hut costs.
 const HUT_GOLD: i64 = 20_000;
+/// Gold kept in the purse beside a hut's price.
 const SPARE: i64 = 50_000;
 /// Sandy's seed for the starfruit, and what one costs her.
 pub const STARFRUIT_SEEDS: &str = "Starfruit Seeds";
+/// What a starfruit seed costs at Sandy's, in gold.
 const SEED_PRICE: i64 = 400;
 
 /// The sites chosen, as remembered.

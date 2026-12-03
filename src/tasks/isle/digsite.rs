@@ -8,8 +8,10 @@ use crate::nav::{Avoid, Distances};
 use crate::tasks::{busy, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::{Pos, Tool};
 
+/// The log of the island tasks.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.isle");
 
+/// The island's northern part, where the dig site is.
 pub const PLACE: &str = "IslandNorth";
 /// The site's bone nodes.
 /// (and the site's clay and plain stones with them: it holds sixty things at most, eight more are tried for each
@@ -20,25 +22,37 @@ const NODES: [&str; 8] = ["(O)816", "(O)817", "(O)818", "(O)819", "(O)32", "(O)3
 const SITE: (i64, i64, i64, i64) = (4, 47, 26, 67);
 /// The mussel stones of the island's west shore (seventy-five mussels buy the trader's mango sapling).
 pub const SHORE: &str = "IslandWest";
+/// The object ids of the mussel stones.
 const MUSSEL_NODES: [&str; 1] = ["(O)25"];
 /// Blows at one node before it is left.
 const TRIES: i64 = 8;
 
+/// Breaking the nodes of a place (the dig site's bone nodes or the shore's mussel stones) with the pickaxe.
 pub struct Digsite {
+    /// the location worked
     place: &'static str,
+    /// the object ids of the nodes to break
     ids: &'static [&'static str],
+    /// the game time (hhmm) to stop by
     until: i64,
+    /// the walk to the next node
     goto: Option<GoTo>,
+    /// nodes given up on
     skip: HashSet<Pos>,
+    /// the node being struck and the blows struck at it
     trying: Option<(Pos, i64)>,
+    /// nodes broken
     pub broken: i64,
+    /// nodes seen at the first look
     seen: Option<usize>,
     /// nodes walked towards from beyond the look round
     far: HashSet<Pos>,
+    /// looks that showed no node
     looks: i64,
 }
 
 impl Digsite {
+    /// Breaking the dig site's bone nodes until a game time (hhmm).
     pub fn new(until: i64) -> Digsite {
         Digsite { place: PLACE, ids: &NODES, until, goto: None, skip: HashSet::new(), trying: None, broken: 0, seen: None, far: HashSet::new(), looks: 0 }
     }
@@ -53,7 +67,11 @@ impl Digsite {
 
 impl Task for Digsite {
     fn name(&self) -> String {
-        if self.place == PLACE { "break the dig site's bone nodes".to_string() } else { "break the shore's mussel stones".to_string() }
+        if self.place == PLACE {
+            "break the dig site's bone nodes".to_string()
+        } else {
+            "break the shore's mussel stones".to_string()
+        }
     }
 
     fn place(&self) -> Option<String> {
@@ -91,7 +109,13 @@ impl Task for Digsite {
             return Step::Wait(0.0);
         }
         let Some(pick) = w.tool(Tool::Pickaxe).map(|t| t.slot) else { return Step::Fail("no pickaxe carried".to_string()) };
-        let nodes: Vec<Pos> = w.here.objects.iter().filter(|o| self.ids.contains(&o.id.as_str()) && (self.place != PLACE || (SITE.0..SITE.2).contains(&o.x) && (SITE.1..SITE.3).contains(&o.y))).map(|o| (o.x, o.y)).collect();
+        let nodes: Vec<Pos> = w
+            .here
+            .objects
+            .iter()
+            .filter(|o| self.ids.contains(&o.id.as_str()) && (self.place != PLACE || (SITE.0..SITE.2).contains(&o.x) && (SITE.1..SITE.3).contains(&o.y)))
+            .map(|o| (o.x, o.y))
+            .collect();
         // (a first look that shows none is looked at again: twice the site was "empty" from the tile it is entered by)
         if nodes.is_empty() && self.seen.is_none() && self.looks < 4 {
             self.looks += 1;
@@ -137,7 +161,7 @@ impl Task for Digsite {
             // (none within the look round: the nearest as the crow flies is walked to, once, the site being a long
             // way from the dock; one still not to be stood beside after that is left)
             None if !open.is_empty() => {
-                let at = *open.iter().min_by_key(|p| (p.0 - me.0).abs() + (p.1 - me.1).abs()).expect("not empty");
+                let Some(&at) = open.iter().min_by_key(|p| (p.0 - me.0).abs() + (p.1 - me.1).abs()) else { return Step::Wait(0.0) };
                 if !self.far.insert(at) {
                     self.skip.insert(at);
                     return Step::Wait(0.0);
@@ -146,7 +170,16 @@ impl Task for Digsite {
                 Step::Wait(0.0)
             }
             None => {
-                crate::log_info!(LOG, "{}: {} nodes broken of {} seen ({} left out of reach); carried: {} bone fragments, {} mussels", self.place, self.broken, self.seen.unwrap_or(0), nodes.len(), ctx.world.count("881"), ctx.world.count("719"));
+                crate::log_info!(
+                    LOG,
+                    "{}: {} nodes broken of {} seen ({} left out of reach); carried: {} bone fragments, {} mussels",
+                    self.place,
+                    self.broken,
+                    self.seen.unwrap_or(0),
+                    nodes.len(),
+                    ctx.world.count("881"),
+                    ctx.world.count("719")
+                );
                 Step::Done
             }
         }
@@ -157,11 +190,17 @@ impl Task for Digsite {
 /// spoken to, with a thing held up to her when there is one to give. Her keepsake's errand begins with the first
 /// call and ends with the locket held up.
 pub struct Call {
+    /// what the call is named in the log
     label: String,
+    /// the location of the one called on
     place: String,
+    /// the tile of the one called on
     at: Pos,
+    /// the item held up to them, if any
     held: Option<String>,
+    /// the walk to them
     goto: Option<GoTo>,
+    /// presses made on them
     presses: i64,
 }
 
@@ -169,6 +208,7 @@ pub struct Call {
 const CALLS: i64 = 3;
 
 impl Call {
+    /// A call on whoever stands at a tile of a place, holding up an item when one is given.
     pub fn new(label: &str, place: &str, at: Pos, held: Option<&str>) -> Call {
         Call { label: label.to_string(), place: place.to_string(), at, held: held.map(str::to_string), goto: None, presses: 0 }
     }
@@ -221,10 +261,15 @@ impl Task for Call {
 /// the field office stands empty and the island's ground gives up no fossils): a bomb set down beside it, and the
 /// farmer well out of its blast before the fuse is burnt.
 pub struct OpenCave {
+    /// the walk to the bomb's tile or the shelter
     goto: Option<GoTo>,
+    /// the bomb was set down
     set: bool,
+    /// looks spent waiting for it to go off
     waits: i64,
+    /// the bombs carried before the set was tried
     before: Option<i64>,
+    /// tries at setting the bomb down
     tries: i64,
 }
 
@@ -232,11 +277,15 @@ pub struct OpenCave {
 /// or 22, and a first bomb went to (48, 23), where nothing can be set down), where it is set from, and where it is
 /// waited out.
 const BOMB_AT: Pos = (22, 48);
+/// The tile the bomb is set down from.
 const BOMB_FROM: Pos = (22, 49);
+/// The tile the farmer waits out the blast on.
 const BOMB_SHELTER: Pos = (15, 52);
+/// The object ids of the bombs the cave can be blown open with.
 pub const CAVE_BOMBS: [&str; 3] = ["287", "288", "286"];
 
 impl OpenCave {
+    /// Blowing open the cave by the dig site.
     pub fn new() -> OpenCave {
         OpenCave { goto: None, set: false, waits: 0, before: None, tries: 0 }
     }
@@ -300,20 +349,29 @@ impl Task for OpenCave {
 /// The field office's desk: the professor behind it takes the island's fossils into his case and hands out what a
 /// skeleton made whole earns (the last of them, the ostrich incubator's recipe).
 pub struct Office {
+    /// the walk to the desk
     goto: Option<GoTo>,
+    /// presses made on the desk
     presses: i64,
+    /// the fossils were given
     donated: bool,
+    /// rewards collected
     collected: i64,
+    /// chest menus seen (a grab, then a close)
     lid: i64,
+    /// the visit is over
     over: bool,
 }
 
+/// The field office's location.
 pub const OFFICE: &str = "IslandFieldOffice";
 /// The desk's own tile (pressed from in front of it).
 const DESK: Pos = (7, 7);
+/// Presses at the desk before the visit is left at that.
 const DESK_PRESSES: i64 = 8;
 
 impl Office {
+    /// A visit to the field office's desk.
     pub fn new() -> Office {
         Office { goto: None, presses: 0, donated: false, collected: 0, lid: 0, over: false }
     }
@@ -386,22 +444,31 @@ impl Task for Office {
 /// The pan in the river north of the dig site, for the fossilized tail that comes up there one pan in five: wherever
 /// the water glints, from the nearest bank, for so many minutes.
 pub struct Panning {
+    /// the game minutes the river is panned for
     minutes: i64,
+    /// the minutes since 6:00 am panning began at
     began: Option<i64>,
+    /// the walk to the bank
     goto: Option<GoTo>,
+    /// times the pan was swung
     pub pans: i64,
+    /// swings at the current glint
     tries: i64,
+    /// glints given up on
     skip: HashSet<Pos>,
     /// banks picked off the map and walked for already
     banks: HashSet<Pos>,
 }
 
+/// The pan's item id.
 pub const PAN: &str = "(T)Pan";
 /// How far from the glint's square the pan still reaches (in tenths of a tile), and swings at one glint before it is left.
 const PAN_REACH: i64 = 27;
+/// Swings at one glint before it is left.
 const PAN_TRIES: i64 = 12;
 
 impl Panning {
+    /// Panning the river for so many game minutes.
     pub fn new(minutes: i64) -> Panning {
         Panning { minutes, began: None, goto: None, pans: 0, tries: 0, skip: HashSet::new(), banks: HashSet::new() }
     }
@@ -437,7 +504,9 @@ impl Task for Panning {
             self.goto = Some(GoTo::location(PLACE));
             return Step::Wait(0.0);
         }
-        let Some(pan) = w.items().find(|i| i.id == PAN || i.name.ends_with("Pan") && i.kind != crate::world::item::ItemKind::Object).map(|i| i.slot) else { return Step::Fail("no pan carried".to_string()) };
+        let Some(pan) = w.items().find(|i| i.id == PAN || i.name.ends_with("Pan") && i.kind != crate::world::item::ItemKind::Object).map(|i| i.slot) else {
+            return Step::Fail("no pan carried".to_string());
+        };
         let now = crate::world::minutes_of(w.clock.time);
         let began = *self.began.get_or_insert(now);
         if now - began >= self.minutes || w.count("822") > 0 {
@@ -445,9 +514,12 @@ impl Task for Panning {
             return Step::Done;
         }
         let me = w.player.pos();
+        // (no glint on the water: the day's other jobs go on. The game sets one down only now and then, on a random
+        // tile of the whole map's shallows (eight tries, at even odds, every ten minutes while there is none), and the
+        // farmer stood at the north's way in for four hours waiting on one: "panned 0 times in 240 minutes")
         let Some(glint) = w.here.spots.iter().filter(|s| s.kind == "panning").map(|s| (s.x, s.y)).find(|p| !self.skip.contains(p)) else {
-            self.tries = 0;
-            return Step::Wait(0.5);
+            crate::log_info!(LOG, "no glint on the river (panned {} times today): on with the day", self.pans);
+            return Step::Done;
         };
         // (the game's own measure: from where the farmer stands to the middle of a square of four tiles laid
         // from one up and left of the glint, three tiles at most; in tenths of a tile here. Stood three tiles
@@ -476,7 +548,11 @@ impl Task for Panning {
             }
             let Some(stand) = near.or(far) else {
                 let nearest = dist.reachable().map(|(p, _)| reach(*p)).min();
-                crate::log_info!(LOG, "the glint at {glint:?} is out of the pan's reach from any bank ({} tiles in reach of the farmer at {me:?}, the nearest {nearest:?} tenths off)", dist.reachable().count());
+                crate::log_info!(
+                    LOG,
+                    "the glint at {glint:?} is out of the pan's reach from any bank ({} tiles in reach of the farmer at {me:?}, the nearest {nearest:?} tenths off)",
+                    dist.reachable().count()
+                );
                 self.skip.insert(glint);
                 return Step::Wait(0.0);
             };
@@ -498,16 +574,21 @@ impl Task for Panning {
 /// purple starfish lie on its shores): the board by his desk is pressed and the right count given, which the game's
 /// own choices name. With every fossil in the case as well, he hands over the ostrich incubator's recipe.
 pub struct Survey {
+    /// the walk to the board
     goto: Option<GoTo>,
+    /// presses made on the board
     presses: i64,
+    /// survey answers given
     pub answered: i64,
 }
 
 /// The survey's board (pressed from below it).
 const BOARD: Pos = (4, 3);
+/// Presses at the board before the survey is left at that.
 const SURVEY_PRESSES: i64 = 8;
 
 impl Survey {
+    /// The field office's surveys.
     pub fn new() -> Survey {
         Survey { goto: None, presses: 0, answered: 0 }
     }

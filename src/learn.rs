@@ -8,12 +8,14 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::base::{JsonExt, Random};
+use crate::base::Random;
 use crate::logging::Logger;
 use crate::{log_info, log_warning};
 
+/// The learner's log.
 static LOG: Logger = Logger::new("sdvbot.learn");
 
 /// Gold that counts as one Perfection point when judging a season (about what the clock and obelisks cost per point).
@@ -42,9 +44,26 @@ pub const CHOICES: [(&str, f64, &[f64]); 7] = [
     ("hand_water_cap", 45.0, &[30.0, 45.0, 60.0]),
 ];
 
-/// The settings in force.
-#[derive(Clone, Debug, PartialEq)]
+/// The settings in force. (Read, a missing setting takes its default.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "BTreeMap<String, f64>", into = "BTreeMap<String, f64>")]
 pub struct Knobs(pub BTreeMap<String, f64>);
+
+impl From<BTreeMap<String, f64>> for Knobs {
+    fn from(read: BTreeMap<String, f64>) -> Knobs {
+        let mut k = Knobs::default();
+        for (name, x) in read {
+            k.set(&name, x);
+        }
+        k
+    }
+}
+
+impl From<Knobs> for BTreeMap<String, f64> {
+    fn from(k: Knobs) -> BTreeMap<String, f64> {
+        k.0
+    }
+}
 
 impl Default for Knobs {
     fn default() -> Self {
@@ -53,44 +72,50 @@ impl Default for Knobs {
 }
 
 impl Knobs {
+    /// A knob's setting (its default when not set; 1.0 for a name it does not know).
     pub fn get(&self, name: &str) -> f64 {
         self.0.get(name).copied().or_else(|| CHOICES.iter().find(|(n, _, _)| *n == name).map(|(_, d, _)| *d)).unwrap_or(1.0)
     }
 
+    /// Set a knob.
     pub fn set(&mut self, name: &str, value: f64) {
         self.0.insert(name.to_string(), value);
     }
 
+    /// The settings as a JSON object.
     pub fn to_json(&self) -> Value {
-        json!(self.0)
+        serde_json::to_value(self).unwrap_or_else(|_| json!({}))
     }
 
+    /// Settings read from a JSON object (anything else: the defaults).
     pub fn from_json(v: &Value) -> Knobs {
-        let mut k = Knobs::default();
-        for (name, x) in v.entries() {
-            k.set(name, x.float());
-        }
-        k
+        serde_json::from_value(v.clone()).unwrap_or_default()
     }
 }
 
-/// One season played.
-#[derive(Clone, Debug, PartialEq)]
+/// One season played (a line of `seasons.jsonl`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Season {
     /// "Y1 spring"
+    #[serde(rename = "season")]
     pub key: String,
+    /// the settings it was played with
     pub knobs: Knobs,
+    /// what it gained (see [`reward`])
     pub reward: f64,
 }
 
-impl Season {
-    fn to_json(&self) -> Value {
-        json!({"season": self.key, "knobs": self.knobs.to_json(), "reward": self.reward})
-    }
-
-    fn from_json(v: &Value) -> Option<Season> {
-        Some(Season { key: v["season"].as_str()?.to_string(), knobs: Knobs::from_json(&v["knobs"]), reward: v["reward"].as_f64()? })
-    }
+/// The season under way (`season.json`), so that a restart plays on with the settings drawn for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnderWay {
+    /// "Y1 spring"
+    pub season: String,
+    /// the settings drawn for it
+    pub knobs: Knobs,
+    /// Perfection (%) when it began
+    pub perfection: f64,
+    /// the gold when it began
+    pub gold: i64,
 }
 
 /// What a season is judged by.
@@ -122,37 +147,40 @@ pub fn draw(history: &[Season], rng: &mut Random) -> Knobs {
 
 /// The season record on disk and the season being played.
 pub struct Learner {
+    /// `seasons.jsonl` (none: nothing is kept on disk)
     path: Option<PathBuf>,
+    /// every season played so far
     pub history: Vec<Season>,
+    /// the settings of the season being played
     pub knobs: Knobs,
+    /// draw the settings (else always the defaults)
     tune: bool,
+    /// the random numbers the draws take
     rng: Random,
     /// (season key, Perfection %, gold) when the season started
     start: Option<(String, f64, i64)>,
 }
 
 impl Learner {
+    /// The record at `path` (`seasons.jsonl`), and the season under way beside it (`season.json`) when settings are drawn.
     pub fn new(path: Option<&Path>, tune: bool) -> Learner {
-        let history = path
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|text| text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| Season::from_json(&v)).collect())
-            .unwrap_or_default();
+        let history = path.and_then(|p| std::fs::read_to_string(p).ok()).map(|text| text.lines().filter_map(|l| serde_json::from_str::<Season>(l).ok()).collect()).unwrap_or_default();
         let mut out = Learner { path: path.map(Path::to_path_buf), history, knobs: Knobs::default(), tune, rng: Random::unseeded(), start: None };
         // the season a restart interrupted
-        let under_way = out.under_way().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        if let Some(v) = under_way.filter(|_| tune) {
-            if let Some(key) = v["season"].as_str() {
-                out.knobs = Knobs::from_json(&v["knobs"]);
-                out.start = Some((key.to_string(), v["perfection"].float(), v["gold"].int()));
-            }
+        let under_way = out.under_way().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<UnderWay>(&t).ok());
+        if let Some(u) = under_way.filter(|_| tune) {
+            out.knobs = u.knobs;
+            out.start = Some((u.season, u.perfection, u.gold));
         }
         out
     }
 
+    /// Where the season under way is kept: `season.json`, beside the record.
     fn under_way(&self) -> Option<PathBuf> {
         self.path.as_ref().map(|p| p.with_file_name("season.json"))
     }
 
+    /// The same, drawing from a seeded generator (tests).
     pub fn seeded(mut self, seed: i128) -> Learner {
         self.rng = Random::new(seed);
         self
@@ -166,8 +194,9 @@ impl Learner {
         self.knobs = if self.tune { draw(&self.history, &mut self.rng) } else { Knobs::default() };
         self.start = Some((key.to_string(), perfection, gold));
         log_info!(LOG, "{key}: settings {}", self.knobs.to_json());
-        let now = json!({"season": key, "knobs": self.knobs.to_json(), "perfection": perfection, "gold": gold});
-        if let Some(Err(e)) = self.under_way().map(|path| std::fs::write(path, now.to_string())) {
+        let now = UnderWay { season: key.to_string(), knobs: self.knobs.clone(), perfection, gold };
+        let written = serde_json::to_string(&now).map_err(std::io::Error::other).and_then(|text| self.under_way().map_or(Ok(()), |path| std::fs::write(path, text)));
+        if let Err(e) = written {
             log_warning!(LOG, "could not note the season under way: {e}");
         }
     }
@@ -179,8 +208,8 @@ impl Learner {
         let season = Season { key: key.clone(), knobs: self.knobs.clone(), reward: r };
         log_info!(LOG, "{key} gained {:.2} Perfection points and {}g: reward {:.2}", perfection - p0, gold - g0, r);
         if let Some(path) = &self.path {
-            let line = season.to_json().to_string();
-            let written = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
+            let written =
+                serde_json::to_string(&season).map_err(std::io::Error::other).and_then(|line| std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}")));
             if let Err(e) = written {
                 log_warning!(LOG, "could not record the season in {}: {e}", path.display());
             }

@@ -28,6 +28,7 @@ pub enum Target {
 }
 
 impl Target {
+    /// The location the target is in, if it is a place (a villager has none until looked up).
     pub fn location(&self) -> Option<&str> {
         match self {
             Target::Tile(l, _) | Target::Next(l, _) | Target::Location(l) => Some(l),
@@ -47,11 +48,15 @@ impl std::fmt::Display for Target {
     }
 }
 
+/// Walks that got nowhere before the map is read again and the blocked tile avoided.
 pub const STUCK_REPLAN: i64 = 2; // walks that got nowhere before the map is read again and the blocked tile avoided
+/// Walks that got nowhere before the game's own pathfinder is asked instead.
 pub const STUCK_GAME_PATH: i64 = 4; // ... before the game's own pathfinder is asked instead
+/// Walks that got nowhere before the walk is given up.
 pub const STUCK_GIVE_UP: i64 = 7;
 /// The floor inside the Hospital's front door, and how often the game's walker is asked for it.
 const HOSPITAL_DOOR: Pos = (10, 19);
+/// Tries at the Hospital's front door by the game's walker before the walk goes on another way.
 const HOSPITAL_TRIES: i64 = 4;
 /// Times a walk asks the game's own path follower for the way out of a place its map shuts it in.
 const RESCUE_TRIES: i64 = 6;
@@ -67,17 +72,23 @@ pub const CLEAR_SWINGS: i64 = 40;
 /// Steps a piece of debris counts as when weighing a shortcut through it (a swing or two, and the walk on), and how
 /// much shorter than the way round the shortcut must be.
 pub const CUT_COST: i64 = 5;
+/// Steps a shortcut through debris must be shorter by than the way round.
 pub const CUT_MARGIN: i64 = 4;
 /// Tries at a door that changes nothing before it counts as shut, and the seconds each is given to let one through.
 /// (Twice: a third knock is the same "It's locked" a third time, which is going round in circles.)
 const DOOR_TRIES: i64 = 2;
+/// Seconds a closed door is given to let the player through on each try.
 const DOOR_PATIENCE: f64 = 0.7;
 
+/// A walk to a `Target`: the plan for the way, and what has been seen of how it goes.
 pub struct GoTo {
+    /// what the walk is for
     pub target: Target,
     /// where the player stood when the last walk was sent
     last: Option<(String, Pos)>,
+    /// walks that got nowhere in a row
     stuck: i64,
+    /// the tiles to keep out of (blocked ones found on the way)
     avoid: Avoid,
     /// the location `avoid` was worked out in (it starts afresh in another)
     avoid_at: String,
@@ -86,7 +97,9 @@ pub struct GoTo {
     goal_tile: Option<(String, Pos, bool)>,
     /// walks sent (for the log)
     pub walks: i64,
+    /// rescues by the game's path follower tried so far
     rescues: i64,
+    /// tool swings spent clearing the way so far
     swings: i64,
     /// the path last sent
     path: Vec<Pos>,
@@ -106,11 +119,13 @@ pub struct GoTo {
     exit: Option<(String, Pos)>,
     /// the exit tile the warp was last asked for from (once a tile)
     hurried: Option<(String, Pos)>,
-    /// the location the walk was last in, and the one before it (no turning straight back into it)
+    /// the location the walk was last in
     seen: Option<String>,
+    /// the one before it (no turning straight back into it)
     came_from: Option<String>,
     /// the horse: looked at for this walk (in this location), and tries at getting on
     ride_checked: Option<String>,
+    /// the times getting on the horse was tried
     ride_tries: i64,
 }
 
@@ -126,18 +141,45 @@ pub const HORSE_NEAR: usize = 15;
 pub const RIDEABLE: [&str; 10] = ["Town", "Forest", "Mountain", "Beach", "BusStop", "Backwoods", "Railroad", "Woods", "Desert", "Summit"];
 
 impl GoTo {
+    /// A walk to a target.
     pub fn new(target: Target) -> GoTo {
-        GoTo { target, last: None, stuck: 0, avoid: Avoid::none(), avoid_at: String::new(), goal_tile: None, walks: 0, rescues: 0, swings: 0, path: Vec::new(), standing: None, knock: None, around: None, rounds: 0, forgave: false, planned: None, exit: None, hurried: None, seen: None, came_from: None, ride_checked: None, ride_tries: 0 }
+        GoTo {
+            target,
+            last: None,
+            stuck: 0,
+            avoid: Avoid::none(),
+            avoid_at: String::new(),
+            goal_tile: None,
+            walks: 0,
+            rescues: 0,
+            swings: 0,
+            path: Vec::new(),
+            standing: None,
+            knock: None,
+            around: None,
+            rounds: 0,
+            forgave: false,
+            planned: None,
+            exit: None,
+            hurried: None,
+            seen: None,
+            came_from: None,
+            ride_checked: None,
+            ride_tries: 0,
+        }
     }
 
+    /// A walk to stand on a tile of a location.
     pub fn tile(location: &str, at: Pos) -> GoTo {
         GoTo::new(Target::Tile(location.to_string(), at))
     }
 
+    /// A walk to stand next to a tile of a location.
     pub fn next_to(location: &str, at: Pos) -> GoTo {
         GoTo::new(Target::Next(location.to_string(), at))
     }
 
+    /// A walk to stand next to a villager, wherever they are.
     pub fn npc(name: &str) -> GoTo {
         GoTo::new(Target::Npc(name.to_string()))
     }
@@ -150,6 +192,7 @@ impl GoTo {
         }
     }
 
+    /// A walk to anywhere in a location.
     pub fn location(name: &str) -> GoTo {
         GoTo::new(Target::Location(name.to_string()))
     }
@@ -260,6 +303,12 @@ impl GoTo {
             if exit != door {
                 return Some(Step::act("step", json!({"dir": facing(pos, exit)})));
             }
+            // (on a rune: off it and on again, every other try)
+            if self.rescues % 2 == 1 {
+                if let Some(path) = off_and_on(grid, pos) {
+                    return Some(Step::act("walk", path));
+                }
+            }
             return Some(Step::act("warp", json!({})));
         }
         Some(Step::act("walk_to", json!({"x": door.0, "y": door.1})))
@@ -276,6 +325,7 @@ impl GoTo {
         }
     }
 
+    /// One swing of the tool that clears this piece of debris.
     fn swing_at(&mut self, grid: &Grid, ctx: &mut Ctx, debris: Pos) -> Option<Step> {
         let tool = self.debris_tool(grid, ctx.world, debris)?;
         self.swings += 1;
@@ -283,16 +333,14 @@ impl GoTo {
         Some(use_tool(tool, debris))
     }
 
-    /// There: how the walk measured up against its plan goes to the log (cross-location walks only).
     /// A long way outdoors with the horse standing near: walk to it and get on. Riding, a jam or the way into a
     /// building has the farmer get off (the horse stays where it was left, for the next long way from there).
     fn ride(&mut self, ctx: &mut Ctx, here: &str, pos: Pos, location: &str, tile: Option<Pos>, beside: bool) -> Option<Step> {
         let w = ctx.world;
         if w.player.riding {
             let indoors = !RIDEABLE.contains(&here);
-            let next_indoors = self.exit.as_ref().is_some_and(|(l, e)| l == here && distance(pos, *e) <= 2) && ctx.graph().ok().is_some_and(|g| {
-                g.links.get(here).into_iter().flatten().any(|l| self.exit.as_ref().is_some_and(|(_, e)| l.exit() == *e) && !RIDEABLE.contains(&l.to.as_str()))
-            });
+            let next_indoors = self.exit.as_ref().is_some_and(|(l, e)| l == here && distance(pos, *e) <= 2)
+                && ctx.graph().ok().is_some_and(|g| g.links.get(here).into_iter().flatten().any(|l| self.exit.as_ref().is_some_and(|(_, e)| l.exit() == *e) && !RIDEABLE.contains(&l.to.as_str())));
             if indoors || next_indoors || self.stuck >= 1 {
                 crate::log_info!(crate::logging::Logger::new("sdvbot.ride"), "off the horse at {here} {pos:?} (indoors next: {next_indoors}, stuck: {})", self.stuck);
                 return Some(Step::act("dismount", json!({})));
@@ -333,6 +381,7 @@ impl GoTo {
         Some(self.walk(path, ctx))
     }
 
+    /// There: dismounts, and how the walk measured up against its plan goes to the log (cross-location walks only).
     fn arrived(&mut self, ctx: &mut Ctx) -> Step {
         // (off the horse on arrival: a tool, a talk, a shop's counter all want the farmer on foot)
         if ctx.world.player.riding {
@@ -340,11 +389,20 @@ impl GoTo {
         }
         if let Some((steps, at)) = self.planned.take() {
             let took = crate::world::minutes_of(ctx.world.clock.time) - crate::world::minutes_of(at);
-            crate::log_info!(crate::logging::Logger::new("sdvbot.walk"), "to {}: {} steps planned (~{} min), took {took} min, {} walks, {} cuts", self.target, steps, nav::travel::minutes(steps), self.walks, self.swings);
+            crate::log_info!(
+                crate::logging::Logger::new("sdvbot.walk"),
+                "to {}: {} steps planned (~{} min), took {took} min, {} walks, {} cuts",
+                self.target,
+                steps,
+                nav::travel::minutes(steps),
+                self.walks,
+                self.swings
+            );
         }
         Step::Done
     }
 
+    /// Sends a walk along the path, after a speed buff first when the way is long, and works out how it is going.
     fn walk(&mut self, path: Vec<Pos>, ctx: &mut Ctx) -> Step {
         // a long walk ahead: a drink or dish for speed first, if one is carried and none is on (never in the middle of
         // something else, where a meal can break it: the bus boarding)
@@ -399,6 +457,13 @@ impl GoTo {
         self.stuck += 1;
         true
     }
+}
+
+/// A walk off the tile `at` and straight back onto it: a rune on the ground ("TouchAction MagicWarp") carries only
+/// whoever steps onto it, never one set down on it by a warp.
+fn off_and_on(grid: &Grid, at: Pos) -> Option<serde_json::Value> {
+    let off = grid.neighbours(at).find(|n| grid.passable(n.0, n.1) && !grid.warps.iter().any(|w| (w.x, w.y) == *n))?;
+    Some(json!({ "path": [[off.0, off.1], [at.0, at.1]] }))
 }
 
 /// A wild tree of the player's location that may be felled to open a way: never a fruit tree or a tapped one.
@@ -465,7 +530,11 @@ impl Task for GoTo {
                     crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "someone stands in the way to the exit at {loc} {exit:?}: another way out");
                     // (every exit side by side into the same place: they share the passage)
                     let to = ctx.graph().ok().and_then(|g| g.links.get(&loc).and_then(|ls| ls.iter().find(|l| l.exit() == exit).map(|l| l.to.clone())));
-                    let same: Vec<Pos> = ctx.graph().ok().map(|g| g.links.get(&loc).into_iter().flatten().filter(|l| Some(&l.to) == to.as_ref() && distance(l.exit(), exit) <= 3).map(|l| l.exit()).collect()).unwrap_or_default();
+                    let same: Vec<Pos> = ctx
+                        .graph()
+                        .ok()
+                        .map(|g| g.links.get(&loc).into_iter().flatten().filter(|l| Some(&l.to) == to.as_ref() && distance(l.exit(), exit) <= 3).map(|l| l.exit()).collect())
+                        .unwrap_or_default();
                     for e in same.into_iter().chain([exit]) {
                         ctx.maps.shut_door(&loc, e, ctx.world.clock.time);
                     }
@@ -603,14 +672,7 @@ impl GoTo {
         }
         let here = ctx.world.player.location.clone();
         let graph = ctx.graph().ok()?;
-        let outside = graph
-            .links
-            .values()
-            .flatten()
-            .filter(|l| l.to == here && l.from != here)
-            .find(|l| nav::Distances::new(grid, l.arrival(), &Avoid::none()).next_to(tile).is_some())?
-            .from
-            .clone();
+        let outside = graph.links.values().flatten().filter(|l| l.to == here && l.from != here).find(|l| nav::Distances::new(grid, l.arrival(), &Avoid::none()).next_to(tile).is_some())?.from.clone();
         crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "{tile:?} is cut off from {here} {pos:?}: out to {outside} and in by another way");
         self.rounds += 1;
         self.stuck = 0;
@@ -754,7 +816,7 @@ impl GoTo {
             return Step::act("warp", json!({}));
         }
         if pos == exit {
-            // on the warp tile and still here: step off and on again, or ask the bridge to check the warp. A passage
+            // on the warp tile and still here: step off and on again, then ask the bridge to check the warp. A passage
             // that keeps turning the farmer back counts as shut.
             if self.stuck >= DOOR_TRIES {
                 crate::log_info!(crate::logging::Logger::new("sdvbot.goto"), "the way to {} at {here} {exit:?} stays shut", link.to);
@@ -764,6 +826,14 @@ impl GoTo {
                 return Step::Wait(0.0);
             }
             self.sent_from((here.to_string(), pos));
+            // (set down on the way out's own tile, the farmer is not carried by it: the witch's swamp lands whoever
+            // comes by the cave's rune on the rune home, and a rune carries only who steps onto it. Asked of the
+            // bridge as a warp, it was "no warp here" until two in the morning, every errand dropped in turn)
+            if self.stuck == 0 {
+                if let Some(path) = off_and_on(&grid, pos) {
+                    return Step::act("walk", path);
+                }
+            }
             return Step::act("warp", json!({}));
         }
         if grid.passable(exit.0, exit.1) {

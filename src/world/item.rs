@@ -2,39 +2,59 @@
 //! `(BC)12` the Keg, `(T)Hoe` the Hoe, `(W)47` the Scythe. The bridge sends qualified ids; data tables often use bare
 //! ones (`24`), so comparisons go through [`bare`].
 
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::base::JsonExt;
+use crate::base::lenient;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// What sort of thing an item is, by the game's item types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ItemKind {
+    /// An object (`(O)`): crops, forage, fish, minerals, artisan goods, food ...
     Object,
+    /// A big craftable (`(BC)`): machines, chests, scarecrows.
     BigCraftable,
+    /// A tool or a weapon (`(T)`, `(W)`).
     Tool,
+    /// A ring.
     Ring,
+    /// Boots.
     Boots,
+    /// A hat.
     Hat,
+    /// Furniture.
     Furniture,
+    /// Anything else (clothing, wallpaper, a trinket ...).
     Other,
 }
 
 /// The tools the bot uses, by the game's class name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tool {
+    /// The hoe: tills soil and digs up artifact spots.
     Hoe,
+    /// The watering can.
     WateringCan,
+    /// The pickaxe: breaks stones.
     Pickaxe,
+    /// The axe: chops trees, twigs and stumps.
     Axe,
+    /// A fishing rod.
     FishingRod,
     /// swords, daggers, clubs (and the Scythe, which the game counts as a weapon)
     Weapon,
+    /// The copper pan: pans ore out of glinting water.
     Pan,
+    /// The shears: shear sheep, goats and rabbits.
     Shears,
+    /// The milk pail.
     MilkPail,
+    /// Any other tool.
     Other,
 }
 
 impl Tool {
+    /// The tool a class name stands for (`None` for "", no tool).
     pub fn parse(s: &str) -> Option<Tool> {
         Some(match s {
             "Hoe" => Tool::Hoe,
@@ -77,6 +97,7 @@ pub fn bare(id: &str) -> &str {
 }
 
 /// An object's qualified id: `24` -> `(O)24` (a qualified id stays as it is).
+#[cfg(test)]
 pub fn qualified(id: &str) -> String {
     if id.starts_with('(') {
         id.to_string()
@@ -85,7 +106,6 @@ pub fn qualified(id: &str) -> String {
     }
 }
 
-/// Do two ids name the same item? (A bare id is an object's: `24` matches `(O)24` but not `(BC)24`.)
 /// The item a flavoured good of this kind is: the game names the kinds of its preserves ("Jelly", "Pickle"...), and
 /// only the newest of them are items of that name. (A raccoons' "Jelly:406" was matched against an item "Jelly",
 /// never found: the wild plum jelly, item 344, was shipped, and the plums went into jars again and again.)
@@ -103,6 +123,7 @@ pub fn preserve_item(kind: &str) -> &str {
     }
 }
 
+/// Do two ids name the same item? (A bare id is an object's: `24` matches `(O)24` but not `(BC)24`.)
 pub fn same(a: &str, b: &str) -> bool {
     if a.starts_with('(') && b.starts_with('(') {
         a == b
@@ -111,53 +132,95 @@ pub fn same(a: &str, b: &str) -> bool {
     }
 }
 
-/// The game's item categories (negative numbers in its data).
+/// The game's item categories (negative numbers in its data): its whole table, as `Object.Category` has them, kept
+/// entire though the bot asks after only some, so a new rule finds its number here.
+#[allow(dead_code)]
 pub mod category {
+    /// Gems.
     pub const GEM: i64 = -2;
+    /// Fish.
     pub const FISH: i64 = -4;
+    /// Eggs.
     pub const EGG: i64 = -5;
+    /// Milk.
     pub const MILK: i64 = -6;
+    /// Cooked dishes.
     pub const COOKING: i64 = -7;
+    /// Crafted things (bombs, fences, sprinklers ...).
     pub const CRAFTING: i64 = -8;
+    /// Minerals.
     pub const MINERAL: i64 = -12;
+    /// Meat (unused by the game itself).
     pub const MEAT: i64 = -14;
+    /// Ores and bars.
     pub const METAL: i64 = -15;
+    /// Building resources (wood, stone, hardwood ...).
     pub const BUILDING: i64 = -16;
+    /// Goods Pierre buys.
     pub const SELL_AT_PIERRES: i64 = -17;
+    /// Animal products Pierre and Marnie buy.
     pub const SELL_AT_PIERRES_AND_MARNIES: i64 = -18;
+    /// Fertilizers.
     pub const FERTILIZER: i64 = -19;
+    /// Trash.
     pub const JUNK: i64 = -20;
+    /// Bait.
     pub const BAIT: i64 = -21;
+    /// Fishing tackle.
     pub const TACKLE: i64 = -22;
+    /// Goods Willy buys.
     pub const SELL_AT_FISH_SHOP: i64 = -23;
+    /// Furniture.
     pub const FURNITURE: i64 = -24;
+    /// Cooking ingredients (flour, sugar, oil ...).
     pub const INGREDIENTS: i64 = -25;
+    /// Artisan goods (wine, cheese, jelly ...).
     pub const ARTISAN: i64 = -26;
+    /// Tree syrups (maple syrup, oak resin, pine tar).
     pub const SYRUP: i64 = -27;
+    /// Monster loot.
     pub const MONSTER_LOOT: i64 = -28;
+    /// Equipment (boots, rings worn).
     pub const EQUIPMENT: i64 = -29;
+    /// Seeds and saplings.
     pub const SEEDS: i64 = -74;
+    /// Vegetables.
     pub const VEGETABLE: i64 = -75;
+    /// Fruit.
     pub const FRUIT: i64 = -79;
+    /// Flowers.
     pub const FLOWER: i64 = -80;
+    /// Forage.
     pub const FORAGE: i64 = -81;
+    /// Hats.
     pub const HAT: i64 = -95;
+    /// Rings.
     pub const RING: i64 = -96;
+    /// Weapons.
     pub const WEAPON: i64 = -98;
+    /// Tools.
     pub const TOOL: i64 = -99;
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// An item in a slot of the backpack or a chest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawItem")]
 pub struct Item {
+    /// the slot it is in
     pub slot: i64,
     /// qualified id: `(O)24`
     pub id: String,
+    /// its name
     pub name: String,
+    /// what sort of thing it is
     pub kind: ItemKind,
+    /// the tool it is, if it is one
     pub tool: Option<Tool>,
+    /// how many are in the stack
     pub stack: i64,
     /// 0 normal, 1 silver, 2 gold, 4 iridium
     pub quality: i64,
+    /// the game's category (negative; see `category`)
     pub category: i64,
     /// the price the game sells it for (before quality)
     pub price: i64,
@@ -171,6 +234,7 @@ pub struct Item {
     pub wear: i64,
     /// a watering can's water
     pub water: i64,
+    /// the water a watering can holds when full
     pub water_max: i64,
     /// the bait on a rod that takes it (`None` for anything else, the bamboo and training rods too)
     pub bait: Option<i64>,
@@ -178,14 +242,74 @@ pub struct Item {
     pub of: String,
 }
 
-impl Item {
-    pub fn parse(v: &Value) -> Option<Item> {
-        // (an empty stack is not an item, whatever slot it sits in)
-        if v.is_null() || v["stack"].int_or(1) <= 0 && v["type"].s() == "object" {
-            return None;
-        }
-        let id = v["id"].text();
-        let kind = match v["type"].s() {
+/// An item as the bridge sends it: its kind named by `type` (or told by its id's prefix), its tool by class name.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RawItem {
+    /// the slot it is in
+    #[serde(deserialize_with = "lenient::int")]
+    slot: i64,
+    /// its qualified id
+    #[serde(deserialize_with = "lenient::text")]
+    id: String,
+    /// its name
+    #[serde(deserialize_with = "lenient::text")]
+    name: String,
+    /// object, big, tool, weapon, ring, boots, hat, furniture ...
+    #[serde(rename = "type", deserialize_with = "lenient::string")]
+    kind: String,
+    /// the tool's class name ("" for none)
+    #[serde(deserialize_with = "lenient::string")]
+    tool: String,
+    /// how many are in the stack
+    #[serde(default = "lenient::n::<1>", deserialize_with = "lenient::int")]
+    stack: i64,
+    /// its quality
+    #[serde(deserialize_with = "lenient::int")]
+    quality: i64,
+    /// its category
+    #[serde(deserialize_with = "lenient::int")]
+    category: i64,
+    /// its price
+    #[serde(deserialize_with = "lenient::int")]
+    price: i64,
+    /// the energy it gives when eaten
+    #[serde(default = "lenient::n::<-300>", deserialize_with = "lenient::int")]
+    edibility: i64,
+    /// a tool's upgrade level
+    #[serde(deserialize_with = "lenient::int")]
+    level: i64,
+    /// a weapon's mean damage
+    #[serde(deserialize_with = "lenient::int")]
+    damage: i64,
+    /// what boots are worth
+    #[serde(deserialize_with = "lenient::int")]
+    wear: i64,
+    /// a watering can's water
+    #[serde(deserialize_with = "lenient::int")]
+    water: i64,
+    /// a watering can's water when full
+    #[serde(deserialize_with = "lenient::int")]
+    water_max: i64,
+    /// the bait on a rod (-1 or none: none on)
+    #[serde(deserialize_with = "lenient::int_opt")]
+    bait: Option<i64>,
+    /// what a flavoured good was made of
+    #[serde(deserialize_with = "lenient::text")]
+    of: String,
+}
+
+impl RawItem {
+    /// The item, unless it is an empty stack of objects (an empty stack is not an item, whatever slot it sits in).
+    fn item(self) -> Option<Item> {
+        (self.stack > 0 || self.kind != "object").then(|| self.into())
+    }
+}
+
+impl From<RawItem> for Item {
+    fn from(v: RawItem) -> Item {
+        let id = v.id;
+        let kind = match v.kind.as_str() {
             "object" => ItemKind::Object,
             "big" | "bigcraftable" => ItemKind::BigCraftable,
             "tool" | "weapon" => ItemKind::Tool,
@@ -198,29 +322,47 @@ impl Item {
             _ if id.starts_with("(T)") || id.starts_with("(W)") => ItemKind::Tool,
             _ => ItemKind::Other,
         };
-        let tool = Tool::parse(v["tool"].s()).or(if id.starts_with("(W)") { Some(Tool::Weapon) } else { None });
-        Some(Item {
-            slot: v["slot"].int(),
+        let tool = Tool::parse(&v.tool).or(if id.starts_with("(W)") { Some(Tool::Weapon) } else { None });
+        Item {
+            slot: v.slot,
             id,
-            name: v["name"].text(),
+            name: v.name,
             kind,
             tool,
-            stack: v["stack"].int_or(1),
-            quality: v["quality"].int(),
-            category: v["category"].int(),
-            price: v["price"].int(),
-            edibility: v["edibility"].int_or(-300),
-            level: v["level"].int(),
-            damage: v["damage"].int(),
-            wear: v["wear"].int(),
-            water: v["water"].int(),
-            water_max: v["water_max"].int(),
-            bait: v["bait"].as_i64().filter(|n| *n >= 0),
-            of: v["of"].text(),
-        })
+            stack: v.stack,
+            quality: v.quality,
+            category: v.category,
+            price: v.price,
+            edibility: v.edibility,
+            level: v.level,
+            damage: v.damage,
+            wear: v.wear,
+            water: v.water,
+            water_max: v.water_max,
+            bait: v.bait.filter(|n| *n >= 0),
+            of: v.of,
+        }
+    }
+}
+
+/// The slots of a backpack as the bridge sends them, in order: an item, or `None` for an empty slot (null, an empty
+/// stack, or anything that is not an item).
+pub(crate) fn slots<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Option<Item>>, D::Error> {
+    Ok(lenient::slots::<D, RawItem>(d)?.into_iter().map(|s| s.and_then(RawItem::item)).collect())
+}
+
+/// The items of a list (a chest's), empty stacks and what is not an item left out.
+pub(crate) fn items<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Item>, D::Error> {
+    Ok(lenient::list::<D, RawItem>(d)?.into_iter().filter_map(RawItem::item).collect())
+}
+
+impl Item {
+    /// An item as the bridge sends it (`None` for null, an empty stack, or anything that is not an item).
+    pub fn parse(v: &Value) -> Option<Item> {
+        lenient::Obj::<RawItem>::deserialize(v).ok()?.0?.item()
     }
 
-    /// Is this the flavoured good a want names as "<kind>:<flavour id>" (`SmokedFish:136`), or the plain thing a
+    /// Is this the flavoured good a want names as `"<kind>:<flavour id>"` (`SmokedFish:136`), or the plain thing a
     /// want without a colon names?
     pub fn matches_want(&self, want: &str) -> bool {
         match want.split_once(':') {
@@ -234,10 +376,12 @@ impl Item {
         same(&self.id, id)
     }
 
+    /// Its id without the type prefix.
     pub fn bare_id(&self) -> &str {
         bare(&self.id)
     }
 
+    /// Is it seeds (or a sapling)?
     pub fn is_seed(&self) -> bool {
         self.category == category::SEEDS
     }

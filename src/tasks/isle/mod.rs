@@ -7,25 +7,27 @@
 //! buried at some spots; and the golden parrot in the island's north finds every walnut still missing for ten
 //! thousand gold each, overnight.
 
-pub mod stall;
 pub mod digsite;
+pub mod stall;
 pub mod volcano;
 
 use std::collections::HashSet;
 
 use serde_json::json;
 
-use crate::base::JsonExt;
+use crate::base::lenient;
 use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Pos, Tool};
 
+/// The log of the island tasks.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.isle");
 
 /// What the boat's ticket costs.
 pub const FARE: i64 = 1000;
 /// The back room of Willy's shop, where the boat lies, and the island's dock.
 pub const BOAT_ROOM: &str = "BoatTunnel";
+/// The island's dock.
 pub const DOCK: &str = "IslandSouth";
 /// The tile beside the dock that asks "leave the island?" when stepped onto (from the planks east of it).
 pub const LEAVE_TILE: Pos = (19, 43);
@@ -41,6 +43,7 @@ pub const LEAVE_BY: i64 = 2000;
 pub const LATEST_START: i64 = 1500;
 /// What the golden parrot asks for each walnut still missing, and how many there are in all.
 pub const PARROT_GOLD: i64 = 10_000;
+/// The number of golden walnuts on the island.
 pub const WALNUTS: i64 = 130;
 /// The golden parrot's name among the perches.
 pub const GOLDEN: &str = "GoldenParrot";
@@ -54,17 +57,35 @@ pub fn on_island(location: &str) -> bool {
 
 /// The boat: to the island from Willy's back room, or home from the island's dock.
 pub struct Boat {
+    /// going home from the island (false: going to it)
     pub home: bool,
+    /// the walk to the next place
     goto: Option<GoTo>,
+    /// tries at the ticket machine or the dock's end
     asked: i64,
+    /// the game tick the boat's question was answered at
     answered_at: Option<i64>,
+    /// what the wait on the beach for Willy's door is spent on (the beach's finds, then the rod), and how many of
+    /// those fillers were begun
+    filler: Option<Box<dyn Task>>,
+    /// fillers begun
+    fillers: i64,
 }
 
 impl Boat {
+    /// A crossing by boat, home or to the island.
     pub fn new(home: bool) -> Boat {
-        Boat { home, goto: None, asked: 0, answered_at: None }
+        Boat { home, goto: None, asked: 0, answered_at: None, filler: None, fillers: 0 }
     }
 }
+
+/// When Willy's shop opens today (hhmm), as the beach's door to it says (eight once he has said so in his letter).
+fn shop_opens(ctx: &mut Ctx) -> i64 {
+    ctx.grid("Beach").ok().and_then(|g| g.doors.iter().find(|d| d.to == "FishShop").map(|d| d.open)).filter(|o| *o > 0 && *o < 2400).unwrap_or(SHOP_OPENS)
+}
+
+/// Minutes before the shop opens that the beach's fillers end (the walk to its door is a few steps).
+const FILL_ENDS: i64 = 10;
 
 impl Task for Boat {
     fn name(&self) -> String {
@@ -75,11 +96,18 @@ impl Task for Boat {
         true
     }
 
+    fn fishes(&self) -> bool {
+        self.filler.as_ref().is_some_and(|f| f.fishes())
+    }
+
     fn place(&self) -> Option<String> {
         Some(if self.home { DOCK } else { BOAT_ROOM }.to_string())
     }
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        if let Some(filler) = self.filler.as_mut() {
+            return filler.on_menu(ctx);
+        }
         let menu = ctx.world.menu.as_ref()?;
         if menu.kind != "DialogueBox" || menu.responses.is_empty() {
             return None;
@@ -131,13 +159,46 @@ impl Task for Boat {
         }
         // (Willy's shop, the way to the boat, opens at nine: set out for earlier, the walk had "no route" through
         // its shut door and the day on the island was given up at twenty to nine. To the beach meanwhile)
-        if !self.home && w.clock.time < SHOP_OPENS && !matches!(w.player.location.as_str(), "FishShop" | "BoatTunnel") {
+        let opens = shop_opens(ctx);
+        let w = ctx.world;
+        if !self.home && w.clock.time < opens && !matches!(w.player.location.as_str(), "FishShop" | "BoatTunnel") {
             if w.player.location != "Beach" {
                 self.goto = Some(GoTo::location("Beach"));
                 return Step::Wait(0.0);
             }
+            // (and the wait there put to use: the beach's finds, then the rod, until just before the door opens.
+            // Stood at the beach's top for twenty minutes and more every island morning, twenty-three times in a day
+            // and a half of the log)
+            if let Some(filler) = self.filler.as_mut() {
+                match filler.step(ctx) {
+                    Step::Done | Step::Fail(_) => self.filler = None,
+                    other => return other,
+                }
+            }
+            let until = crate::world::time_of(crate::world::minutes_of(opens) - FILL_ENDS);
+            let w = ctx.world;
+            if w.clock.time < until && self.fillers < 2 {
+                self.fillers += 1;
+                let rod = w.tool(Tool::FishingRod).is_some() && w.free_slots() >= 2 && w.player.energy() > 0.3;
+                self.filler = match self.fillers {
+                    1 if w.free_slots() >= 1 => Some(Box::new(crate::tasks::forage::Forage::new(vec!["Beach".to_string()], until))),
+                    _ if rod => Some(Box::new(crate::tasks::fish::Fishing::new("Beach", until))),
+                    _ => None,
+                };
+                if let Some(f) = &self.filler {
+                    crate::log_info!(LOG, "Willy's door opens at {opens}: {} until {until}", f.name());
+                }
+                return Step::Wait(0.0);
+            }
+            // (the last minutes by the door itself)
+            let door = ctx.grid("Beach").ok().and_then(|g| g.doors.iter().find(|d| d.to == "FishShop").map(|d| (d.x, d.y)));
+            if let Some(door) = door.filter(|d| distance(ctx.world.player.pos(), *d) > 2) {
+                self.goto = Some(GoTo::next_to("Beach", door));
+                return Step::Wait(0.0);
+            }
             return Step::Wait(1.0);
         }
+        let w = ctx.world;
         // (straight to the very tile, from wherever on the island: sent to "the dock's place" first, the farmer
         // came down from the north by its nearest way in, onto a ledge with no way to the dock)
         if w.player.location != from || w.player.pos() != stand && !(self.home && w.player.pos() == LEAVE_TILE) {
@@ -163,6 +224,7 @@ impl Task for Boat {
 /// The island's places beyond its two turtles: the north (the volcano, the dig site, the golden parrot) opens with
 /// the hut's parrot, the west (the farm) with the turtle's.
 const NORTH: [&str; 5] = ["IslandNorth", "IslandFieldOffice", "IslandNorthCave1", "Caldera", "VolcanoEntrance"];
+/// The west of the island: the farm, the captain's room and the nut room.
 const WEST: [&str; 6] = ["IslandWest", "IslandFarmHouse", "IslandFarmCave", "IslandWestCave1", "CaptainRoom", "QiNutRoom"];
 /// And the south-east (the pirates' cove beyond it) with the resort's: its mending clears the shallows at the south
 /// beach's east end, the only way there.
@@ -170,9 +232,55 @@ pub const SOUTH_EAST: [&str; 2] = ["IslandSouthEast", "IslandSouthEastCave"];
 /// The places looked over for walnuts, in this order.
 const ROUND: [&str; 6] = ["IslandEast", "IslandShrine", "IslandSouth", "IslandNorth", "IslandWest", "IslandSouthEast"];
 
+/// The island as `/island` reports it: the walnuts, the golden parrot, and each place's parrots, bushes and buried
+/// walnuts.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct IslandReport {
+    /// golden walnuts in hand
+    #[serde(deserialize_with = "lenient::int")]
+    pub walnuts: i64,
+    /// golden walnuts found in all
+    #[serde(deserialize_with = "lenient::int")]
+    pub found: i64,
+    /// the golden parrot is paid
+    #[serde(deserialize_with = "lenient::flag")]
+    pub golden_parrot: bool,
+    /// each place, by its name, in the order sent
+    #[serde(deserialize_with = "lenient::entries")]
+    pub places: Vec<(String, IslandPlace)>,
+}
+
+/// One place of the island in its report.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct IslandPlace {
+    /// its parrots' perches
+    #[serde(deserialize_with = "lenient::list")]
+    pub perches: Vec<crate::data::perfection::Perch>,
+    /// bushes with a walnut in them
+    #[serde(deserialize_with = "lenient::tiles")]
+    pub bushes: Vec<Pos>,
+    /// walnuts buried, to be dug up
+    #[serde(deserialize_with = "lenient::tiles")]
+    pub buried: Vec<Pos>,
+}
+
+impl IslandReport {
+    /// A place by its name.
+    pub fn place(&self, name: &str) -> Option<&IslandPlace> {
+        self.places.iter().find(|(n, _)| n == name).map(|(_, p)| p)
+    }
+
+    /// Is a parrot's work of this name built or being built?
+    pub fn built(&self, name: &str) -> bool {
+        self.places.iter().any(|(_, v)| v.perches.iter().any(|p| p.name == name && !p.idle))
+    }
+}
+
 /// Can `place` be walked to yet, by the parrots the island's report shows as paid?
-fn reachable(isle: &serde_json::Value, place: &str) -> bool {
-    open_by(|name| isle["places"].entries().any(|(_, v)| v["perches"].list().iter().any(|p| p["name"].s() == name && p["state"].s() != "Idle")), place)
+fn reachable(isle: &IslandReport, place: &str) -> bool {
+    open_by(|name| isle.built(name), place)
 }
 
 /// Can `place` be walked to, given which of the parrots' works are done (`built`)?
@@ -190,9 +298,14 @@ pub fn open_by(built: impl Fn(&str) -> bool, place: &str) -> bool {
 }
 
 /// The island as the game has it now: (walnuts in hand, walnuts found, the golden parrot paid, its places).
-fn report(ctx: &mut Ctx) -> Option<serde_json::Value> {
-    ctx.game.get("/island").ok().filter(|v| !crate::client::failed(v))
+fn report(ctx: &mut Ctx) -> Option<IslandReport> {
+    ctx.game.get("/island").ok().filter(|v| !crate::client::failed(v)).map(|v| lenient::model(&v))
 }
+
+/// Where the walnuts no way was found to are remembered ("place x y" -> the day), and for how many days they are left.
+const UNREACHED: &str = "isle_unreached";
+/// Days a walnut no way was found to is left alone.
+const UNREACHED_DAYS: i64 = 7;
 
 /// Presses of one bush, blows at one spot, and presses of one perch before it is left for the day.
 const PRESSES: i64 = 3;
@@ -200,26 +313,36 @@ const PRESSES: i64 = 3;
 const PICK_UP: i64 = 6;
 /// Blows at a rock over a buried walnut before it is left for the day, and the strength below which none are struck.
 const CLUMP_SWINGS: i64 = 40;
+/// The stamina share below which no blow is struck at a rock.
 const CLUMP_TIRED: f64 = 0.12;
 
 /// The walnuts to be had for the walking: every bush that still holds one is shaken, every spot where one lies
 /// buried is dug up, in the island's places that can be reached, the nearest first.
 pub struct Gather {
+    /// the game time (hhmm) to stop by
     until: i64,
+    /// the walk to the next bush or spot
     goto: Option<GoTo>,
     /// what is left to visit: (place, tile, buried)
     left: Option<Vec<(String, Pos, bool)>>,
+    /// the bush or spot being worked: (place, tile, buried)
     target: Option<(String, Pos, bool)>,
+    /// presses made at it
     tries: i64,
     /// blows at a rock (or a stump) over a buried walnut
     swings: i64,
+    /// looks left to wait for a walnut to fly in
     settle: i64,
+    /// walnuts found today
     got: i64,
+    /// the walnuts found when the gathering began
     began: Option<i64>,
+    /// bushes and spots given up on, with their places
     given_up: HashSet<(String, Pos)>,
 }
 
 impl Gather {
+    /// A gathering of the island's walnuts until a game time (hhmm).
     pub fn new(until: i64) -> Gather {
         Gather { until, goto: None, left: None, target: None, tries: 0, swings: 0, settle: 0, got: 0, began: None, given_up: HashSet::new() }
     }
@@ -254,16 +377,22 @@ impl Task for Gather {
             let Some(isle) = report(ctx) else { return Step::Fail("the island's report could not be had".to_string()) };
             if self.began.is_none() {
                 // (the day's gathering remembered: a day after which the count has not grown keeps the boat home)
-                ctx.mem.note(crate::plan::goals::isle::GATHERED, serde_json::json!({ "day": ctx.world.clock.days_played, "found": isle["found"].int() }));
+                let gathered = crate::plan::goals::isle::Gathered { day: ctx.world.clock.days_played, found: isle.found };
+                ctx.mem.note_as(crate::plan::goals::isle::GATHERED, &gathered);
             }
-            self.began.get_or_insert(isle["found"].int());
-            self.got = isle["found"].int() - self.began.unwrap_or(0);
+            self.began.get_or_insert(isle.found);
+            self.got = isle.found - self.began.unwrap_or(0);
             let mut all: Vec<(String, Pos, bool)> = Vec::new();
-            for (place, v) in isle["places"].entries() {
-                all.extend(v["bushes"].list().iter().map(|b| (place.clone(), (b[0].int(), b[1].int()), false)));
-                all.extend(v["buried"].list().iter().map(|b| (place.clone(), (b[0].int(), b[1].int()), true)));
+            for (place, v) in &isle.places {
+                all.extend(v.bushes.iter().map(|b| (place.clone(), *b, false)));
+                all.extend(v.buried.iter().map(|b| (place.clone(), *b, true)));
             }
-            all.retain(|(place, at, _)| !self.given_up.contains(&(place.clone(), *at)) && reachable(&isle, place));
+            // (and not the walnuts no way was found to lately: behind the volcano's lava, atop it before the way is
+            // open. Each was walked for and given up again every island day, twenty minutes of it at one tile)
+            let today = ctx.world.clock.days_played;
+            let lately = ctx.mem.recall(UNREACHED).clone();
+            let unreached = |place: &str, at: Pos| lately[format!("{place} {} {}", at.0, at.1)].as_i64().is_some_and(|d| today - d < UNREACHED_DAYS);
+            all.retain(|(place, at, _)| !self.given_up.contains(&(place.clone(), *at)) && reachable(&isle, place) && !unreached(place, *at));
             // (the places in their round; what lies elsewhere, in a cave or a cabin, after them)
             all.sort_by_key(|(place, _, _)| ROUND.iter().position(|r| r == place).unwrap_or(ROUND.len()));
             self.left = Some(all);
@@ -275,6 +404,14 @@ impl Task for Gather {
                     // (no way there today: the turtle still bars the west, the bridge the dig site)
                     if let Some((place, at, _)) = self.target.take() {
                         crate::log_info!(LOG, "the walnut at {place} {at:?} is left: {why}");
+                        if why.starts_with("no route") || why.starts_with("no way") {
+                            let mut lately = ctx.mem.recall(UNREACHED).clone();
+                            if !lately.is_object() {
+                                lately = json!({});
+                            }
+                            lately[format!("{place} {} {}", at.0, at.1)] = json!(ctx.world.clock.days_played);
+                            ctx.mem.note(UNREACHED, lately);
+                        }
                         self.given_up.insert((place, at));
                     }
                     self.goto = None;
@@ -286,7 +423,7 @@ impl Task for Gather {
         let w = ctx.world;
         let here = w.player.location.clone();
         if self.target.is_none() {
-            let left = self.left.as_mut().expect("set above");
+            let Some(left) = self.left.as_mut() else { return Step::Wait(0.0) };
             left.retain(|(place, at, _)| !self.given_up.contains(&(place.clone(), *at)));
             // the nearest in the place the farmer stands in; else the first of another place
             let next = left.iter().filter(|(place, _, _)| *place == here).min_by_key(|(_, at, _)| distance(w.player.pos(), *at)).or(left.first()).cloned();
@@ -299,7 +436,7 @@ impl Task for Gather {
             self.tries = 0;
             self.swings = 0;
         }
-        let (place, at, buried) = self.target.clone().expect("set above");
+        let Some((place, at, buried)) = self.target.clone() else { return Step::Wait(0.0) };
         if here != place || distance(w.player.pos(), at) > 1 || w.player.pos() == at {
             self.goto = Some(GoTo::next_to(&place, at));
             return Step::Wait(0.0);
@@ -329,7 +466,10 @@ impl Task for Gather {
                 }
                 self.tries = 0;
                 ctx.maps.touch(&place);
-                return use_tool(slot.expect("checked above"), at);
+                if let Some(slot) = slot {
+                    return use_tool(slot, at);
+                }
+                return Step::Wait(0.0);
             }
         }
         self.tries += 1;
@@ -357,24 +497,35 @@ impl Task for Gather {
 /// The parrots paid, as many as the walnuts in hand (and, for the golden one, the gold) allow, in their order; each
 /// looked up afresh, since one built opens the next.
 pub struct Perches {
+    /// the game time (hhmm) to stop by
     until: i64,
+    /// the walk to the next perch
     goto: Option<GoTo>,
+    /// the perch being paid: (parrot, place, tile)
     target: Option<(String, String, Pos)>,
+    /// presses made on it
     presses: i64,
+    /// answers given to its question
     answered: i64,
+    /// looks left to wait for a building to begin
     settle: i64,
+    /// parrots paid
     paid: i64,
+    /// parrots given up on
     given_up: HashSet<String>,
     /// gold left in the purse beside the golden parrot's price
     spare: i64,
+    /// another parrot could be paid with what is left once the one in hand is: only then is its building waited for
+    chained: bool,
 }
 
 /// Looks waited after a parrot is paid, for its building to begin and the next to be let.
 const BUILD_LOOKS: i64 = 30;
 
 impl Perches {
+    /// The paying of the parrots until a game time (hhmm), keeping `spare` gold in the purse.
     pub fn new(until: i64, spare: i64) -> Perches {
-        Perches { until, goto: None, target: None, presses: 0, answered: 0, settle: 0, paid: 0, given_up: HashSet::new(), spare }
+        Perches { until, goto: None, target: None, presses: 0, answered: 0, settle: 0, paid: 0, given_up: HashSet::new(), spare, chained: false }
     }
 }
 
@@ -434,11 +585,16 @@ impl Task for Perches {
         }
         if self.target.is_none() {
             let Some(isle) = report(ctx) else { return Step::Fail("the island's report could not be had".to_string()) };
-            let (walnuts, found, golden) = (isle["walnuts"].int(), isle["found"].int(), isle["golden_parrot"].flag());
+            let (walnuts, found, golden) = (isle.walnuts, isle.found, isle.golden_parrot);
             let mut open: Vec<(String, String, Pos, i64)> = Vec::new();
-            for (place, v) in isle["places"].entries() {
-                for p in v["perches"].list().iter().filter(|p| p["state"].s() == "Idle" && p["available"].flag() && reachable(&isle, place)) {
-                    open.push((p["name"].text(), place.clone(), (p["x"].int(), p["y"].int()), p["nuts"].int()));
+            // (and every parrot still idle, let yet or not: one paid lets the next, the turtle's the farmhouse's)
+            let mut idle: Vec<(String, i64)> = Vec::new();
+            for (place, v) in &isle.places {
+                for p in v.perches.iter().filter(|p| p.idle) {
+                    idle.push((p.name.clone(), p.nuts));
+                }
+                for p in v.perches.iter().filter(|p| p.idle && p.available && reachable(&isle, place)) {
+                    open.push((p.name.clone(), place.clone(), p.at, p.nuts));
                 }
             }
             let purse = ctx.world.player.purse.max(ctx.world.player.money);
@@ -450,15 +606,25 @@ impl Task for Perches {
                 // (the golden parrot before the rest: its walnuts come overnight)
                 .min_by_key(|(name, _, _, _)| if name == GOLDEN { 0 } else { 1 + PERCH_ORDER.iter().position(|o| o == name).unwrap_or(PERCH_ORDER.len()) });
             let Some((name, place, at, nuts)) = pick.cloned() else {
-                crate::log_info!(LOG, "no parrot left to pay today: {walnuts} walnuts in hand, {found} found, {} paid ({} still idle)", self.paid, open.iter().map(|o| format!("{} {}", o.0, o.3)).collect::<Vec<_>>().join(", "));
+                crate::log_info!(
+                    LOG,
+                    "no parrot left to pay today: {walnuts} walnuts in hand, {found} found, {} paid ({} still idle)",
+                    self.paid,
+                    open.iter().map(|o| format!("{} {}", o.0, o.3)).collect::<Vec<_>>().join(", ")
+                );
                 return Step::Done;
             };
             crate::log_info!(LOG, "to the parrot of {name} at {place} {at:?} ({nuts} walnuts; {walnuts} in hand, {found} found)");
+            // (is there one more to pay after it, with the walnuts left? Then its building is waited for, as it may
+            // open the next; else the job ends with the payment. Thirty looks were stood through after every parrot,
+            // twenty minutes on its perch's tile, with nothing left to pay for)
+            let left = if name == GOLDEN { walnuts } else { walnuts - nuts };
+            self.chained = idle.iter().any(|(n, cost)| *n != name && n != GOLDEN && !self.given_up.contains(n) && *cost <= left);
             self.target = Some((name, place, at));
             self.presses = 0;
             self.answered = 0;
         }
-        let (name, place, at) = self.target.clone().expect("set above");
+        let Some((name, place, at)) = self.target.clone() else { return Step::Wait(0.0) };
         let w = ctx.world;
         // paid: the answer given (twice for the golden parrot, which asks "are you sure?")
         if self.answered >= if name == GOLDEN { 2 } else { 1 } {
@@ -466,6 +632,9 @@ impl Task for Perches {
             self.paid += 1;
             self.given_up.insert(name);
             self.target = None;
+            if !self.chained {
+                return Step::Done;
+            }
             self.settle = BUILD_LOOKS;
             return Step::Wait(0.5);
         }
@@ -486,8 +655,12 @@ impl Task for Perches {
 
 /// A day on the island: the boat, each job by its hour, the boat home whatever came of them.
 pub struct Trip {
+    /// the steps in order, each with the hour it is given up at
     steps: Vec<(Box<dyn Task>, Option<i64>)>,
+    /// a step failed, so the rest is skipped for the way home
     gave_up: bool,
+    /// when Willy's shop, the way to the boat, opens today (hhmm)
+    opens: i64,
 }
 
 impl Trip {
@@ -500,7 +673,13 @@ impl Trip {
         steps.extend(jobs.into_iter().map(|(t, until)| (t, Some(until))));
         // (home by a farm totem when one is carried, by the boat otherwise)
         steps.push((Box::new(volcano::Home::new()), None));
-        Trip { steps, gave_up: false }
+        Trip { steps, gave_up: false, opens: SHOP_OPENS }
+    }
+
+    /// Willy's shop opens at this hour today (eight once his letter has said so).
+    pub fn opening(mut self, opens: i64) -> Trip {
+        self.opens = opens;
+        self
     }
 }
 
@@ -515,6 +694,13 @@ impl Task for Trip {
 
     fn place(&self) -> Option<String> {
         Some("Beach".to_string())
+    }
+
+    /// (Willy's door, while the boat is still to be taken: the farm's own round is done before the walk there, and
+    /// the walk set off for when it ends at the door as it opens. Set out at half past six for a door that opens at
+    /// nine, the farmer stood at the beach's top every island morning and the chores were "too late" by evening)
+    fn not_before(&self) -> Option<i64> {
+        self.steps.iter().any(|(t, _)| t.name() == "take the boat to the island").then_some(self.opens)
     }
 
     fn fishes(&self) -> bool {

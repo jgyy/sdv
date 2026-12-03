@@ -9,23 +9,33 @@ use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::{Pos, World};
 
+/// Hay, the feed for the animals' trough (item id).
 pub const HAY: &str = "(O)178";
 /// What Robin asks for a coop: gold, wood, stone.
 pub const COOP_GOLD: i64 = 4000;
+/// Wood Robin asks for a coop.
 pub const COOP_WOOD: i64 = 300;
+/// Stone Robin asks for a coop.
 pub const COOP_STONE: i64 = 100;
 /// A chicken at Marnie's.
 pub const CHICKEN_PRICE: i64 = 800;
 /// What Robin asks for a barn, a cow at Marnie's and the pail she sells to milk it with.
 pub const BARN_GOLD: i64 = 6000;
+/// Wood Robin asks for a barn.
 pub const BARN_WOOD: i64 = 350;
+/// Stone Robin asks for a barn.
 pub const BARN_STONE: i64 = 150;
+/// What a cow costs at Marnie's, in gold.
 pub const COW_PRICE: i64 = 1500;
+/// The milk pail (tool id).
 pub const PAIL: &str = "(T)MilkPail";
+/// What the milk pail costs at Marnie's, in gold.
 pub const PAIL_PRICE: i64 = 1000;
+/// The shears (tool id).
 pub const SHEARS: &str = "(T)Shears";
 /// What a pig digs up out on the farm.
 pub const TRUFFLE: &str = "(O)430";
+/// What the shears cost at Marnie's, in gold.
 pub const SHEARS_PRICE: i64 = 1000;
 
 /// The tool that takes this animal's produce, for the ones that do not leave it lying.
@@ -46,18 +56,24 @@ pub fn milkable(kind: &str) -> bool {
 
 /// Walk to a counter (an action tile of the shop's location) and send one action there.
 pub struct AtCounter {
+    /// the shop whose counter is walked to
     shop: &'static Shop,
+    /// what the errand is called in the log
     label: String,
+    /// the bridge action sent at the counter
     action: &'static str,
+    /// what is sent with that action
     body: serde_json::Value,
     /// how many times it is sent
     times: i64,
+    /// the walk to the counter, while it lasts
     goto: Option<GoTo>,
     /// the gold one sending takes (0: not known)
     price: i64,
 }
 
 impl AtCounter {
+    /// Send `action` with `body` `times` times at the counter of the shop `shop_id`; none when the shop is unknown.
     pub fn new(shop_id: &str, label: &str, action: &'static str, body: serde_json::Value, times: i64) -> Option<AtCounter> {
         Some(AtCounter { shop: calendar::shop(shop_id)?, label: label.to_string(), action, body, times, goto: None, price: 0 })
     }
@@ -143,15 +159,20 @@ impl Task for AtCounter {
 /// The animals' round: in each building pet whoever has not been, pick up what lies on the floor and fill the trough
 /// with the hay carried; then open the doors from the farm.
 pub struct TendAnimals {
+    /// the buildings still to be tended, the one in hand first
     buildings: Vec<String>,
+    /// the walk to the next job, while it lasts
     goto: Option<GoTo>,
+    /// the trough of the building in hand has been filled
     fed: bool,
     /// tries per animal (by name) and per thing lying on the floor (by tile): animals walk about, so a try counted by
     /// tile never runs out
     tries: std::collections::HashMap<String, i64>,
     /// the job walked to or acted on last
     target: Option<String>,
+    /// open the animals' doors from the farm after the last building
     open_doors: bool,
+    /// the doors have been opened
     doors_sent: bool,
     /// when the farmer came into the building (game minutes)
     entered: Option<i64>,
@@ -164,7 +185,9 @@ pub struct TendAnimals {
 /// The auto-grabber: set down in a coop or a barn it takes the eggs, the milk and the wool by itself every morning,
 /// and the round has only to empty it (and pet, when there is time). What a building that has one is noted under.
 pub const GRABBER: &str = "(BC)165";
+/// The auto-grabber's name as an object standing in a building.
 const GRABBER_NAME: &str = "Auto-Grabber";
+/// The memory key that notes a building has an auto-grabber.
 pub fn grabber_key(building: &str) -> String {
     format!("grabber:{building}")
 }
@@ -174,7 +197,9 @@ const GRABBER_OFF_DOOR: i64 = 4;
 /// morning, and the round has only the grabber, the eggs lying about and the truffles left. What a building that has
 /// one is noted under.
 pub const PETTER: &str = "(BC)272";
+/// The auto-petter's name as an object standing in a building.
 const PETTER_NAME: &str = "Auto-Petter";
+/// The memory key that notes a building has an auto-petter.
 pub fn petter_key(building: &str) -> String {
     format!("petter:{building}")
 }
@@ -185,10 +210,13 @@ const ANIMAL_TRIES: i64 = 3;
 const BUILDING_MINUTES: i64 = 120;
 
 impl TendAnimals {
+    /// The round of these buildings, opening the doors at the end when `open_doors` is set.
     pub fn new(buildings: Vec<String>, open_doors: bool) -> TendAnimals {
         TendAnimals { buildings, goto: None, fed: false, tries: Default::default(), target: None, open_doors, doors_sent: false, entered: None, lid: 0, quick: false }
     }
 
+    /// What is left to do in the building here: animals to pet or milk, things lying about and full grabbers, with
+    /// their tiles.
     fn jobs(&self, w: &World) -> Vec<(Pos, String)> {
         let ready = |kind: &str| harvest_tool(kind).is_some_and(|t| w.slot_of(t).is_some());
         let animals = w.here.animals.iter().filter(|a| !a.petted && !self.quick || a.produce && ready(&a.kind)).map(|a| ((a.x, a.y), format!("animal {}", a.name)));
@@ -200,6 +228,7 @@ impl TendAnimals {
         animals.chain(eggs).chain(grabbers).filter(|(_, k)| self.tries.get(k).copied().unwrap_or(0) < ANIMAL_TRIES).collect()
     }
 
+    /// Finish the building at the front of the round and turn to the next.
     fn next_building(&mut self) {
         self.buildings.remove(0);
         self.fed = false;

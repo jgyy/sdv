@@ -3,20 +3,26 @@
 
 use crate::world::{Clock, Season};
 
+/// A festival or market: when and where it is, and the hours it runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Festival {
+    /// the festival's name
     pub name: &'static str,
+    /// the season it falls in
     pub season: Season,
     /// first and last day
     pub days: (i64, i64),
+    /// the location it is held in
     pub location: &'static str,
     /// hours the festival runs (hhmm); shops and villagers are away meanwhile
     pub open: i64,
+    /// the hhmm time it ends
     pub close: i64,
     /// the day ends when the festival does (the big festivals); otherwise it is a market the bot may just walk past
     pub ends_day: bool,
 }
 
+/// Every festival and market the bot knows of.
 pub const FESTIVALS: [Festival; 12] = [
     Festival { name: "Egg Festival", season: Season::Spring, days: (13, 13), location: "Town", open: 900, close: 1400, ends_day: true },
     Festival { name: "Desert Festival", season: Season::Spring, days: (15, 17), location: "Desert", open: 1000, close: 2400, ends_day: false },
@@ -56,21 +62,26 @@ pub fn festival_at(clock: &Clock, location: &str) -> bool {
     festivals_on(clock.season, clock.day).any(|f| (f.ends_day || f.name == "Night Market" || f.name == "Desert Festival") && f.location == location && clock.time < f.close)
 }
 
+/// A shop: where it is, how to open it and when it is open.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shop {
     /// the game's shop id (Data/Shops)
     pub id: &'static str,
+    /// the location it is in
     pub location: &'static str,
     /// the counter: action tiles whose action is one of these, or starts with one followed by a space
     pub counter: &'static [&'static str],
     /// the answer to give when the counter asks what the player wants ("" if it opens the shop at once)
     pub answer: &'static str,
+    /// the hhmm time it opens
     pub open: i64,
+    /// the hhmm time it shuts
     pub close: i64,
     /// weekdays it is closed (1 Monday .. 7 Sunday)
     pub closed: &'static [i64],
 }
 
+/// Every shop the bot knows of.
 pub const SHOPS: [Shop; 15] = [
     Shop { id: "SeedShop", location: "SeedShop", counter: &["Buy General"], answer: "", open: 900, close: 1700, closed: &[3] },
     // the backpack on Pierre's shelf: sold without Pierre
@@ -91,6 +102,7 @@ pub const SHOPS: [Shop; 15] = [
     Shop { id: "Sandy", location: "SandyHouse", counter: &["Buy SandyShop"], answer: "", open: 900, close: 2300, closed: &[] },
 ];
 
+/// The shop with this id.
 pub fn shop(id: &str) -> Option<&'static Shop> {
     SHOPS.iter().find(|s| s.id == id)
 }
@@ -124,6 +136,7 @@ impl Shop {
     }
 
     /// Minutes of opening left today.
+    #[cfg(test)]
     pub fn minutes_open_left(&self, clock: &Clock) -> i64 {
         if !self.open_at(clock) {
             return 0;
@@ -138,6 +151,7 @@ pub fn queen_of_sauce(clock: &Clock) -> bool {
 }
 
 /// The Traveling Cart is in the Forest on Fridays and Sundays (and during the Night Market).
+#[cfg(test)]
 pub fn traveling_cart(clock: &Clock) -> bool {
     matches!(clock.weekday(), 5 | 7) || (clock.season == Season::Winter && (15..=17).contains(&clock.day))
 }

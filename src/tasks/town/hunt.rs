@@ -9,6 +9,7 @@ use crate::nav::{Avoid, Distances};
 use crate::tasks::{busy, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::Pos;
 
+/// The log of the hunt errands.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.hunt");
 
 /// Looks with no monster in reach before the hunt is called off.
@@ -20,27 +21,37 @@ const TRIES: i64 = 6;
 /// Pieces of food the quarry mine is not gone into, or stayed in, without.
 const FOOD: i64 = 3;
 
+/// A hunt through one place: the nearest monster that can be reached is struck until none is left or the hour is up.
 pub struct Lair {
+    /// the place hunted through
     place: String,
+    /// the hour (hhmm) the hunt ends
     until: i64,
+    /// the walk to the next monster
     goto: Option<GoTo>,
     /// monsters' tiles that could not be walked up to
     skip: HashSet<Pos>,
+    /// looks with no monster in reach so far
     idle: i64,
+    /// blows struck so far
     pub blows: i64,
     /// the one kind gone after (any, when none is named)
     only: Option<&'static str>,
     /// tiles in the way that would not break, the one being struck and how often, and how many blows went on them
     hard: HashSet<Pos>,
+    /// the tile being struck and the blows struck at it
     trying: Option<(Pos, i64)>,
+    /// stones in the way broken so far
     broken: i64,
 }
 
 impl Lair {
+    /// A hunt through `place` until `until` (hhmm).
     pub fn new(place: &str, until: i64) -> Lair {
         Lair { place: place.to_string(), until, goto: None, skip: HashSet::new(), idle: 0, blows: 0, only: None, hard: HashSet::new(), trying: None, broken: 0 }
     }
 
+    /// Go only after monsters of this kind.
     pub fn only(mut self, kind: &'static str) -> Lair {
         self.only = Some(kind);
         self
@@ -174,7 +185,16 @@ impl Task for Lair {
                 // (none alive: over at once; some alive and out of reach: the flying ones come of themselves)
                 let foes: Vec<String> = ctx.world.here.monsters.iter().filter(|m| m.health > 0 && self.only.is_none_or(|n| m.name == n)).map(|m| format!("{} {:?}", m.name, (m.x, m.y))).collect();
                 if foes.is_empty() && self.idle > 2 || self.idle > IDLE {
-                    crate::log_info!(LOG, "nothing left to hunt in {} from {:?}: {} blows struck, {} stones broken, {} tiles in reach, out of reach {:?}", self.place, me, self.blows, self.broken, dist.reachable().count(), foes);
+                    crate::log_info!(
+                        LOG,
+                        "nothing left to hunt in {} from {:?}: {} blows struck, {} stones broken, {} tiles in reach, out of reach {:?}",
+                        self.place,
+                        me,
+                        self.blows,
+                        self.broken,
+                        dist.reachable().count(),
+                        foes
+                    );
                     return Step::Done;
                 }
                 Step::Wait(0.2)
@@ -189,21 +209,31 @@ impl Task for Lair {
 /// laid out and filled anew each time it is entered: in by the ladder in the Mines' east room, everything in it
 /// hunted down, out by the way up, and in again, until the hour.
 pub struct Quarry {
+    /// the hour (hhmm) the hunt ends
     until: i64,
+    /// the hunt on the floor in hand
     inner: Option<Lair>,
+    /// the walk to the ladder
     goto: Option<GoTo>,
+    /// whether the floor is being left
     leaving: bool,
+    /// times the floor has been entered
     pub entries: i64,
+    /// presses of the ladder so far
     presses: i64,
+    /// visits in a row that found the floor empty
     empty: i64,
+    /// blows struck on all the floors
     kills_at: i64,
 }
 
 /// The floor, and the ladder down to it in the Mines' east room (the game's own action tile).
 pub const QUARRY_MINE: &str = "UndergroundMine77377";
+/// The ladder down to the quarry mine, in the Mines' east room.
 const QUARRY_LADDER: Pos = (67, 9);
 
 impl Quarry {
+    /// A quarry hunt until `until` (hhmm).
     pub fn new(until: i64) -> Quarry {
         Quarry { until, inner: None, goto: None, leaving: false, entries: 0, presses: 0, empty: 0, kills_at: 0 }
     }
@@ -274,7 +304,17 @@ impl Task for Quarry {
         self.leaving = false;
         self.inner = None;
         if over || self.empty >= 2 {
-            crate::log_info!(LOG, "the quarry mine is left at {}: {} times in, {} blows struck (health {:.0}%, {} food, {} slots free, {} empty visits)", w.clock.time, self.entries, self.kills_at, health * 100.0, food, w.free_slots(), self.empty);
+            crate::log_info!(
+                LOG,
+                "the quarry mine is left at {}: {} times in, {} blows struck (health {:.0}%, {} food, {} slots free, {} empty visits)",
+                w.clock.time,
+                self.entries,
+                self.kills_at,
+                health * 100.0,
+                food,
+                w.free_slots(),
+                self.empty
+            );
             return Step::Done;
         }
         if let Some(goto) = self.goto.as_mut() {

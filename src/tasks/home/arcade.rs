@@ -4,13 +4,14 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::Pos;
 
+/// The log of the arcade errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.arcade");
 
+/// The Saloon, where the cabinet stands.
 pub const SALOON: &str = "Saloon";
 /// The Prairie King's cabinet in the Saloon.
 pub const MACHINE: Pos = (33, 17);
@@ -49,16 +50,25 @@ const QUIT_AGAIN: f64 = 3.0;
 /// begins; left alone, it holds the cabinet for good).
 const END_WAIT: f64 = 4.0;
 
+/// Play the Prairie King at the Saloon's cabinet with the bridge's autopilot until the machine lets go.
 pub struct Arcade {
     /// leave a game in which a life was lost (the run no longer counts for "without dying"); else play it out
     pub flawless_only: bool,
+    /// the walk to the cabinet
     goto: Option<GoTo>,
+    /// presses of the cabinet so far
     presses: i64,
+    /// whether the game has been seen running
     seen: bool,
+    /// real seconds (monotonic clock) when the first game of the visit was seen
     since: Option<f64>,
+    /// real seconds (monotonic clock) of the last state line logged
     reported: f64,
+    /// game overs seen this visit
     game_overs: i64,
+    /// whether the last look showed the game over
     was_over: bool,
+    /// whether the order to leave the machine has been sent
     quitting: bool,
     /// the autopilot has been told to play this session (whatever it was told before: a "leave" order outlives it)
     armed: bool,
@@ -68,29 +78,59 @@ pub struct Arcade {
     mapped: bool,
     /// games begun this visit, and the furthest wave reached
     attempts: i64,
+    /// the furthest wave reached
     best_wave: i64,
     /// the death cause last logged
     death_logged: String,
     /// when the order to leave was last sent, and when the end's cutscene was first seen
     quit_sent: f64,
+    /// when the end's cutscene was first seen
     end_seen: Option<f64>,
     /// when this game (of the visit's) was first seen up
     game_since: f64,
     /// the wave last seen, and when it began
     wave_seen: i64,
+    /// when the wave last seen began
     wave_began: f64,
     /// since when no monster has been on the field
     empty_since: Option<f64>,
     /// the cowboy's tile, the monsters' count and the wave last seen, and since when they have not changed
     standing: (i64, i64, i64, i64),
+    /// since when the cowboy's tile, the monsters and the wave have not changed
     standing_since: f64,
     /// when the farmer was last freed after the machine let go
     freed_at: f64,
 }
 
 impl Arcade {
+    /// The errand; with `flawless_only` a game with a life lost is left at once.
     pub fn new(flawless_only: bool) -> Arcade {
-        Arcade { flawless_only, goto: None, presses: 0, seen: false, since: None, reported: 0.0, game_overs: 0, was_over: false, quitting: false, armed: false, shut_at: None, mapped: false, attempts: 0, best_wave: 0, death_logged: String::new(), quit_sent: 0.0, end_seen: None, game_since: 0.0, wave_seen: -1, wave_began: 0.0, empty_since: None, standing: (-1, -1, -1, -1), standing_since: 0.0, freed_at: 0.0 }
+        Arcade {
+            flawless_only,
+            goto: None,
+            presses: 0,
+            seen: false,
+            since: None,
+            reported: 0.0,
+            game_overs: 0,
+            was_over: false,
+            quitting: false,
+            armed: false,
+            shut_at: None,
+            mapped: false,
+            attempts: 0,
+            best_wave: 0,
+            death_logged: String::new(),
+            quit_sent: 0.0,
+            end_seen: None,
+            game_since: 0.0,
+            wave_seen: -1,
+            wave_began: 0.0,
+            empty_since: None,
+            standing: (-1, -1, -1, -1),
+            standing_since: 0.0,
+            freed_at: 0.0,
+        }
     }
 }
 
@@ -123,19 +163,19 @@ impl Task for Arcade {
         let menu = ctx.world.menu.as_ref()?;
         // (a question still opening takes no clicked answer: six refusals in a row dropped the errand. The cabinet's
         // own question is answered by the bridge whatever its state)
-        if menu.raw["opening"].flag() && !menu.responses.iter().any(|r| r.key == "NewGame") {
+        if menu.opening && !menu.responses.iter().any(|r| r.key == "NewGame") {
             return Some(Step::Wait(0.2));
         }
         // (saved progress asks: continue, new game, exit. The saved game goes on when no life has been lost in it:
         // the game saves as each wave begins and keeps whether a life was lost, so a run without one that a visit
         // cut short is taken up again where it was. Otherwise a new game: a run with a life lost counts for nothing
         // "without dying")
-        let save = &ctx.world.arcade_save;
-        let resume = !save.is_null() && !save["died"].flag();
+        let save = ctx.world.arcade_save.as_ref();
+        let resume = save.is_some_and(|s| !s.died);
         let order: &[&str] = if resume { &["Continue", "NewGame", "Yes"] } else { &["NewGame", "Yes"] };
         let key = order.iter().find_map(|k| menu.responses.iter().find(|r| r.key == *k)).map(|r| r.key.clone())?;
-        if key == "Continue" {
-            crate::log_info!(LOG, "the saved game has lost no life (world {} wave {}, {} lives): going on with it", save["world"].int(), save["wave"].int(), save["lives"].int());
+        if let Some(s) = save.filter(|_| key == "Continue") {
+            crate::log_info!(LOG, "the saved game has lost no life (world {} wave {}, {} lives): going on with it", s.world, s.wave, s.lives);
         }
         crate::log_info!(LOG, "the cabinet asks: answering {key}");
         // (the game's own answer done by the bridge, not clicked: clicked, the box could stay half-open for good)
@@ -147,8 +187,7 @@ impl Task for Arcade {
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         let w = ctx.world;
-        let game = &w.minigame;
-        if !game.is_null() {
+        if let Some(game) = w.minigame.as_ref() {
             let now = crate::base::monotonic();
             let since = *self.since.get_or_insert(now);
             if !self.seen {
@@ -158,72 +197,82 @@ impl Task for Arcade {
             }
             if now - self.reported >= REPORT_EVERY {
                 self.reported = now;
-                let foes = game["foes"].strings();
+                let foes = game.foes.clone();
                 crate::log_info!(
                     LOG,
                     "world {} wave {}, lives {}, coins {}, lost {} (died {}), {} monsters: {} (at {},{}{})",
-                    game["world"].int(),
-                    game["wave"].int(),
-                    game["lives"].int(),
-                    game["coins"].int(),
-                    game["deaths"].int(),
-                    game["died"].flag(),
-                    game["monsters"].int(),
-                    game["doing"].s(),
-                    game["x"].int(),
-                    game["y"].int(),
-                    if foes.is_empty() { format!("; {}", game["phase"].s()) } else { format!("; {}", foes.join(", ")) }
+                    game.world,
+                    game.wave,
+                    game.lives,
+                    game.coins,
+                    game.deaths,
+                    game.died,
+                    game.monsters,
+                    game.doing.as_str(),
+                    game.x,
+                    game.y,
+                    if foes.is_empty() { format!("; {}", game.phase.as_str()) } else { format!("; {}", foes.join(", ")) }
                 );
                 // (a stand-off: the map as the machine shows it, once)
-                if game["doing"].s().contains("no clear line") && !self.mapped {
+                if game.doing.as_str().contains("no clear line") && !self.mapped {
                     self.mapped = true;
-                    crate::log_info!(LOG, "the map (P cowboy, M monsters, digits tile types; 0 1 5-9 walls, 7 stops bullets):\n{}", game["map"].strings().join("\n"));
+                    crate::log_info!(LOG, "the map (P cowboy, M monsters, digits tile types; 0 1 5-9 walls, 7 stops bullets):\n{}", game.map.clone().join("\n"));
                 }
             }
-            self.best_wave = self.best_wave.max(game["wave"].int());
-            let death = game["last_death"].text();
+            self.best_wave = self.best_wave.max(game.wave);
+            let death = game.last_death.clone();
             if !death.is_empty() && death != self.death_logged {
                 crate::log_info!(LOG, "a life lost: {death}");
                 self.death_logged = death;
             }
-            let over = game["game_over"].flag();
+            let over = game.game_over;
             if over && !self.was_over {
                 self.game_overs += 1;
                 crate::log_info!(LOG, "game over ({} of {GAME_OVERS})", self.game_overs);
             }
             self.was_over = over;
             let settled = now - self.game_since > SETTLE;
-            let lost = self.flawless_only && settled && game["died"].flag() && !game["the_end"].flag();
-            if game["wave"].int() != self.wave_seen {
-                self.wave_seen = game["wave"].int();
+            let lost = self.flawless_only && settled && game.died && !game.the_end;
+            if game.wave != self.wave_seen {
+                self.wave_seen = game.wave;
                 self.wave_began = now;
             }
             // (a run without a life lost is left only as a wave begins, just saved, or at the long cap)
-            let going_well = self.flawless_only && !game["died"].flag();
+            let going_well = self.flawless_only && !game.died;
             let just_saved = now - self.wave_began < JUST_SAVED && now - self.game_since > JUST_SAVED;
-            if game["monsters"].int() > 0 {
+            if game.monsters > 0 {
                 self.empty_since = None;
             }
             let empty_for = now - self.empty_since.get_or_insert(now).max(self.wave_began);
             if empty_for > EMPTY_STALL && !self.quitting {
-                crate::log_warning!(LOG, "no monster and no new wave for {empty_for:.0}s: the game is stuck ({}; {})", game["phase"].s(), game["sim"].s());
+                crate::log_warning!(LOG, "no monster and no new wave for {empty_for:.0}s: the game is stuck ({}; {})", game.phase.as_str(), game.sim.as_str());
             }
-            let standing = (game["x"].int(), game["y"].int(), game["monsters"].int(), game["wave"].int());
+            let standing = (game.x, game.y, game.monsters, game.wave);
             if standing != self.standing {
                 self.standing = standing;
                 self.standing_since = now;
             }
-            let standoff = now - self.standing_since > STANDOFF && game["monsters"].int() > 0;
+            let standoff = now - self.standing_since > STANDOFF && game.monsters > 0;
             if standoff && !self.quitting {
-                crate::log_warning!(LOG, "a stand-off: nothing has changed for {:.0}s ({})", now - self.standing_since, game["sim"].s());
+                crate::log_warning!(LOG, "a stand-off: nothing has changed for {:.0}s ({})", now - self.standing_since, game.sim.as_str());
             }
             let stalled = empty_for > EMPTY_STALL || standoff;
             let tired = self.game_overs >= GAME_OVERS || stalled || now - since > FLAWLESS_SESSION || now - since > SESSION && (!going_well || just_saved);
-            let ended = game["the_end"].flag() && now - *self.end_seen.get_or_insert(now) > END_WAIT;
+            let ended = game.the_end && now - *self.end_seen.get_or_insert(now) > END_WAIT;
             if (lost || tired || ended) && !self.quitting {
                 self.quitting = true;
                 self.quit_sent = now;
-                crate::log_info!(LOG, "leaving the machine ({})", if ended { "the game is won" } else if lost { "a life lost: this run cannot be flawless" } else { "enough for today" });
+                crate::log_info!(
+                    LOG,
+                    "leaving the machine ({})",
+                    if ended {
+                        "the game is won"
+                    } else if lost {
+                        "a life lost: this run cannot be flawless"
+                    } else {
+                        "enough for today"
+                    }
+                );
                 return Step::act("arcade", json!({"on": true, "quit": true}));
             }
             if self.quitting {
@@ -234,7 +283,7 @@ impl Task for Arcade {
                 }
                 return Step::Wait(0.5);
             }
-            if !self.armed || !game["on"].flag() {
+            if !self.armed || !game.on {
                 self.armed = true;
                 return Step::act("arcade", json!({"on": true, "quit": false}));
             }
@@ -311,6 +360,7 @@ impl Task for Arcade {
 
 /// Leave the cabinet: the autopilot told to press Exit until the machine lets go.
 pub struct LeaveArcade {
+    /// presses of the cabinet's exit so far
     tries: i64,
 }
 
@@ -324,7 +374,7 @@ impl Task for LeaveArcade {
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {
-        if ctx.world.minigame.is_null() {
+        if ctx.world.minigame.is_none() {
             return Step::Done;
         }
         self.tries += 1;
@@ -341,7 +391,7 @@ impl Task for LeaveArcade {
 /// An arcade game up with anything but the arcade's own task in hand (a task dropped by a watchdog, a restart): out
 /// of the cabinet first, or nothing else can be done.
 pub fn shut_in(world: &crate::world::World, current: Option<&dyn Task>) -> Option<Box<dyn Task>> {
-    if world.minigame.is_null() || current.is_some_and(|t| t.name() == "play the Prairie King" || t.name() == "leave the arcade cabinet") {
+    if world.minigame.is_none() || current.is_some_and(|t| t.name() == "play the Prairie King" || t.name() == "leave the arcade cabinet") {
         return None;
     }
     crate::log_info!(LOG, "at the arcade cabinet with {}: out of it first", current.map_or("nothing in hand".to_string(), |t| format!("\"{}\" in hand", t.name())));

@@ -3,10 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use serde_json::{json, Value};
 use sdvbot::bot::{Bot, BotArgs, SharedGame};
 use sdvbot::client::{Action, Game, GameUnavailable};
 use sdvbot::supervisor::{Cleanup, Host, Supervisor, SupervisorArgs};
+use serde_json::{json, Value};
 
 /// A game that answers only while it is "up", with the bridge build and the mods it was launched with.
 struct Switched(Rc<Machine>);

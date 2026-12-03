@@ -3,18 +3,20 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
 use crate::tasks::shop::Service;
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 
 /// Donate everything the museum still wants, then collect the rewards.
 pub struct Museum {
+    /// the walk to the museum, while it lasts
     goto: Option<GoTo>,
+    /// how far the visit has come: the donation, then the rewards
     stage: u8,
 }
 
 impl Museum {
+    /// A visit to the museum.
     pub fn new() -> Museum {
         Museum { goto: None, stage: 0 }
     }
@@ -77,11 +79,14 @@ impl Task for Museum {
 
 /// The first note in the Community Center cannot be read yet: looking at it is what brings the Wizard's letter.
 pub struct FirstNote {
+    /// the walk to the note, while it lasts
     goto: Option<GoTo>,
+    /// times the note has been looked at
     looked: i64,
 }
 
 impl FirstNote {
+    /// Look at the first note.
     pub fn new() -> FirstNote {
         FirstNote { goto: None, looked: 0 }
     }
@@ -160,14 +165,18 @@ pub const GEODE_PRICE: i64 = 25;
 
 /// Have Clint break the geodes carried: minerals for the museum.
 pub struct Geodes {
+    /// Clint's counter, where the geodes are handed over
     counter: Service,
     /// Clint's screen has come up
     open: bool,
+    /// the geodes are done with (or none can be broken)
     finished: bool,
+    /// looks spent waiting for Clint's screen to come up
     waited: i64,
 }
 
 impl Geodes {
+    /// Break the geodes carried at Clint's, if his counter can be found.
     pub fn new() -> Option<Geodes> {
         Some(Geodes { counter: Service::new("Geodes", "crack geodes", &["Process"])?, open: false, finished: false, waited: 0 })
     }
@@ -176,10 +185,10 @@ impl Geodes {
     fn crack(&mut self, ctx: &mut Ctx) -> Step {
         let w = ctx.world;
         let Some(menu) = w.menu.as_ref() else { return Step::Wait(0.2) };
-        if menu.raw["busy"].flag() {
+        if menu.busy {
             return Step::Wait(0.3);
         }
-        let held = menu.raw["held"].int() > 0;
+        let held = menu.held > 0;
         // (the golden coconuts first: one of them in a while holds the fossilized skull the field office waits
         // for, and behind thirty mystery boxes, with the pack filling up, their turn never came)
         let spared = troves_wanted(ctx.progress);
@@ -246,24 +255,32 @@ impl Task for Geodes {
 /// The Community Center's areas, by the game's area number.
 pub const AREAS: [&str; 7] = ["Pantry", "Crafts Room", "Fish Tank", "Boiler Room", "Vault", "Bulletin Board", "Abandoned Joja Mart"];
 
+/// The game's number for a Community Center area, by its name.
 pub fn area_number(name: &str) -> Option<usize> {
     AREAS.iter().position(|a| *a == name)
 }
 
 /// Put what is carried into the bundles of these areas.
 pub struct Bundles {
+    /// the areas still to fill, by the game's area number
     pub areas: Vec<usize>,
+    /// the walk to the area's note, while it lasts
     goto: Option<GoTo>,
+    /// the note has been clicked and its screen is expected
     opened: bool,
+    /// the carried items have been put into the area's bundles
     deposited: bool,
+    /// times the note has been clicked for this area
     tries: i64,
 }
 
 impl Bundles {
+    /// Fill the bundles of these areas, one after another.
     pub fn new(areas: Vec<usize>) -> Bundles {
         Bundles { areas, goto: None, opened: false, deposited: false, tries: 0 }
     }
 
+    /// Pass over the area at the front and turn to the next.
     fn next_area(&mut self) {
         if !self.areas.is_empty() {
             self.areas.remove(0);

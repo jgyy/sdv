@@ -5,8 +5,8 @@
 
 use crate::data::perfection::Progress;
 use crate::data::quests::{Ask, CARRY_IN, POKE};
-use crate::plan::activities::{Activity, Kind};
 use crate::data::GameData;
+use crate::plan::activities::{Activity, Kind};
 use crate::plan::keep::Keep;
 use crate::plan::milestones::{fetching, from_chest};
 use crate::tasks::craft::Craft;
@@ -24,6 +24,7 @@ const SHOPS: [(&str, i64, i64); 1] = [("AnimalShop", 900, 1600)];
 
 /// Gold at most for what a delivery asks, when a shop sells it; and the gold kept beside.
 const QUEST_BUY: i64 = 400;
+/// Gold kept in hand after buying what a delivery asks.
 const QUEST_BUY_SPARE: i64 = 150;
 /// The shops walked to for it: the town's own.
 const QUEST_SHOPS: [&str; 7] = ["Saloon", "SeedShop", "FishShop", "Blacksmith", "Carpenter", "AnimalShop", "Joja"];
@@ -77,7 +78,8 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                 // not at hand, but on a shelf in town (Evelyn's Joja Cola is the Saloon's for 75g): bought, and the
                 // journal's next look plans the delivery
                 let short = n - all.count(item);
-                let open = |shop: &str| QUEST_SHOPS.contains(&shop) && crate::data::calendar::shop(shop).is_some_and(|s| !s.closed.contains(&world.clock.weekday()) && world.clock.time < s.close - 100);
+                let open =
+                    |shop: &str| QUEST_SHOPS.contains(&shop) && crate::data::calendar::shop(shop).is_some_and(|s| !s.closed.contains(&world.clock.weekday()) && world.clock.time < s.close - 100);
                 let sold = data.objects.get(item).and_then(|o| o.shops.iter().filter(|(shop, price)| **price > 0 && open(shop)).min_by_key(|(shop, price)| (**price, (*shop).clone())));
                 if let Some((shop, price)) = sold.filter(|(_, price)| **price * short <= QUEST_BUY && world.player.money >= **price * short + QUEST_BUY_SPARE) {
                     out.extend(crate::tasks::shop::Shopping::new(shop, vec![crate::tasks::shop::Want::id(&format!("(O){item}"), short, price * short)]).map(|s| Box::new(s) as Box<dyn Task>));
@@ -133,7 +135,13 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             // "How To Win Friends": any gift to anyone
             Ask::Basic if q.id == FIRST_GIFT => {
                 let objects = all.items().filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && !log.kept().iter().any(|(k, _)| k == i.bare_id()));
-                let pairs = objects.flat_map(|i| progress.friends.iter().filter(|f| f.met && f.name != "Dwarf" && !unreachable(&f.name)).map(move |f| (data.social.taste(&f.name, &i.id, &data.objects), -i.price, f.name.clone(), i.bare_id().to_string())));
+                let pairs = objects.flat_map(|i| {
+                    progress
+                        .friends
+                        .iter()
+                        .filter(|f| f.met && f.name != "Dwarf" && !unreachable(&f.name))
+                        .map(move |f| (data.social.taste(&f.name, &i.id, &data.objects), -i.price, f.name.clone(), i.bare_id().to_string()))
+                });
                 if let Some((_, _, npc, item)) = pairs.filter(|(t, ..)| *t >= crate::data::social::Taste::Neutral).max() {
                     visits.push(Visit::quest(&npc, Some(item.clone()), &q.id));
                     needs.push((item, 1));
@@ -210,7 +218,8 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         // (Caroline's, for the solar panel, once the greenhouse stands full of ripe taro: before any other)
         // (and only when it asks for the crop that stands ripe: the board says which of the three it would be.
         // Taken unseen it asked for pineapples three times and ginger once, a month gone each time)
-        let caroline = crate::plan::goals::panel::wanted(progress) && log.available_orders.iter().any(|a| a == "Caroline") && crate::plan::goals::panel::can_fill(progress, &log.available_asks, world.clock.day);
+        let caroline =
+            crate::plan::goals::panel::wanted(progress) && log.available_orders.iter().any(|a| a == "Caroline") && crate::plan::goals::panel::can_fill(progress, &log.available_asks, world.clock.day);
         let unpaid = RECIPE_ORDERS.iter().filter(|k| !log.completed_orders.iter().any(|c| c == *k));
         // (the other orders that pay in a recipe are taken meanwhile: held back for hers, which asks for the ripe taro
         // one week in a dozen, the bobber, the bone mill, the crusher, the mini-obelisk and the farm computer all
@@ -256,7 +265,9 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
 const SWEETHEARTS: [&str; 12] = ["Emily", "Abigail", "Leah", "Penny", "Maru", "Haley", "Sam", "Sebastian", "Harvey", "Alex", "Elliott", "Shane"];
 /// Pierre's bouquet (sold once someone has eight hearts) and the Old Mariner's pendant.
 const BOUQUET: &str = "458";
+/// Gold Pierre asks for a bouquet.
 const BOUQUET_PRICE: i64 = 200;
+/// Item id of the Old Mariner's pendant.
 const PENDANT: &str = "460";
 
 /// Courting every bachelor and bachelorette: a bouquet for each as they reach eight hearts (one a day: each is then
@@ -267,7 +278,7 @@ fn courting(world: &World, data: &GameData, progress: &Progress, all: &World, ou
     if progress.friends.iter().any(|f| matches!(f.status.as_str(), "engaged" | "married")) {
         return;
     }
-    let reachable = |f: &&crate::data::perfection::Friend| f.met && !progress.unreachable.iter().any(|u| *u == f.name);
+    let reachable = |f: &&crate::data::perfection::Friend| f.met && !progress.unreachable.contains(&f.name);
     // a bouquet for the next one at eight hearts not yet dated
     if let Some(f) = SWEETHEARTS.iter().filter_map(|n| progress.friend(n)).filter(|f| f.points >= 2000 && f.status != "dating").filter(reachable).max_by_key(|f| f.points) {
         if all.count(BOUQUET) > 0 {
@@ -387,7 +398,7 @@ pub fn boost(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: 
                     continue;
                 }
                 let until = crate::world::time_of((crate::world::minutes_of(world.clock.time) + crate::plan::activities::FISHING_MINUTES).min(crate::world::minutes_of(2600)));
-                let places = data.fish.today_by_location(&[item.clone()], &world.clock, level, until);
+                let places = data.fish.today_by_location(std::slice::from_ref(&item), &world.clock, level, until);
                 lift(out, &|k| matches!(k, Kind::Fish(place) if places.get(place.as_str()).is_some_and(|f| !f.is_empty())));
             }
             Ask::Gather if MINED.contains(&item.as_str()) => {
@@ -480,7 +491,9 @@ pub fn rushed(progress: &Progress) -> bool {
 pub fn rush_kinds(progress: &Progress) -> Vec<&'static str> {
     // (in its last days, or behind the pace an afternoon's leftovers keep: fifty monsters in a week are seven a day
     // from the first day on)
-    let wants = |kind: &str, pace: i64| progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == kind && !ob.complete && (o.days_left <= ORDER_RUSH || ob.count - ob.done > o.days_left.max(1) * pace)));
+    let wants = |kind: &str, pace: i64| {
+        progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == kind && !ob.complete && (o.days_left <= ORDER_RUSH || ob.count - ob.done > o.days_left.max(1) * pace)))
+    };
     let mut kinds: Vec<&'static str> = [("SlayObjective", "mine", 5), ("FishObjective", "fish", 4)].into_iter().filter(|(kind, _, pace)| wants(kind, *pace)).map(|(_, block, _)| block).collect();
     // (Mr. Qi's floor of the Mines is every morning's first block from the day his order is taken: taken on a
     // Thursday it had one afternoon's try, to floor 117 of 120, and the three days left went on errands)
@@ -488,7 +501,9 @@ pub fn rush_kinds(progress: &Progress) -> Vec<&'static str> {
     // days into its week with the hunt left to whatever hours were over)
     // (and the Wizard's one prismatic slime, which shows itself on a floor in twenty: found only by walking many)
     let prismatic = |ob: &crate::data::quests::Objective| ob.kind == "SlayObjective" && ob.target.contains("Prismatic");
-    let stones = |ob: &crate::data::quests::Objective| prismatic(ob) || ob.kind == "CollectObjective" && (ob.count >= 500 && ob.tags.iter().any(|t| t.contains("stone")) || ob.tags.iter().any(|t| t.contains("bug_meat") || t.contains("bone")));
+    let stones = |ob: &crate::data::quests::Objective| {
+        prismatic(ob) || ob.kind == "CollectObjective" && (ob.count >= 500 && ob.tags.iter().any(|t| t.contains("stone")) || ob.tags.iter().any(|t| t.contains("bug_meat") || t.contains("bone")))
+    };
     if progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| (ob.kind == "ReachMineFloorObjective" || stones(ob)) && !ob.complete)) && !kinds.contains(&"mine") {
         kinds.push("mine");
     }
@@ -512,7 +527,8 @@ fn slayer(out: &mut Vec<Activity>, world: &World, progress: &Progress) {
     if out.iter().any(|a| matches!(a.kind, Kind::Mine { lift: Some(_), .. })) {
         return;
     }
-    let mut open: Vec<(i64, &str)> = SLAYER.iter().filter_map(|(key, name)| progress.monsters.iter().find(|m| m.key == *key && m.left() > 0).map(|m| (m.left() * 100 / m.count.max(1), *name))).collect();
+    let mut open: Vec<(i64, &str)> =
+        SLAYER.iter().filter_map(|(key, name)| progress.monsters.iter().find(|m| m.key == *key && m.left() > 0).map(|m| (m.left() * 100 / m.count.max(1), *name))).collect();
     open.sort_by_key(|(share, _)| -share);
     if let Some((_, name)) = open.get(world.clock.days_played.max(0) as usize % open.len().clamp(1, 3)) {
         hunt_worth(out, world, name, SLAYER_VALUE);
@@ -537,6 +553,8 @@ fn drops(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: &Pro
     }
 }
 
+/// Offer a hunt of the lair's monster in place of the plain Mines trip, worth this much, going down from the deepest
+/// stop of the elevator inside the lair.
 fn hunt_worth(out: &mut Vec<Activity>, world: &World, monster: &str, value: f64) {
     let Some((_, first, last)) = LAIRS.iter().find(|(name, ..)| monster.contains(name)) else { return };
     let down = world.player.deepest_mine;
@@ -552,7 +570,11 @@ fn hunt_worth(out: &mut Vec<Activity>, world: &World, monster: &str, value: f64)
     let stop = if down > *last { first / 5 * 5 + 5 * (world.clock.days_played % stops) } else { (down / 5 * 5).max(first / 5 * 5) };
     // (the ore in sight on those floors comes along: the field's sprinklers and the tools' next steps wait on iron,
     // and a hunt for the Wizard's ectoplasm walks the iron floors for days)
-    let kind = if down >= *first { Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: true, lift: Some(stop) } } else { Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None } };
+    let kind = if down >= *first {
+        Kind::Mine { target: ((last + 5) / 5 * 5).min(120), want_ore: true, lift: Some(stop) }
+    } else {
+        Kind::Mine { target: crate::plan::activities::mine_target(world), want_ore: false, lift: None }
+    };
     out.push(Activity { kind, value, hours: 4.0, from: 600, to: 2200 });
 }
 
@@ -569,7 +591,9 @@ const ORDER_DROPS: [(&str, &str); 2] = [("684", "Bug"), ("881", "Skeleton")];
 /// The day (counted from the first of the first spring) the town's special orders board opens
 /// (`SpecialOrder.IsSpecialOrdersBoardUnlocked`: 58 days played).
 const BOARD_OPENS: i64 = 58;
-const ORDER_CHOICE: [&str; 17] = ["Wizard", "Clint", "Robin2", "Demetrius2", "Demetrius", "Lewis", "Emily", "Linus", "Willy", "Gunther", "Robin", "Pierre", "Gus", "Pam", "Evelyn", "Wizard2", "Willy2"];
+/// The givers of special orders in the order they are taken.
+const ORDER_CHOICE: [&str; 17] =
+    ["Wizard", "Clint", "Robin2", "Demetrius2", "Demetrius", "Lewis", "Emily", "Linus", "Willy", "Gunther", "Robin", "Pierre", "Gus", "Pam", "Evelyn", "Wizard2", "Willy2"];
 /// What a ghost of the Mines leaves behind while the Wizard's order is open.
 const ECTOPLASM: &str = "875";
 /// The waters an order's kind of fish is caught in.
@@ -612,6 +636,7 @@ fn cook(world: &World, data: &GameData, progress: &Progress, storage: Option<&St
 
 /// Hay Marnie sells, for the fodder bundle.
 const HAY: &str = "178";
+/// Gold Marnie asks for one hay.
 const HAY_PRICE: i64 = 50;
 
 /// The Community Center: an area whose bundles are all done but never restored is restored; what a bundle wants that

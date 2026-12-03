@@ -15,44 +15,64 @@ use crate::tasks::town::Press;
 use crate::tasks::{Ctx, GoTo, Step, Task};
 use crate::world::World;
 
+/// The log of the submarine errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.town");
 
 /// The map that stands in the Beach's stead on the market's days, and the boat's own.
 pub const MARKET: &str = "BeachNightMarket";
+/// The boat's own map.
 pub const BOAT: &str = "Submarine";
 /// What a dive costs, and when the market opens.
 pub const FARE: i64 = 1000;
+/// The hour (hhmm) the market opens.
 pub const OPENS: i64 = 1700;
 /// The ride is begun by this hour or not at all (the evening's last errands are home ones).
 const BOARD_BY: i64 = 2000;
 /// Looks (half a game second each) the boat is given to sink and draw its curtain before the ride is called off, and
 /// walks out of a boat that has risen before the task gives up.
 const SINKING: i64 = 240;
+/// Walks out of a boat that has risen before the task gives up.
 const WAYS_OUT: i64 = 40;
 
+/// The stages of a ride.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
+    /// Walking on board.
     Board,
+    /// Pressing the lever to dive.
     Dive,
+    /// Fishing in the pool on the bottom.
     Fish,
+    /// Pressing the lever to rise.
     Rise,
+    /// Walking out of the boat.
     Leave,
 }
 
+/// One ride in the submarine, from the boarding to the way out.
 pub struct Ride {
+    /// where the ride has got to
     stage: Stage,
     /// the fish it dives for, and the hour the rod is put up
     wanted: Vec<String>,
+    /// the hour (hhmm) the rod is put up
     until: i64,
+    /// the lever press in hand
     press: Option<Press>,
+    /// the fishing on the bottom
     fishing: Option<Fishing>,
+    /// the walk in hand
     goto: Option<GoTo>,
+    /// looks spent in the stage in hand
     waited: i64,
+    /// walks out of the boat so far
     walks: i64,
+    /// casts of the rod so far
     casts: i64,
 }
 
 impl Ride {
+    /// A ride to fish for `wanted` until `until` (hhmm).
     pub fn new(wanted: Vec<String>, until: i64) -> Ride {
         Ride { stage: Stage::Board, wanted, until, press: None, fishing: None, goto: None, waited: 0, walks: 0, casts: 0 }
     }
@@ -75,6 +95,7 @@ impl Ride {
         }
     }
 
+    /// Go on to `stage` and start its count of looks afresh.
     fn to(&mut self, stage: Stage) -> Step {
         self.stage = stage;
         self.press = None;

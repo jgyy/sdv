@@ -53,7 +53,16 @@ impl Bot {
         // week's request, eaten at eighteen health in the volcano))
         let free = |i: &Item| !keep.for_quest(i) && (i.stack >= 2 || !self.progress.shipped.is_missing(&i.id)) && !spoken_for(i) && !keep.raccoons_want(i);
         let edible = |i: &&Item| i.edibility > 0 && i.kind == ItemKind::Object;
-        let cheap = |i: &&Item| i.price <= if hurt || below { crate::world::meal_price(p.purse.max(p.money)) } else if fuel_only { plan::FUEL_PRICE } else { SNACK_PRICE.max(crate::world::meal_price(p.purse.max(p.money)) / 10) };
+        let cheap = |i: &&Item| {
+            i.price
+                <= if hurt || below {
+                    crate::world::meal_price(p.purse.max(p.money))
+                } else if fuel_only {
+                    plan::FUEL_PRICE
+                } else {
+                    SNACK_PRICE.max(crate::world::meal_price(p.purse.max(p.money)) / 10)
+                }
+        };
         // hurt: what heals most; only tired: what is least missed
         let rank = |i: &&Item| if hurt { (i.edibility, -i.price) } else { (i.edibility * 100 / i.price.max(1), 0) };
         // (dying, whatever the price: but what nothing waits for first, and the rest only when there is nothing else)
@@ -70,7 +79,6 @@ impl Bot {
         Some(Step::act("eat", json!({"slot": food.slot})))
     }
 }
-
 
 /// Boots carried that are better than the pair worn (the Mines' chests give some away): put on at once. Every point
 /// of defence is a point off every blow taken.
@@ -142,4 +150,3 @@ impl Bot {
         Some(Step::act("use", json!({"slot": book.slot})))
     }
 }
-

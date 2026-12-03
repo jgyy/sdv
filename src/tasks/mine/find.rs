@@ -66,7 +66,12 @@ pub(super) fn next_node<'a>(w: &'a World, dist: &Distances, skip: &HashSet<Pos>,
 /// The monster nearest by the steps to it (or to beside it), of those not given up on: (steps, where it is).
 /// (`bounty`: the monster a quest asks for is hunted however tough.)
 pub(super) fn prey(w: &World, dist: &Distances, inert: &HashSet<Pos>, tough: i64, bounty: Option<&str>) -> Option<(i64, Pos)> {
-    w.here.monsters.iter().filter(|m| m.health > 0 && (m.health <= tough || bounty.is_some_and(|b| m.name.contains(b))) && !inert.contains(&(m.x, m.y))).filter_map(|m| dist.next_to((m.x, m.y)).or(dist.to((m.x, m.y))).map(|d| (d, (m.x, m.y)))).min()
+    w.here
+        .monsters
+        .iter()
+        .filter(|m| m.health > 0 && (m.health <= tough || bounty.is_some_and(|b| m.name.contains(b))) && !inert.contains(&(m.x, m.y)))
+        .filter_map(|m| dist.next_to((m.x, m.y)).or(dist.to((m.x, m.y))).map(|d| (d, (m.x, m.y))))
+        .min()
 }
 
 /// A boulder's tile that can be stood beside, the nearest.

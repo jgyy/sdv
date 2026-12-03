@@ -1,18 +1,20 @@
 //! Visiting villagers: walk up to each (they move about on their schedules), talk, and give the gift chosen for them.
 //! Whether a talk or a gift landed is read back from `/npcs` (talked today, gifted today).
 
-use crate::base::JsonExt;
 use crate::data::social::Taste;
 use crate::data::GameData;
 use crate::nav::travel::{self, Goal};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
-use crate::world::Pos;
+#[cfg(test)]
 use crate::world::item::bare;
 use crate::world::map::distance;
+use crate::world::Pos;
 use crate::world::{Item, World};
 
+/// A call on one villager: a talk and, perhaps, a gift.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Visit {
+    /// the villager's name
     pub npc: String,
     /// the bare id of the gift to give, if any
     pub gift: Option<String>,
@@ -22,10 +24,12 @@ pub struct Visit {
 }
 
 impl Visit {
+    /// A call on `npc` with this gift, if any.
     pub fn new(npc: &str, gift: Option<String>) -> Visit {
         Visit { npc: npc.to_string(), gift, quest: None }
     }
 
+    /// A call on `npc` to hand over `item` for the quest `id`.
     pub fn quest(npc: &str, item: Option<String>, id: &str) -> Visit {
         Visit { npc: npc.to_string(), gift: item, quest: Some(id.to_string()) }
     }
@@ -52,27 +56,44 @@ pub fn best_gift<'a>(world: &'a World, data: &GameData, npc: &str, kept: &dyn Fn
         .max_by_key(|(i, t)| (*t, -i.price))
 }
 
+/// A round of calls on villagers, nearest first, until a given hour.
 pub struct Social {
+    /// the calls still to make, the one in hand first
     pub visits: Vec<Visit>,
+    /// the hour (hhmm) the round ends
     pub until: i64,
+    /// the walk to the villager, while it lasts
     goto: Option<GoTo>,
+    /// tries at the villager in hand
     tries: i64,
+    /// the calls have been put in walking order
     sorted: bool,
+    /// talks that landed so far
     pub talks: i64,
+    /// gifts that landed so far
     pub gifts: i64,
     /// a quest's item and how many were carried at the last try of handing it over
     handing: Option<(String, i64)>,
 }
 
 impl Social {
+    /// A round of these visits until `until` (hhmm).
     pub fn new(visits: Vec<Visit>, until: i64) -> Social {
         Social { visits, until, goto: None, tries: 0, sorted: false, talks: 0, gifts: 0, handing: None }
     }
 
+    /// Drop the visit in hand, saying `why` in the log, and start on the next.
     fn next_visit(&mut self, why: &str, world: &World) {
         if !self.visits.is_empty() {
             let v = self.visits.remove(0);
-            crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "{}: {why} [{} {:?}, {} walks]", v.npc, world.player.location, world.player.pos(), self.goto.as_ref().map_or(0, |g| g.walks));
+            crate::log_info!(
+                crate::logging::Logger::new("sdvbot.social"),
+                "{}: {why} [{} {:?}, {} walks]",
+                v.npc,
+                world.player.location,
+                world.player.pos(),
+                self.goto.as_ref().map_or(0, |g| g.walks)
+            );
         }
         self.goto = None;
         self.tries = 0;
@@ -109,7 +130,13 @@ impl Social {
             let dear = self.visits.remove(n);
             self.visits.insert(0, dear);
         }
-        crate::log_info!(crate::logging::Logger::new("sdvbot.social"), "order: {} ({} steps, ~{} min walking)", self.visits.iter().map(|v| v.npc.as_str()).collect::<Vec<_>>().join(", "), steps, travel::minutes(steps));
+        crate::log_info!(
+            crate::logging::Logger::new("sdvbot.social"),
+            "order: {} ({} steps, ~{} min walking)",
+            self.visits.iter().map(|v| v.npc.as_str()).collect::<Vec<_>>().join(", "),
+            steps,
+            travel::minutes(steps)
+        );
     }
 }
 
@@ -159,15 +186,15 @@ impl Task for Social {
             Ok(v) => v,
             Err(e) => return Step::Fail(e.0),
         };
-        let me = npcs["npcs"].list().iter().find(|n| n["name"].s() == visit.npc).cloned().unwrap_or_default();
+        let me = npcs.get(&visit.npc).cloned().unwrap_or_default();
         // (the Dwarf's talk is gibberish without the translation guide: only the gift counts)
         // (but a first talk is what meets him, and nothing counts before that)
         let met = ctx.progress.friend(&visit.npc).is_some_and(|f| f.met);
-        let talked = me["talked_today"].flag() || (visit.npc == "Dwarf" && met && !ctx.world.player.has("dwarvish"));
+        let talked = me.talked_today || (visit.npc == "Dwarf" && met && !ctx.world.player.has("dwarvish"));
         // (the pendant is a proposal: never handed to one of the farmer's own sex, whoever chose it as a gift)
         let proposal = |g: &&String| crate::world::item::bare(g) == crate::plan::life::romance::PENDANT;
         let gift_slot = visit.gift.as_ref().filter(|g| !proposal(g) || crate::plan::goals::may_marry(ctx.progress, &visit.npc)).and_then(|g| ctx.world.slot_of(g));
-        let gift_due = gift_slot.is_some() && !me["gifted_today"].flag() && (me["gifts_week"].int() < 2 || me["birthday"].flag());
+        let gift_due = gift_slot.is_some() && !me.gifted_today && (me.gifts_week < 2 || me.birthday);
         if let Some(id) = visit.quest.clone() {
             // (asked at the start and after each try, not on the way)
             if self.goto.is_none() && !quest_open(ctx, &id) {
@@ -274,7 +301,7 @@ pub const PASSING_MINUTES: i64 = 30;
 
 /// A villager close by on the way who still wants today's talk, with the gift for them if a fitting one is carried:
 /// stopping costs a talk, where a visit later costs a walk. `npcs` is `/npcs`; `skip`: already stopped for today.
-pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfection::Progress, npcs: &serde_json::Value, skip: &std::collections::HashSet<String>) -> Option<Visit> {
+pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfection::Progress, npcs: &crate::world::Npcs, skip: &std::collections::HashSet<String>) -> Option<Visit> {
     let pos = world.player.pos();
     let mut near: Vec<&crate::world::Being> = world.here.npcs.iter().filter(|b| b.villager && distance((b.x, b.y), pos) <= PASSING && !skip.contains(&b.name)).collect();
     // (the one courted before anyone, then the nearest)
@@ -288,12 +315,12 @@ pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfect
         if b.name == "Robin" && world.here.farm {
             continue;
         }
-        let Some(me) = npcs["npcs"].list().iter().find(|n| n["name"].s() == b.name).cloned() else { continue };
-        if me["talked_today"].flag() {
+        let Some(me) = npcs.get(&b.name) else { continue };
+        if me.talked_today {
             continue;
         }
-        let bday = me["birthday"].flag();
-        let giftable = !me["gifted_today"].flag() && (me["gifts_week"].int() < 2 || bday);
+        let bday = me.birthday;
+        let giftable = !me.gifted_today && (me.gifts_week < 2 || bday);
         let gift = if giftable {
             let keep = crate::plan::keep::Keep::build(world, data, progress, true);
             best_gift(world, data, &b.name, &|i| {
@@ -316,6 +343,7 @@ pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfect
 }
 
 /// Is this a gift worth giving `npc` (loved or liked)?
+#[cfg(test)]
 pub fn worth_giving(data: &GameData, npc: &str, id: &str) -> bool {
     data.social.taste(npc, bare(id), &data.objects) >= Taste::Like
 }
@@ -330,7 +358,9 @@ mod tests {
     #[test]
     fn picks_a_loved_gift_and_keeps_what_is_kept() {
         let data = GameData {
-            objects: Objects::parse(&json!({"66": {"name": "Amethyst", "category": -2, "price": 100}, "24": {"name": "Parsnip", "category": -75, "price": 35}, "60": {"name": "Emerald", "category": -2, "price": 250}})),
+            objects: Objects::parse(
+                &json!({"66": {"name": "Amethyst", "category": -2, "price": 100}, "24": {"name": "Parsnip", "category": -75, "price": 35}, "60": {"name": "Emerald", "category": -2, "price": 250}}),
+            ),
             social: Tastes::parse(&json!({"Abigail": {}}), &json!({"Universal_Like": "-2 -75", "Abigail": "/66/"})),
             ..GameData::default()
         };

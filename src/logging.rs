@@ -15,17 +15,24 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 
+/// How serious a record is (Python's logging levels, by number).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Level {
+    /// Every action and look.
     Debug = 10,
+    /// What the bot plans and does.
     Info = 20,
+    /// Something went wrong, and the bot goes on.
     Warning = 30,
+    /// Something failed.
     Error = 40,
+    /// The bot cannot go on.
     Critical = 50,
 }
 
 impl Level {
+    /// The level's name as a log line shows it (`INFO`).
     pub fn name(self) -> &'static str {
         match self {
             Level::Debug => "DEBUG",
@@ -37,10 +44,14 @@ impl Level {
     }
 }
 
+/// One record logged: by which logger, how serious, and what.
 #[derive(Clone, Debug)]
 pub struct Record {
+    /// The logger's name (`sdvbot.isle`).
     pub logger: &'static str,
+    /// How serious it is.
     pub level: Level,
+    /// What it says.
     pub message: String,
 }
 
@@ -51,20 +62,28 @@ impl Record {
     }
 }
 
+/// A named logger (`sdvbot.fish`): records go to the handlers [`configure`] set.
 pub struct Logger {
+    /// The name its records carry.
     pub name: &'static str,
 }
 
 /// A file that is renamed to `.1` (older ones to `.2` ...) when it passes `max_bytes`, keeping `backups` old files.
 pub struct RotatingFile {
+    /// the file written to
     path: PathBuf,
+    /// the size at which it is rotated (0: never)
     max_bytes: u64,
+    /// how many old files are kept
     backups: usize,
+    /// the open file, when it could be opened
     file: Option<File>,
+    /// the bytes written to it so far
     size: u64,
 }
 
 impl RotatingFile {
+    /// A rotating file at `path` (its folder made if need be), opened for appending.
     pub fn new(path: impl Into<PathBuf>, max_bytes: u64, backups: usize) -> std::io::Result<Self> {
         let path = path.into();
         if let Some(dir) = path.parent() {
@@ -75,10 +94,12 @@ impl RotatingFile {
         Ok(RotatingFile { path, max_bytes, backups, file: Some(file), size })
     }
 
+    /// The path of the nth old file.
     fn numbered(&self, n: usize) -> PathBuf {
         PathBuf::from(format!("{}.{}", self.path.display(), n))
     }
 
+    /// Close the file and move each file to the next number, dropping the oldest.
     fn rotate(&mut self) {
         self.file = None;
         if self.backups > 0 {
@@ -93,6 +114,7 @@ impl RotatingFile {
         self.size = 0;
     }
 
+    /// Write a line, rotating the file first if it would pass the size limit.
     fn write_line(&mut self, line: &str) {
         if self.max_bytes > 0 && self.size > 0 && self.size + line.len() as u64 + 1 >= self.max_bytes {
             self.rotate();
@@ -105,21 +127,30 @@ impl RotatingFile {
     }
 }
 
+/// Where a handler writes.
 pub enum Sink {
+    /// The terminal's error stream.
     Stderr,
+    /// The terminal's output.
     Stdout,
+    /// A file, rotated by size.
     File(RotatingFile),
 }
 
 /// Where records go and how a line looks. `format` knows `%(asctime)s`, `%(levelname)s`, `%(name)s` and `%(message)s`,
 /// and `%(datetime)s`: the time without its milliseconds (the time to the second).
 pub struct Handler {
+    /// Where its lines go.
     pub sink: Sink,
+    /// The least level it writes.
     pub level: Level,
+    /// How a line looks (see above).
     pub format: String,
 }
 
+/// The handlers every record is offered to.
 static HANDLERS: Mutex<Vec<Handler>> = Mutex::new(Vec::new());
+/// The level of loggers that have none of their own.
 static ROOT_LEVEL: AtomicU8 = AtomicU8::new(Level::Warning as u8);
 
 thread_local! {
@@ -127,6 +158,7 @@ thread_local! {
     static CAPTURE: RefCell<Vec<Vec<Record>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// A log line's look unless told otherwise: time, level, logger, message.
 pub const DEFAULT_FORMAT: &str = "%(asctime)s %(levelname)s %(name)s: %(message)s";
 
 /// The level below which nothing is logged, and the handlers (replacing any there were).
@@ -159,6 +191,7 @@ pub fn asctime() -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02},{:03}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, now.subsec_millis())
 }
 
+/// Log a record (unless its level is off on this thread or below every handler's).
 pub fn emit(logger: &'static str, level: Level, message: String) {
     if level as u8 <= DISABLED.with(|d| d.get()) {
         return;
@@ -212,8 +245,11 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<Record>) {
             CAPTURE.with(|c| {
                 let mut c = c.borrow_mut();
                 if c.len() > 1 {
-                    let top = c.pop().unwrap();
-                    c.last_mut().unwrap().extend(top);
+                    if let Some(top) = c.pop() {
+                        if let Some(under) = c.last_mut() {
+                            under.extend(top);
+                        }
+                    }
                 }
             });
         }
@@ -233,36 +269,44 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<Record>) {
 }
 
 impl Logger {
+    /// A logger with this name.
     pub const fn new(name: &'static str) -> Self {
         Logger { name }
     }
 
+    /// Would a record at `level` go anywhere?
     #[inline]
     pub fn enabled(&self, level: Level) -> bool {
         enabled(level)
     }
 
+    /// Log `message` at `level`.
     pub fn log(&self, level: Level, message: String) {
         emit(self.name, level, message);
     }
 
+    /// Log at [`Level::Debug`].
     pub fn debug(&self, message: impl Into<String>) {
         emit(self.name, Level::Debug, message.into());
     }
 
+    /// Log at [`Level::Info`].
     pub fn info(&self, message: impl Into<String>) {
         emit(self.name, Level::Info, message.into());
     }
 
+    /// Log at [`Level::Warning`].
     pub fn warning(&self, message: impl Into<String>) {
         emit(self.name, Level::Warning, message.into());
     }
 
+    /// Log at [`Level::Error`].
     pub fn error(&self, message: impl Into<String>) {
         emit(self.name, Level::Error, message.into());
     }
 }
 
+/// Log a `format!` message at a level through a logger, building it only when it would be written.
 #[macro_export]
 macro_rules! log_at {
     ($level:expr, $logger:expr, $($arg:tt)+) => {
@@ -272,21 +316,25 @@ macro_rules! log_at {
     };
 }
 
+/// [`log_at!`] at debug.
 #[macro_export]
 macro_rules! log_debug {
     ($logger:expr, $($arg:tt)+) => { $crate::log_at!($crate::logging::Level::Debug, $logger, $($arg)+) };
 }
 
+/// [`log_at!`] at info.
 #[macro_export]
 macro_rules! log_info {
     ($logger:expr, $($arg:tt)+) => { $crate::log_at!($crate::logging::Level::Info, $logger, $($arg)+) };
 }
 
+/// [`log_at!`] at warning.
 #[macro_export]
 macro_rules! log_warning {
     ($logger:expr, $($arg:tt)+) => { $crate::log_at!($crate::logging::Level::Warning, $logger, $($arg)+) };
 }
 
+/// [`log_at!`] at error.
 #[macro_export]
 macro_rules! log_error {
     ($logger:expr, $($arg:tt)+) => { $crate::log_at!($crate::logging::Level::Error, $logger, $($arg)+) };

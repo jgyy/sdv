@@ -9,8 +9,10 @@ use crate::nav::Avoid;
 use crate::tasks::{Ctx, GoTo, Step, Task};
 use crate::world::{Fest, Item, Pos, World};
 
+/// The log of the Luau errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.luau");
 
+/// What the errand is called.
 pub const LUAU: &str = "bring the farm's best to the Luau's soup";
 /// The festival as the game names it.
 pub const ID: &str = "festival_summer11";
@@ -27,16 +29,24 @@ pub fn pick(w: &World) -> Option<&Item> {
     w.items().filter(|i| fit(i)).max_by_key(|i| i.price)
 }
 
+/// A day at the Luau: a good thing into the soup, then the mayor's tasting.
 pub struct Luau {
+    /// the festival's calendar entry
     festival: &'static Festival,
+    /// the walk onto the festival's ground
     goto: Option<GoTo>,
+    /// looks at the festival so far
     looks: i64,
+    /// whether the soup has its share (or there was nothing to add)
     added: bool,
+    /// times the mayor has been clicked
     asked: i64,
+    /// whether the festival has been left
     left: bool,
 }
 
 impl Luau {
+    /// The Luau errand for the festival `festival`.
     pub fn new(festival: &'static Festival) -> Luau {
         Luau { festival, goto: None, looks: 0, added: false, asked: 0, left: false }
     }
@@ -62,6 +72,7 @@ impl Luau {
         }
     }
 
+    /// One look at the festival: answer the menu in front of the farmer, add to the pot, or go to the mayor.
     fn festival(&mut self, ctx: &mut Ctx, fest: &Fest) -> Step {
         let w = ctx.world;
         self.looks += 1;

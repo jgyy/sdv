@@ -7,10 +7,12 @@ use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
 use crate::world::Pos;
 
+/// The log of the Joja form errand.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.joja");
 
 /// Morris's counter: the tile that asks about membership, the form and the theater.
 pub const COUNTER: Pos = (21, 25);
+/// The JojaMart, where Morris's counter is.
 pub const STORE: &str = "JojaMart";
 /// The hour the store's door is unlocked.
 const OPENS: i64 = 900;
@@ -21,15 +23,22 @@ const SETTLE: i64 = 6;
 
 /// Buy one project off the form: 0 bus, 1 minecarts, 2 bridge, 3 greenhouse, 4 panning.
 pub struct JojaForm {
+    /// the form's button for the project
     button: i64,
+    /// the project's price in gold
     price: i64,
+    /// the walk to the counter
     goto: Option<GoTo>,
+    /// presses of the counter so far
     presses: i64,
+    /// whether the purchase has been made
     bought: bool,
+    /// looks spent waiting for the form to shut after the purchase
     settled: i64,
 }
 
 impl JojaForm {
+    /// The errand to buy the project of form button `button` for `price` gold.
     pub fn new(button: i64, price: i64) -> JojaForm {
         JojaForm { button, price, goto: None, presses: 0, bought: false, settled: 0 }
     }

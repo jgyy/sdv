@@ -9,9 +9,9 @@ use crate::data::calendar::{self, Shop};
 use crate::data::perfection::Progress;
 use crate::data::GameData;
 use crate::learn::Knobs;
+use crate::plan::keep::Keep;
 use crate::tasks::farm::FREE_TILES;
 use crate::tasks::plot;
-use crate::plan::keep::Keep;
 use crate::tasks::shop::{Shopping, Want};
 use crate::tasks::upkeep::Tidy;
 use crate::tasks::{Ctx, Memory, Sequence, Step, Task};
@@ -35,9 +35,11 @@ pub const SOWING_DAYS: i64 = 5;
 const HAND_MOST: f64 = 60.0;
 /// What a crop must earn a day, a tile, to be worth watering by hand, once the farmer fishes at this level.
 const HAND_WORTH: f64 = 12.0;
+/// Fishing level from which tiles are watered by hand only if the crop is worth it.
 const HAND_SKILL: i64 = 5;
 /// Crops on a trellis planted at most (for a bundle; they take corners of the plot).
 pub const TRELLIS_MOST: i64 = 2;
+/// Grape vines planted on trellises for a bundle.
 const RAISIN_VINES: i64 = 6;
 /// Plants sown over what the odds of a gold star ask for, for a bundle of gold-starred crops.
 const STAR_MARGIN: f64 = 1.6;
@@ -94,13 +96,16 @@ pub fn free_tiles(world: &World, plot_tiles: &[Pos]) -> usize {
 /// Buy seeds for the plot tiles the morning's chores saw standing empty. (They are planted when the farmer is next
 /// home, in the evening at the latest: the walk back to plant at once cut the town's errands in two.)
 pub struct SeedRun {
+    /// the walk to buy the seeds, once begun
     inner: Option<Sequence>,
+    /// the seed shop
     shop: &'static Shop,
     /// what to keep when making room for the packets
     keep: Keep,
 }
 
 impl SeedRun {
+    /// Begin a seed run, when the seed shop is known.
     pub fn new(keep: Keep) -> Option<SeedRun> {
         Some(SeedRun { inner: None, shop: calendar::shop("SeedShop")?, keep })
     }
@@ -162,11 +167,16 @@ pub const SOWN_A_DAY: usize = 240;
 /// crop grown for money only a patch. Two hundred and forty seeds a day were the whole morning and the whole evening
 /// of every day of a spring, on a farm with three and a half million gold and a museum to dig for.
 const SOWN_RICH: usize = 40;
+/// Gold at which a farm has all it will ever spend.
 const RICH_ENOUGH: i64 = 2_000_000;
 
 /// Seeds for so many bare tiles are bought, and so much ground broken ahead of them, in a day.
 pub fn sown_a_day(world: &World) -> usize {
-    if world.player.purse.max(world.player.money) >= RICH_ENOUGH { SOWN_RICH } else { SOWN_A_DAY }
+    if world.player.purse.max(world.player.money) >= RICH_ENOUGH {
+        SOWN_RICH
+    } else {
+        SOWN_A_DAY
+    }
 }
 /// Planting goes on until then.
 pub const LAST_PLANTING: i64 = 2330;
@@ -204,8 +214,11 @@ pub fn sample_tiles(world: &World, data: &GameData, progress: &Progress) -> usiz
 /// A crop to fill tiles with: what its seed costs, what a tile of it earns a day, and the most tiles it may take.
 #[derive(Clone, Copy, Debug)]
 struct Choice {
+    /// gold a seed costs
     price: i64,
+    /// gold a tile of the crop earns a day
     a_day: f64,
+    /// tiles of the crop that can be had at most
     most: i64,
 }
 
@@ -217,7 +230,12 @@ fn mix(choices: &[Choice], tiles: i64, gold: i64) -> Vec<(usize, i64)> {
         for x in 0..=tiles.min(a.most).min(gold / a.price) {
             let (room, left) = (tiles - x, gold - x * a.price);
             // the tiles and gold left over go to the one other crop that makes the most of them
-            let other = choices.iter().enumerate().filter(|(j, _)| *j != i).map(|(j, b)| (j, room.min(b.most).min(left / b.price))).max_by(|p, q| (p.1 as f64 * choices[p.0].a_day).total_cmp(&(q.1 as f64 * choices[q.0].a_day)));
+            let other = choices
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(j, b)| (j, room.min(b.most).min(left / b.price)))
+                .max_by(|p, q| (p.1 as f64 * choices[p.0].a_day).total_cmp(&(q.1 as f64 * choices[q.0].a_day)));
             let (j, y) = other.unwrap_or((i, 0));
             let earns = x as f64 * a.a_day + y as f64 * choices[j].a_day;
             if earns > best.0 {
@@ -281,7 +299,14 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
     let poly = |harvest: &str| progress.crops_shipped.get(harvest).map_or(0, |n| if *n < crate::plan::goals::honours::POLYCULTURE { crate::plan::goals::honours::POLYCULTURE + 3 - n } else { 0 });
     // (and grapes while no raisins were ever shipped: five of them dried are the bin's, and the vine is fall's)
     let raisins = |harvest: &str| harvest == "398" && progress.shipped.is_missing("Raisins");
-    let needed = |harvest: &str| raisins(harvest) || progress.shipped.is_missing(harvest) || bundle_wants.contains_key(harvest) || dish_wants.iter().any(|d| d == harvest) || quest_wants.iter().any(|q| q == harvest) || poly(harvest) > 0;
+    let needed = |harvest: &str| {
+        raisins(harvest)
+            || progress.shipped.is_missing(harvest)
+            || bundle_wants.contains_key(harvest)
+            || dish_wants.iter().any(|d| d == harvest)
+            || quest_wants.iter().any(|q| q == harvest)
+            || poly(harvest) > 0
+    };
     let mut out = Vec::new();
     let mut left = budget;
     // a few of each crop something still needs
@@ -325,7 +350,13 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
         // gold-starred crops took two thirds of a first summer's purse, and left ten tiles of the crop that pays)
         let wanted = if poor && price > CHEAP_SEED { 1 } else { wanted };
         // (six vines while the raisins wait: two gave four grapes a fall, and the villagers were given those)
-        let wanted = if raisins(&crop.harvest) { RAISIN_VINES } else if crop.trellis { wanted.min(TRELLIS_MOST) } else { wanted };
+        let wanted = if raisins(&crop.harvest) {
+            RAISIN_VINES
+        } else if crop.trellis {
+            wanted.min(TRELLIS_MOST)
+        } else {
+            wanted
+        };
         let n = wanted.min(left / price);
         if n > 0 {
             out.push(Want::id(&format!("(O){}", crop.seed), n, n * price));
@@ -363,6 +394,67 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
         }
     }
     out
+}
+
+/// Tufts of grass on the farm, as its map shows them.
+pub fn farm_grass(farm: &Grid) -> i64 {
+    let mut n = 0;
+    for y in 0..farm.h {
+        for x in 0..farm.w {
+            if farm.at(x, y) == crate::world::map::Tile::Grass {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Where the clearing notes what it had to leave standing (a [`FarmRest`]).
+pub const FARM_REST: &str = "farm_rest";
+
+/// What the last clearing of the farm had to leave standing, and with which tools (kept under [`FARM_REST`]).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FarmRest {
+    /// the pieces of junk left
+    pub left: i64,
+    /// the axe's upgrade level then (-1: none)
+    pub axe: i64,
+    /// the pickaxe's upgrade level then (-1: none)
+    pub pick: i64,
+    /// the day it was noted
+    pub day: i64,
+}
+/// Days the note of what could not be cleared stands before the farm is looked over again.
+const REST_DAYS: i64 = 7;
+
+/// The farm's junk, all of it: weeds, stones, twigs, grass, the wild trees whatever their age (a tapped one is no
+/// junk), and the big stumps, logs and boulders (four tiles each).
+pub fn farm_junk(farm: &Grid) -> i64 {
+    use crate::world::map::Tile;
+    let mut n = 0;
+    let mut clumps = 0;
+    for y in 0..farm.h {
+        for x in 0..farm.w {
+            match farm.at(x, y) {
+                Tile::Weed | Tile::Stone | Tile::Twig | Tile::Grass | Tile::Sprout | Tile::Tree => n += 1,
+                Tile::Clump => clumps += 1,
+                _ => {}
+            }
+        }
+    }
+    n + clumps / 4
+}
+
+/// The farm's junk as the day's planning sees it: (the first count, what can be cleared now). What the last clearing
+/// had to leave (a boulder waiting for a better pickaxe, the trees kept for the tappers) is not counted again until
+/// the tools are better or a week has gone by.
+pub fn junk_now(mem: &Memory, w: &World) -> (i64, i64) {
+    let junk = mem.recall("farm_junk").as_i64().unwrap_or(0);
+    let level = |t: crate::world::Tool| w.tool(t).map_or(-1, |i| i.level);
+    let stands = |r: &FarmRest| r.axe == level(crate::world::Tool::Axe) && r.pick == level(crate::world::Tool::Pickaxe) && mem.day - r.day < REST_DAYS;
+    let left = mem.recall_as::<FarmRest>(FARM_REST).filter(stands).map_or(0, |r| r.left);
+    (mem.recall("farm_junk_start").as_i64().unwrap_or(0), (junk - left).max(0))
 }
 
 #[cfg(test)]

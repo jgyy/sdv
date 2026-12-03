@@ -12,25 +12,36 @@ use crate::nav::{Avoid, Distances};
 use crate::tasks::{busy, interact, use_tool, Ctx, GoTo, Step, Task};
 use crate::world::{Pos, Tool};
 
+/// The log of the greenhouse errands.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.glass");
 
+/// The greenhouse, as a place.
 pub const PLACE: &str = "Greenhouse";
-/// Where the sprinklers stand (each waters the five by five round it), what they are, and what is sown.
+/// Where the sprinklers stand (each waters the five by five round it).
 pub const SPRINKLERS: [Pos; 6] = [(6, 12), (11, 12), (15, 12), (6, 17), (11, 17), (15, 17)];
+/// The iridium sprinkler's id.
 pub const SPRINKLER: &str = "(O)645";
+/// The taro tuber's id (the seed).
 pub const TUBER: &str = "(O)831";
+/// The taro root's id (the crop).
 pub const TARO: &str = "830";
 
 /// A bed kept sown with one crop: where, its corners, its sprinklers, the seed and what it bears.
 #[derive(Clone, Copy)]
 pub struct Bed {
+    /// the place the bed is in
     pub place: &'static str,
     /// (the place errands count it at: the farm for the greenhouse)
     pub by: &'static str,
+    /// the bed's corners: left, top, right, bottom tile
     pub rect: (i64, i64, i64, i64),
+    /// the tiles the sprinklers stand on
     pub sprinklers: &'static [Pos],
+    /// the seed's id
     pub seed: &'static str,
+    /// the crop's id
     pub crop: &'static str,
+    /// what the errand is called, in a phrase
     pub what: &'static str,
 }
 
@@ -39,42 +50,63 @@ pub const TARO_BED: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 10, 15, 19),
 /// Ten tiles by five of the island farm's ground, of pineapples (they bear again every week, all year: two dozen
 /// plants picked four times fill the same order).
 pub const PINE_SEED: &str = "(O)833";
+/// The pineapple's id (the crop).
 pub const PINEAPPLE: &str = "832";
+/// Where the island field's sprinklers stand.
 pub const PINE_SPRINKLERS: [Pos; 2] = [(78, 46), (83, 46)];
-pub const PINE_BED: Bed = Bed { place: "IslandWest", by: "IslandWest", rect: (76, 44, 85, 48), sprinklers: &PINE_SPRINKLERS, seed: PINE_SEED, crop: PINEAPPLE, what: "the island's field with pineapples" };
+/// The island farm's field of pineapples.
+pub const PINE_BED: Bed =
+    Bed { place: "IslandWest", by: "IslandWest", rect: (76, 44, 85, 48), sprinklers: &PINE_SPRINKLERS, seed: PINE_SEED, crop: PINEAPPLE, what: "the island's field with pineapples" };
 /// The island field's bed again, sown with starfruit where the pineapples leave it room: the Junimo huts' makings
 /// (nine each), grown there in any season.
 pub const STAR_BED: Bed = Bed { place: "IslandWest", by: "IslandWest", rect: PINE_BED.rect, sprinklers: &PINE_SPRINKLERS, seed: "(O)486", crop: "268", what: "the island's field with starfruit" };
 /// The greenhouse bed's lower five rows (its three lower sprinklers water them), of strawberries: grown out of their
 /// spring for the raccoons' dried strawberries, the bin and "Polyculture" (an Egg Festival's packets lay in a chest).
 pub const BERRY_SPRINKLERS: [Pos; 3] = [(6, 17), (11, 17), (15, 17)];
+/// The strawberry seed's id.
 pub const BERRY_SEED: &str = "(O)745";
+/// The strawberry's id (the crop).
 pub const STRAWBERRY: &str = "400";
+/// The greenhouse bed's lower rows, of strawberries.
 pub const BERRY_BED: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 15, 15, 19), sprinklers: &BERRY_SPRINKLERS, seed: BERRY_SEED, crop: STRAWBERRY, what: "the greenhouse with strawberries" };
 /// The greenhouse bed's upper five rows (its three upper sprinklers water them, once iridium ones stand), of ancient
 /// fruit: the farm's best crop (550 gold a week a plant, planted once), and under the glass it bears all year. One
 /// seed comes with the museum's ancient seed; the seed makers make more of the fruit.
 pub const ANCIENT_SPRINKLERS: [Pos; 3] = [(6, 12), (11, 12), (15, 12)];
+/// The greenhouse bed's upper rows, of ancient fruit.
 pub const ANCIENT_BED: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 10, 15, 14), sprinklers: &ANCIENT_SPRINKLERS, seed: "(O)499", crop: "454", what: "the greenhouse's ancient fruit" };
+/// The whole of the greenhouse's bed of ancient fruit, its lower rows too, while no strawberries or taro want them:
+/// fifty-seven more plants, a fruit a week each. (The lower rows stood bare for years.)
+pub const ANCIENT_FULL: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 10, 15, 19), sprinklers: &SPRINKLERS, seed: "(O)499", crop: "454", what: "the greenhouse's ancient fruit" };
 /// Where the ancient fruit plants standing under the glass are counted (as the last tending found them).
 pub const ANCIENT_KEY: &str = "ancient_glass";
 /// Tries at one tile before it is left.
 const TRIES: i64 = 4;
 
+/// What a visit to a bed is for.
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
+    /// Sowing.
     Sow,
+    /// Reaping.
     Reap,
     /// sow what is carried, water what is dry, pick what is ripe
     Tend,
 }
 
+/// One visit to a bed: sow it, reap it or tend it.
 pub struct Glass {
+    /// the bed
     bed: Bed,
+    /// what the visit is for
     mode: Mode,
+    /// the walk to the tile in hand
     goto: Option<GoTo>,
+    /// tries at each tile so far
     tries: HashMap<Pos, i64>,
+    /// tiles given up
     skip: HashSet<Pos>,
+    /// tiles worked so far (planted, watered or picked)
     pub done: i64,
     /// plants picked at most (a few of a bed kept standing ripe for an order: one for the bin, one for a dish)
     most: Option<i64>,
@@ -83,6 +115,7 @@ pub struct Glass {
 }
 
 impl Glass {
+    /// A sowing of the bed.
     pub fn sow(bed: Bed) -> Glass {
         Glass { bed, mode: Mode::Sow, goto: None, tries: HashMap::new(), skip: HashSet::new(), done: 0, most: None, note: None }
     }
@@ -99,6 +132,7 @@ impl Glass {
         self
     }
 
+    /// A reaping of the bed: every ripe plant picked.
     pub fn reap(bed: Bed) -> Glass {
         Glass { mode: Mode::Reap, ..Glass::sow(bed) }
     }
@@ -109,6 +143,7 @@ impl Glass {
     }
 }
 
+/// The tiles of the bed that are not sprinklers.
 fn tiles(bed: Bed) -> impl Iterator<Item = Pos> {
     (bed.rect.1..=bed.rect.3).flat_map(move |y| (bed.rect.0..=bed.rect.2).map(move |x| (x, y))).filter(move |p| !bed.sprinklers.contains(p))
 }
@@ -202,7 +237,15 @@ impl Task for Glass {
             let w = ctx.world;
             let sown = w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.harvest == crop)).count();
             let ripe = w.here.dirt.iter().filter(|d| d.crop.as_ref().is_some_and(|c| c.harvest == crop && c.ready)).count();
-            crate::log_info!(LOG, "{}: {} tiles worked; standing now {sown} plants ({ripe} ripe), {} of the seed and {} of the crop carried, {} tiles left alone", self.name(), self.done, w.count(seed), w.count(crop), self.skip.len());
+            crate::log_info!(
+                LOG,
+                "{}: {} tiles worked; standing now {sown} plants ({ripe} ripe), {} of the seed and {} of the crop carried, {} tiles left alone",
+                self.name(),
+                self.done,
+                w.count(seed),
+                w.count(crop),
+                self.skip.len()
+            );
             if let (Mode::Sow, Some(key), true) = (self.mode, self.note, self.done > 0) {
                 ctx.mem.note(key, serde_json::json!(ctx.world.clock.days_played));
             }
@@ -236,11 +279,14 @@ impl Task for Glass {
 /// Fill the watering can at the farm's nearest water, when it is under half full (a bed under the glass with no
 /// sprinklers is watered by hand, and in winter nothing else on the farm needs the can: it stood empty).
 pub struct FillCan {
+    /// the walk to the water
     goto: Option<GoTo>,
+    /// tries at the water so far
     tries: i64,
 }
 
 impl FillCan {
+    /// The errand with no tries yet.
     pub fn new() -> FillCan {
         FillCan { goto: None, tries: 0 }
     }

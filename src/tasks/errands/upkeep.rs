@@ -3,13 +3,11 @@
 
 use serde_json::json;
 
-use crate::base::JsonExt;
-
+use crate::data::recipes::Recipe;
 use crate::nav::{Avoid, Distances};
 use crate::plan::keep::{Keep, CHEST_CROWDED, CHEST_SLOTS, ROOM};
 use crate::tasks::{busy, interact, Ctx, GoTo, Step, Task};
 use crate::world::map::distance;
-use crate::data::recipes::Recipe;
 use crate::world::{Grid, Pos, Storage, World};
 
 /// Picks inventory slots for a job (what to store).
@@ -17,6 +15,8 @@ pub type Picker = Box<dyn Fn(&World) -> Vec<i64>>;
 /// Picks (slot, how many) to ship.
 pub type Seller = Box<dyn Fn(&World) -> Vec<(i64, i64)>>;
 
+/// Step the walk in hand, starting one with `target` when there is none: none once it has arrived, else the step
+/// to take.
 fn walk(goto: &mut Option<GoTo>, ctx: &mut Ctx, target: impl FnOnce() -> GoTo) -> Option<Step> {
     let g = goto.get_or_insert_with(target);
     match g.step(ctx) {
@@ -30,12 +30,16 @@ fn walk(goto: &mut Option<GoTo>, ctx: &mut Ctx, target: impl FnOnce() -> GoTo) -
 
 /// Ship what `pick` chooses through the farm's shipping bin.
 pub struct Ship {
+    /// chooses what to ship: slot and count
     pick: Seller,
+    /// the walk to the bin, while it lasts
     goto: Option<GoTo>,
+    /// the shipping was sent
     sent: bool,
 }
 
 impl Ship {
+    /// Ship what `pick` chooses.
     pub fn new(pick: Seller) -> Ship {
         Ship { pick, goto: None, sent: false }
     }
@@ -75,14 +79,18 @@ impl Task for Ship {
 
 /// Walk to the bed and sleep.
 pub struct Sleep {
+    /// the walk to the bed, while it lasts
     goto: Option<GoTo>,
+    /// times the bed has been asked for sleep
     asked: i64,
+    /// no way to the bed was found: sleep anywhere at home
     bed_unreachable: bool,
     /// walks home that failed
     lost: i64,
 }
 
 impl Sleep {
+    /// Go to bed.
     pub fn new() -> Sleep {
         Sleep { goto: None, asked: 0, bed_unreachable: false, lost: 0 }
     }
@@ -172,11 +180,14 @@ pub const LATE_ENOUGH_TO_PASS_OUT: i64 = 2400;
 
 /// Read the letters in the mailbox (their items and recipes are taken when each letter closes).
 pub struct Mailbox {
+    /// the walk to the mailbox, while it lasts
     goto: Option<GoTo>,
+    /// times the mailbox has been opened
     opened: i64,
 }
 
 impl Mailbox {
+    /// Read the mail.
     pub fn new() -> Mailbox {
         Mailbox { goto: None, opened: 0 }
     }
@@ -224,12 +235,16 @@ pub const WATCHED: &str = "tv_watched";
 /// Watch the Queen of Sauce (a new recipe on Sundays, a repeat on Wednesdays): stand near the television, switch it on,
 /// choose the channel and let the show run.
 pub struct WatchTv {
+    /// the walk to the television, while it lasts
     goto: Option<GoTo>,
+    /// times the television was switched on
     sent: i64,
+    /// the show has been chosen
     answered: bool,
 }
 
 impl WatchTv {
+    /// Watch the Queen of Sauce.
     pub fn new() -> WatchTv {
         WatchTv { goto: None, sent: 0, answered: false }
     }
@@ -244,12 +259,7 @@ impl Default for WatchTv {
 /// The floor tile within two steps of the television that is nearest.
 fn viewing_spot(grid: &Grid, tv: Pos, from: Pos) -> Option<Pos> {
     let dist = Distances::new(grid, from, &Avoid::none());
-    (-2..=2)
-        .flat_map(|dx| (-2..=2).map(move |dy| (tv.0 + dx, tv.1 + dy)))
-        .filter(|p| distance(*p, tv) <= 2)
-        .filter_map(|p| dist.to(p).map(|d| (d, p)))
-        .min()
-        .map(|(_, p)| p)
+    (-2..=2).flat_map(|dx| (-2..=2).map(move |dy| (tv.0 + dx, tv.1 + dy))).filter(|p| distance(*p, tv) <= 2).filter_map(|p| dist.to(p).map(|d| (d, p))).min().map(|(_, p)| p)
 }
 
 impl Task for WatchTv {
@@ -305,13 +315,18 @@ impl Task for WatchTv {
 
 /// Put the slots `pick` chooses into the chest at `at` on the farm.
 pub struct Store {
+    /// the chest's tile
     pub at: Pos,
+    /// chooses what to store: the backpack slots
     pick: Picker,
+    /// the walk to the chest, while it lasts
     goto: Option<GoTo>,
+    /// the storing was sent
     sent: bool,
 }
 
 impl Store {
+    /// Put what `pick` chooses into the chest at `at`.
     pub fn new(at: Pos, pick: Picker) -> Store {
         Store { at, pick, goto: None, sent: false }
     }
@@ -346,11 +361,14 @@ impl Task for Store {
 
 /// Walk somewhere (to set off an event there) and wait out what happens.
 pub struct Visit {
+    /// the walk to make
     goto: GoTo,
+    /// what the errand is called in the log
     label: String,
 }
 
 impl Visit {
+    /// Walk by `goto` and call the errand `label`.
     pub fn new(label: &str, goto: GoTo) -> Visit {
         Visit { goto, label: label.to_string() }
     }
@@ -379,14 +397,18 @@ pub const POOL: (&str, Pos) = ("BathHouse_Pool", (12, 15));
 /// A soak in the bathhouse's pool: standing still in its water gives back energy and health, a point of each ten times
 /// a second. (The way there opens on the third of the first summer.)
 pub struct Soak {
+    /// the walk to the pool, while it lasts
     goto: Option<GoTo>,
+    /// the hour (hhmm) the soak ends at the latest
     until: i64,
     /// energy and health when the farmer stepped in
     before: Option<(f64, i64)>,
+    /// energy and health gained so far
     gained: i64,
 }
 
 impl Soak {
+    /// Soak in the pool until `until` (hhmm) or until strength and health are full.
     pub fn new(until: i64) -> Soak {
         Soak { goto: None, until, before: None, gained: 0 }
     }
@@ -431,19 +453,23 @@ impl Task for Soak {
 /// The farm's storage chest: the one remembered if it stands, else any chest on the farm.
 pub fn farm_chest(ctx: &mut Ctx) -> Option<Pos> {
     let chests = ctx.game.chests().ok()?;
-    let on_farm: Vec<Pos> = chests["chests"].list().iter().filter(|c| c["location"].s() == "Farm").map(|c| (c["x"].int(), c["y"].int())).collect();
-    let remembered = crate::tasks::plot::from_json(&json!([ctx.mem.recall("chest")])).first().copied();
+    let on_farm: Vec<Pos> = crate::world::Storage::parse(&chests).map(|s| s.chests).unwrap_or_default();
+    let remembered = ctx.mem.recall_as::<Pos>("chest");
     remembered.filter(|p| on_farm.contains(p)).or_else(|| on_farm.first().copied())
 }
 
 /// Throw away what a crowded chest need not hold.
 struct ClearChest {
+    /// the chest's tile
     at: Pos,
+    /// the walk to the chest, while it lasts
     goto: Option<GoTo>,
+    /// the throwing away was sent
     sent: bool,
 }
 
 impl ClearChest {
+    /// Throw away the junk the crowded chest holds.
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if self.sent {
             return Step::Done;
@@ -462,9 +488,13 @@ impl ClearChest {
     }
 }
 
+/// The part of the tidying in hand.
 enum Stage {
+    /// throwing away what a crowded chest need not hold
     Clear(ClearChest),
+    /// shipping what is to be sold
     Ship(Ship),
+    /// putting things in a chest
     Store(Store),
 }
 
@@ -472,14 +502,23 @@ enum Stage {
 /// spared), then put what is wanted least soon in the chest. In the evening everything to be sold is shipped even when
 /// there is room.
 pub struct Tidy {
+    /// what to throw away, sell and keep
     keep: Keep,
+    /// the evening's round: everything to be sold is shipped
     evening: bool,
+    /// the part in hand
     stage: Option<Stage>,
+    /// the farm's chest, once looked for (none inside: no chest stands)
     chest: Option<Option<Pos>>,
+    /// times junk has been thrown away
     trashes: i64,
+    /// free slots in the backpack when the errand began
     start_free: Option<i64>,
+    /// free slots in the backpack at the last look
     free: i64,
+    /// the shipping is done and the storing begun
     stored: bool,
+    /// the crowded chests have been looked over
     cleared: bool,
     /// chests still to put things in: (chest, backpack slots)
     stores: Vec<(Pos, Vec<i64>)>,
@@ -488,6 +527,7 @@ pub struct Tidy {
 }
 
 impl Tidy {
+    /// Tidy the backpack with this `keep`, as the evening's round when `evening` is set.
     pub fn new(keep: Keep, evening: bool) -> Tidy {
         Tidy { keep, evening, stage: None, chest: None, trashes: 0, start_free: None, free: 0, stored: false, cleared: false, stores: Vec::new(), room: None }
     }
@@ -501,6 +541,7 @@ impl Tidy {
 }
 
 impl Tidy {
+    /// Begin putting things in the next chest on the list, if there is one.
     fn next_store(&mut self) {
         self.stage = self.stores.pop().map(|(at, slots)| Stage::Store(Store::new(at, Box::new(move |_| slots.clone()))));
     }
@@ -546,7 +587,13 @@ impl Task for Tidy {
         // on the bait carried was walked home for from the town square, an hour each way, and Willy had shut. At home
         // the bin and the chest are a few steps off, and the usual room is made)
         let home = crate::world::at_home(&ctx.world.player.location);
-        let room = self.room.unwrap_or(if self.evening { ROOM + 2 } else if home { ROOM } else { 1 });
+        let room = self.room.unwrap_or(if self.evening {
+            ROOM + 2
+        } else if home {
+            ROOM
+        } else {
+            1
+        });
         if self.stage.is_none() && !self.stored {
             if !self.evening && ctx.world.free_slots() >= room {
                 return Step::Done;
@@ -627,21 +674,27 @@ fn packed_today(ctx: &Ctx) -> Vec<String> {
     ctx.mem.today.iter().filter_map(|k| k.strip_prefix("packed:")).map(str::to_string).collect()
 }
 
+/// Is the item in this slot among those packed this morning?
 fn is_packed(w: &World, slot: i64, packed: &[String]) -> bool {
     w.items().any(|i| i.slot == slot && packed.iter().any(|p| i.is(p) || p.parse::<i64>().is_ok_and(|c| c < 0 && c == i.category)))
 }
 
 /// Take things out of the storage chest: (qualified id, how many).
 pub struct Withdraw {
+    /// the chest's tile
     pub at: Pos,
+    /// qualified item id and how many of each to take
     pub items: Vec<(String, i64)>,
+    /// the walk to the chest, while it lasts
     goto: Option<GoTo>,
+    /// the taking was sent
     pub sent: bool,
     /// the best of each thing is taken (a bundle's gold-starred crops), not the plainest
     pub best: bool,
 }
 
 impl Withdraw {
+    /// Take `items` out of the chest at `at`.
     pub fn new(at: Pos, items: Vec<(String, i64)>) -> Withdraw {
         Withdraw { at, items, goto: None, sent: false, best: false }
     }
@@ -699,10 +752,13 @@ pub fn shortfall(world: &World, storage: &Storage, needs: &[(String, i64)]) -> V
 /// Fetch from the chest what an errand needs. What to take is worked out when it runs, not when the day was planned:
 /// making room may have put things away since.
 pub struct Fetch {
+    /// what is needed: bare item id or negative category, and how many
     needs: Vec<(String, i64)>,
+    /// the withdrawal in hand, from one chest at a time
     inner: Option<Withdraw>,
     /// what follows goes ahead without it when there is no room
     optional: bool,
+    /// chests visited so far
     passes: i64,
     /// only when the farmer is at home as it begins: no walk back to the chest from wherever the day has got to
     at_home: bool,
@@ -710,10 +766,12 @@ pub struct Fetch {
     best: bool,
     /// room being made in a full pack before the fetch (once): the least wanted things go into the chests
     tidy: Option<Box<Tidy>>,
+    /// room in the backpack has been made once already
     tidied: bool,
 }
 
 impl Fetch {
+    /// A fetch of `needs` that fails when the chests fall short.
     pub fn new(needs: Vec<(String, i64)>) -> Fetch {
         Fetch { needs, inner: None, optional: false, passes: 0, at_home: false, best: false, tidy: None, tidied: false }
     }
@@ -821,7 +879,14 @@ impl Task for Fetch {
         match self.inner.as_mut().map_or(Step::Done, |w| w.step(ctx)) {
             Step::Done if self.passes < FETCH_PASSES => {
                 if let Some(w) = self.inner.as_ref().filter(|w| !w.sent) {
-                    crate::log_info!(crate::logging::Logger::new("sdvbot.fetch"), "pass {} ended without reaching the chest at {:?} (now at {} {:?})", self.passes, w.at, ctx.world.player.location, ctx.world.player.pos());
+                    crate::log_info!(
+                        crate::logging::Logger::new("sdvbot.fetch"),
+                        "pass {} ended without reaching the chest at {:?} (now at {} {:?})",
+                        self.passes,
+                        w.at,
+                        ctx.world.player.location,
+                        ctx.world.player.pos()
+                    );
                 }
                 self.inner = None;
                 Step::Wait(0.0)

@@ -21,15 +21,18 @@ pub use route::{Link, WorldGraph};
 pub struct Avoid(pub HashSet<Pos>);
 
 impl Avoid {
+    /// No tiles to avoid.
     pub fn none() -> Self {
         Avoid::default()
     }
 
+    /// Whether this tile is to be avoided.
     pub fn contains(&self, p: Pos) -> bool {
         self.0.contains(&p)
     }
 }
 
+/// Whether a tile may be walked on: passable and not avoided (or the goal, when a warp).
 fn walkable(grid: &Grid, avoid: &Avoid, p: Pos, goal: Pos) -> bool {
     // a warp at the map's edge may sit on a tile the grid marks blocked: it can still be the goal
     (p == goal && grid.warp_at(p.0, p.1).is_some()) || (grid.passable(p.0, p.1) && !avoid.contains(p))
@@ -141,6 +144,7 @@ pub fn shortcut(grid: &Grid, from: Pos, to: Pos, beside: bool, avoid: &Avoid, cl
     clean.is_none_or(|c| cost + margin < c).then_some((walk, debris, cost))
 }
 
+/// The cheapest way to `to` (or next to it) that cuts debris, when each piece costs `clearing` steps: the walk up to the first piece, its tile and the cost.
 fn clear_at_cost(grid: &Grid, from: Pos, to: Pos, beside: bool, avoid: &Avoid, clearing: i64, fell: &dyn Fn(Pos) -> bool) -> Option<(Vec<Pos>, Pos, i64)> {
     let cuttable = |p: Pos| grid.at(p.0, p.1).debris() || (grid.at(p.0, p.1) == Tile::Tree && fell(p));
     let mut open = BinaryHeap::from([Reverse((0i64, from))]);
@@ -206,11 +210,12 @@ pub fn path_next_to(grid: &Grid, from: Pos, target: Pos, avoid: &Avoid) -> Optio
 /// Walking distances from one tile to every tile it can reach (breadth first).
 #[derive(Clone, Debug)]
 pub struct Distances {
-    pub from: Pos,
+    /// steps to each reachable tile
     steps: HashMap<Pos, i64>,
 }
 
 impl Distances {
+    /// Walking distances from `from` to every tile it can reach, keeping off the tiles to avoid.
     pub fn new(grid: &Grid, from: Pos, avoid: &Avoid) -> Distances {
         let mut steps = HashMap::new();
         steps.insert(from, 0);
@@ -225,7 +230,7 @@ impl Distances {
                 queue.push_back(next);
             }
         }
-        Distances { from, steps }
+        Distances { steps }
     }
 
     /// Steps to a tile, if it can be reached.
@@ -247,12 +252,14 @@ impl Distances {
         targets.into_iter().filter_map(|t| self.next_to(pos(t)).map(|d| (t, d))).min_by_key(|(_, d)| *d)
     }
 
+    /// Every reachable tile with its steps.
     pub fn reachable(&self) -> impl Iterator<Item = (&Pos, &i64)> {
         self.steps.iter()
     }
 }
 
 /// Order targets for a walk that visits them all, greedily nearest-first from `start`.
+#[cfg(test)]
 pub fn tour(start: Pos, mut targets: Vec<Pos>) -> Vec<Pos> {
     let mut out = Vec::with_capacity(targets.len());
     let mut at = start;
@@ -269,15 +276,7 @@ mod tests {
     use super::*;
 
     fn grid() -> Grid {
-        Grid::from_rows("Test", &[
-            "##########",
-            "#........#",
-            "#.######.#",
-            "#.#....#.#",
-            "#.#.SS.#.#",
-            "#...SS...#",
-            "##########",
-        ])
+        Grid::from_rows("Test", &["##########", "#........#", "#.######.#", "#.#....#.#", "#.#.SS.#.#", "#...SS...#", "##########"])
     }
 
     #[test]

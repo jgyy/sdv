@@ -1,0 +1,6 @@
+# The toolchain this repository is built and checked with (rustup reads this; a system Rust of the same version
+# serves as well).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
