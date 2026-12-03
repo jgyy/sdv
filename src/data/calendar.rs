@@ -82,7 +82,7 @@ pub struct Shop {
 }
 
 /// Every shop the bot knows of.
-pub const SHOPS: [Shop; 15] = [
+pub const SHOPS: [Shop; 16] = [
     Shop { id: "SeedShop", location: "SeedShop", counter: &["Buy General"], answer: "", open: 900, close: 1700, closed: &[3] },
     // the backpack on Pierre's shelf: sold without Pierre
     Shop { id: "Backpack", location: "SeedShop", counter: &["BuyBackpack"], answer: "", open: 900, close: 1700, closed: &[3] },
@@ -100,6 +100,8 @@ pub const SHOPS: [Shop; 15] = [
     Shop { id: "Raccoon", location: "Forest", counter: &[], answer: "", open: 600, close: 1900, closed: &[] },
     Shop { id: "AdventureShop", location: "AdventureGuild", counter: &["AdventureShop"], answer: "Shop", open: 1400, close: 2600, closed: &[] },
     Shop { id: "Sandy", location: "SandyHouse", counter: &["Buy SandyShop"], answer: "", open: 900, close: 2300, closed: &[] },
+    // (the Night Market's magic boat, winter 15 to 17 from five in the afternoon: the bridge names its tile)
+    Shop { id: "MagicBoat", location: "BeachNightMarket", counter: &["MagicBoat"], answer: "", open: 1700, close: 2600, closed: &[] },
 ];
 
 /// The shop with this id.

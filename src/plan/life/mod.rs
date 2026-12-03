@@ -202,6 +202,11 @@ pub fn errands(
             tasks: vec![Box::new(crate::tasks::upkeep::Fetch::new(plain)), Box::new(crate::tasks::home::raccoon::Request::new())],
         }));
     }
+    // "Good Neighbors" is had on a walk into the Forest once eight babies play there: a baby for each request after the
+    // first, the newest one only a week after its request was filled (the game counts them on the first entry of a day)
+    if fed >= RACCOON_REQUESTS && r.days_since_fed >= 7 && unearned(progress, "Good Neighbors") && w.player.location != "Forest" {
+        out.push(Box::new(crate::tasks::upkeep::Visit::new("call on the raccoons' family", crate::tasks::GoTo::location("Forest"))));
+    }
     // their flavoured wants (a smoked fish of a bass, a jelly of an apple, dried mushrooms...): what it is made of goes
     // into its machine as soon as it is at hand, and the good stays in the pack until the request takes it
     if progress.has("raccoonMovedIn") && fed < RACCOON_REQUESTS && w.clock.time < 2000 {

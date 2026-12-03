@@ -120,6 +120,52 @@ impl Mining {
         Some(crate::tasks::place(item.slot, to))
     }
 
+    /// Where to step for a staircase when none of the tiles beside the farmer will take one: the nearest open floor
+    /// two to six steps off, while a staircase is carried and a dozen tiles have not yet refused one on this floor.
+    pub(super) fn stair_spot(&self, w: &World, grid: &crate::world::Grid) -> Option<Pos> {
+        if !w.items().any(|i| i.id == STAIRCASE) || self.no_stairs.len() >= 12 {
+            return None;
+        }
+        let me = w.player.pos();
+        let open = |p: Pos| grid.passable(p.0, p.1) && w.here.object_at(p.0, p.1).is_none() && !w.here.ladders.contains(&p) && !w.here.shafts.contains(&p);
+        (-6..=6_i64)
+            .flat_map(|dx| (-6..=6_i64).map(move |dy| (me.0 + dx, me.1 + dy)))
+            .filter(|p| (2..=6).contains(&distance(me, *p)) && open(*p) && !self.no_stairs.contains(p))
+            .min_by_key(|p| distance(me, *p))
+    }
+
+    /// What a board's order is after, chased wherever on the floor: the Wizard's prismatic slime (one green slime in
+    /// eighty turns prismatic on a floor while his order is open: passed by beyond the hunt's reach, it was never
+    /// slain), and the monsters whose leavings an order wants a hundred of (a cave fly leaves bug meat nine times in
+    /// ten, a bug three in four, a grub three in five: left to the hunt's twelve steps, a day of floors 11 to 29 gave
+    /// eleven pieces, and Willy's order ran out twice).
+    pub(super) fn chase(&mut self, ctx: &mut Ctx, w: &World, here: &str, level: i64, leaving: bool, health: f64) -> Option<Step> {
+        if leaving || health < HURT || w.weapon().is_none() {
+            return None;
+        }
+        let orders = &ctx.progress.quests.orders;
+        let prismatic = orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == "SlayObjective" && !ob.complete && ob.target.contains("Prismatic")));
+        let wanted: &[&str] = match orders.iter().flat_map(|o| o.objectives.iter()).find(|ob| ob.kind == "CollectObjective" && !ob.complete) {
+            Some(ob) if ob.tags.iter().any(|t| t.contains("bug_meat")) => &["Fly", "Grub", "Bug"],
+            Some(ob) if ob.tags.iter().any(|t| t.contains("bone")) => &["Skeleton"],
+            _ => &[],
+        };
+        let prey = |m: &crate::world::Being| prismatic && m.name.contains("Prismatic") || !self.skull && !self.fleeing && wanted.iter().any(|n| m.name.contains(n));
+        if !prismatic && (wanted.is_empty() || self.hunts >= HUNT_WALKS) {
+            return None;
+        }
+        let near = ctx.here().ok().and_then(|g| {
+            let dist = Distances::new(&g, w.player.pos(), &Avoid::none());
+            w.here.monsters.iter().filter(|m| m.health > 0 && prey(m) && !self.inert.contains(&(m.x, m.y))).filter_map(|m| dist.next_to((m.x, m.y)).map(|d| (d, (m.x, m.y), m.name.clone()))).min()
+        })?;
+        let (_, at, name) = near;
+        if name.contains("Prismatic") {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a prismatic slime on floor {level} at {at:?}: after it");
+        }
+        self.hunts += i64::from(self.goto.is_none());
+        Some(self.walk(ctx, GoTo::next_to(here, at)))
+    }
+
     /// The blow (or the turn towards it) for the nearest monster within reach.
     pub(super) fn fight(&mut self, w: &World, grid: Option<&crate::world::Grid>) -> Option<Step> {
         if let Some(step) = self.bomb(w, grid) {

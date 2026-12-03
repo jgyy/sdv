@@ -180,6 +180,10 @@ pub struct TendAnimals {
     lid: i64,
     /// a round without the petting: the eggs, the milk and the wool only (a morning with a boat to catch)
     pub quick: bool,
+    /// the trip to the chest made when the pack fills partway round, while it lasts
+    tidy: Option<crate::tasks::upkeep::Tidy>,
+    /// such trips made this round
+    tidied: i64,
 }
 
 /// The auto-grabber: set down in a coop or a barn it takes the eggs, the milk and the wool by itself every morning,
@@ -206,13 +210,15 @@ pub fn petter_key(building: &str) -> String {
 
 /// Tries at one animal or one egg before it is left for the day.
 const ANIMAL_TRIES: i64 = 3;
+/// Trips to the chest a round makes when the pack is full of what it picks up.
+const ROUND_TIDIES: i64 = 3;
 /// Game minutes one building's round may take (on a wet day the animals mill about indoors all day).
 const BUILDING_MINUTES: i64 = 120;
 
 impl TendAnimals {
     /// The round of these buildings, opening the doors at the end when `open_doors` is set.
     pub fn new(buildings: Vec<String>, open_doors: bool) -> TendAnimals {
-        TendAnimals { buildings, goto: None, fed: false, tries: Default::default(), target: None, open_doors, doors_sent: false, entered: None, lid: 0, quick: false }
+        TendAnimals { buildings, goto: None, fed: false, tries: Default::default(), target: None, open_doors, doors_sent: false, entered: None, lid: 0, quick: false, tidy: None, tidied: 0 }
     }
 
     /// What is left to do in the building here: animals to pet or milk, things lying about and full grabbers, with
@@ -258,6 +264,12 @@ impl Task for TendAnimals {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if let Some(wait) = busy(ctx.world) {
             return wait;
+        }
+        if let Some(tidy) = self.tidy.as_mut() {
+            match tidy.step(ctx) {
+                Step::Done | Step::Fail(_) => self.tidy = None,
+                other => return other,
+            }
         }
         if let Some(goto) = self.goto.as_mut() {
             match goto.step(ctx) {
@@ -327,6 +339,16 @@ impl Task for TendAnimals {
             return Step::Wait(0.0);
         };
         let key = key.clone();
+        // (a full pack takes nothing lying about: every truffle was tried three times, twenty "Inventory Full" a
+        // morning, and the pigs' truffles were left on the ground; the chests stand a few steps off)
+        if (key.starts_with("lying") || key.starts_with("grabber")) && w.free_slots() <= 0 && self.tidied < ROUND_TIDIES {
+            self.tidied += 1;
+            self.goto = None;
+            crate::log_info!(crate::logging::Logger::new("sdvbot.animals"), "{building}: the pack is full partway round: making room");
+            let keep = crate::plan::keep::Keep::build(w, ctx.data, ctx.progress, !ctx.mem.recall("chest").is_null());
+            self.tidy = Some(crate::tasks::upkeep::Tidy::with_room(keep, 4));
+            return Step::Wait(0.0);
+        }
         if distance(w.player.pos(), at) <= 1 {
             *self.tries.entry(key).or_insert(0) += 1;
             // a cow, goat or sheep already petted is milked or sheared

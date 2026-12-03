@@ -336,6 +336,10 @@ pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfect
                     || crate::plan::keep::KEEP_IDS.contains(&i.bare_id())
                     || keep.for_quest(i)
                     || keep.starred.get(i.bare_id()).is_some_and(|quality| i.quality >= *quality)
+                    // (nor what the raccoons' request waits for: the last of the nine's bok choy juice went to Penny on
+                    // the way past her; nor what a dish still to cook does: the fruit salad's apricot went the same way)
+                    || keep.raccoons_want(i)
+                    || crate::plan::goals::kitchen::unmade_takes(data, progress, i.bare_id())
             })
             .map(|(i, _)| i.bare_id().to_string())
         } else {

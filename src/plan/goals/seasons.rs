@@ -311,7 +311,16 @@ pub fn cart_wants(all: &World, data: &GameData, progress: &Progress, rarecrows: 
     // whatever the shipping collection or the museum still lacks, when the cart happens to carry it (green tea stood
     // on it one winter Sunday, a thing the farm was a season from making, and was passed by), and what a dish known
     // and never cooked is short of
-    let dishes = progress.cooking.missing.iter().filter(|n| progress.known_cooking.contains(n)).filter_map(|n| data.recipes.get(n, true)).flat_map(|r| r.ingredients.iter().map(|(id, _)| id.clone()));
+    // (and what a thing known and never crafted is: the life elixir's morel, which grows in the spring woods alone)
+    let crafts = progress.crafting.missing.iter().filter(|n| progress.known_crafting.contains(n)).filter_map(|n| data.recipes.get(n, false));
+    let dishes = progress
+        .cooking
+        .missing
+        .iter()
+        .filter(|n| progress.known_cooking.contains(n))
+        .filter_map(|n| data.recipes.get(n, true))
+        .chain(crafts)
+        .flat_map(|r| r.ingredients.iter().map(|(id, _)| id.clone()));
     let lacking = progress.shipped.missing.iter().chain(progress.museum.missing.iter()).map(|id| crate::world::item::bare(id).to_string()).chain(dishes);
     for id in lacking.filter(|id| !id.starts_with('-') && all.count(id) == 0) {
         if !wants.iter().any(|w| w.id.as_deref() == Some(format!("(O){id}").as_str())) {

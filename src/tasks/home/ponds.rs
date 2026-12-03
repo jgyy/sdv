@@ -17,6 +17,8 @@ pub struct PondJob {
     pub at: Pos,
     /// the fish to put in it, when it is empty
     pub stock: Option<String>,
+    /// its fish make nothing wanted: thrown out first (as its menu's "empty the pond" does), and `stock` put in
+    pub empty: bool,
 }
 
 /// Walk to each fish pond in turn and press it: what it made comes out, and an empty one is given its fish.
@@ -76,6 +78,14 @@ impl Task for TendPonds {
             self.jobs.remove(0);
             self.presses = 0;
             return Step::Wait(0.0);
+        }
+        // a pond whose fish make nothing wanted is emptied first (once: then it takes the new fish like any empty pond)
+        if job.empty {
+            if let Some(j) = self.jobs.first_mut() {
+                j.empty = false;
+            }
+            crate::log_info!(LOG, "emptying the pond at {:?} for a fish that makes roe", job.at);
+            return Step::act("pond_empty", serde_json::json!({"x": job.at.0, "y": job.at.1}));
         }
         self.presses += 1;
         // the first press takes out what it made; the fish goes in with the second, held (an empty pond takes it at once)

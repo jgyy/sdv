@@ -23,7 +23,7 @@ pub const BUS_UNTIL: i64 = 1700;
 /// The desert bus's door (asked from the tile below it), and looks at the game while the bus drives.
 pub const DESERT_BUS_DOOR: crate::world::Pos = (18, 26);
 /// A dive in the Skull Cavern turns back by then (hhmm): the bus home and the walk to bed come after.
-pub const DIVE_UNTIL: i64 = 2200;
+pub const DIVE_UNTIL: i64 = 2400;
 /// Slots made free before a dive's day sets out.
 pub const DIVE_ROOM: i64 = 10;
 /// A day in the desert is not set out on after this (hhmm).
@@ -243,6 +243,8 @@ pub struct DesertTrip {
     gave_up: bool,
     /// a dive into the Skull Cavern is part of it: the day's great errand, begun as soon as the animals are seen to
     diving: bool,
+    /// a desert totem goes first: the trip begins at seven, not with the bus
+    early: bool,
 }
 
 impl DesertTrip {
@@ -266,12 +268,14 @@ impl DesertTrip {
             steps.push((Box::new(crate::tasks::fish::Fishing::new("Desert", until)), Some(until)));
         }
         steps.push((Box::new(TakeBus::new(false)), None));
-        DesertTrip { steps, gave_up: false, diving: false }
+        DesertTrip { steps, gave_up: false, diving: false, early: false }
     }
 
     /// And a dive in the Skull Cavern down to `target` (a mine floor: 145 is its 25th) before the bus home, with
     /// `staircases` crafted first from the chest's stone.
     pub fn dive(mut self, target: Option<i64>, staircases: i64) -> DesertTrip {
+        /// Staircases taken along at most (all there are, for the Cryptic Note's hundred floors).
+        const STAIRS_CARRIED: i64 = 999;
         let Some(target) = target else { return self };
         if staircases > 0 {
             let craft = crate::plan::milestones::fetching(vec![("390".to_string(), staircases * 99)], Box::new(crate::tasks::craft::Craft::new("Staircase", false, staircases)));
@@ -281,9 +285,12 @@ impl DesertTrip {
             self.steps.insert(at, (craft, None));
         }
         self.diving = true;
-        // (and food that heals, from the chests, taken just before the bus: see `TRIP_DISHES`)
+        // (and food that heals, from the chests, taken just before the bus: see `TRIP_DISHES`; and every staircase made
+        // before and put away, which only the day's new ones were: ninety-four lay in a chest while the dive turned back
+        // at the fifteenth floor, "no way down")
         let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
-        self.steps.insert(bus, (Box::new(Fetch::optional(vec![(crate::plan::keep::RICH_DISH.to_string(), crate::plan::keep::TRIP_DISHES)])), None));
+        let take = vec![(crate::plan::keep::RICH_DISH.to_string(), crate::plan::keep::TRIP_DISHES), (crate::tasks::mine::STAIRCASE.to_string(), STAIRS_CARRIED)];
+        self.steps.insert(bus, (Box::new(Fetch::optional(take)), None));
         let mut mining = crate::tasks::mine::Mining::new(DIVE_UNTIL, target, true);
         mining.skull = true;
         // (right after Sandy: the dive is the day, the shopping and foraging fit round it or not at all)
@@ -315,7 +322,8 @@ impl DesertTrip {
     /// And a desert totem carried, for a day Pam does not drive (made first, of what the recipe takes, while fewer
     /// than [`DESERT_TOTEMS`] lie by and the recipe is known).
     pub fn totems(mut self, all: &crate::world::World, progress: &crate::data::perfection::Progress) -> DesertTrip {
-        let makings = [("709", 1), ("88", 1), ("386", 4)];
+        // (two hardwood, a coconut and four iridium ore: with one hardwood counted, the craft fell short "3 of the 6")
+        let makings = [("709", 2), ("88", 1), ("386", 4)];
         let have = all.count(DESERT_TOTEM);
         let can_make = makings.iter().map(|(id, n)| all.count(id) / n).min().unwrap_or(0).min(DESERT_TOTEMS - have);
         let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
@@ -324,6 +332,13 @@ impl DesertTrip {
             self.steps.insert(bus, (crate::plan::milestones::fetching(needs, Box::new(crate::tasks::craft::Craft::new("Warp Totem: Desert", false, can_make))), None));
         } else if have > 0 {
             self.steps.insert(bus, (Box::new(Fetch::optional(vec![(crate::world::item::bare(DESERT_TOTEM).to_string(), 1)])), None));
+        }
+        // (a dive's day goes by totem first thing: by the ten o'clock bus and Sandy's counter the cavern was reached at
+        // noon, and the Cryptic Note's hundredth floor was out of time at the sixty-third)
+        if self.diving && (can_make > 0 || have > 0) {
+            let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
+            self.steps.insert(bus, (Box::new(TotemWarp { used: 0 }), None));
+            self.early = true;
         }
         self
     }
@@ -574,6 +589,41 @@ impl Task for Pillars {
     }
 }
 
+/// The desert reached by a warp totem carried, first thing in the morning; with none carried (or the farmer there
+/// already) it is done at once and the bus takes over.
+pub struct TotemWarp {
+    /// looks since the totem was used
+    used: i64,
+}
+
+/// The hour (hhmm) a dive's day by totem sets out.
+const TOTEM_FROM: i64 = 700;
+/// Looks a totem is given to carry the farmer off before the bus is tried instead.
+const TOTEM_LOOKS: i64 = 40;
+
+impl Task for TotemWarp {
+    fn name(&self) -> String {
+        "warp to the desert".to_string()
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if ctx.world.player.location == "Desert" || self.used > TOTEM_LOOKS {
+            return Step::Done;
+        }
+        if let Some(wait) = crate::tasks::busy(ctx.world) {
+            return wait;
+        }
+        if self.used > 0 {
+            self.used += 1;
+            return Step::Wait(0.25);
+        }
+        let Some(totem) = ctx.world.items().find(|i| i.id == DESERT_TOTEM) else { return Step::Done };
+        self.used = 1;
+        crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "a desert totem first thing: the day's dive begins early");
+        Step::act("use", json!({ "slot": totem.slot }))
+    }
+}
+
 impl Task for DesertTrip {
     fn name(&self) -> String {
         "a day in the desert".to_string()
@@ -590,7 +640,13 @@ impl Task for DesertTrip {
 
     /// (A dive's day is begun an hour before the first bus: the staircases and bombs made, the walk to the stop.)
     fn not_before(&self) -> Option<i64> {
-        Some(if self.diving { BUS_FROM - 70 } else { BUS_FROM })
+        Some(if self.early {
+            TOTEM_FROM
+        } else if self.diving {
+            BUS_FROM - 70
+        } else {
+            BUS_FROM
+        })
     }
 
     fn start_by(&self) -> Option<i64> {
@@ -629,18 +685,21 @@ impl Task for DesertTrip {
                 self.steps.remove(0);
                 continue;
             }
+            let name = task.name();
             match task.step(ctx) {
                 Step::Done => {
                     self.steps.remove(0);
                 }
                 Step::Fail(why) => {
-                    crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "{} failed: {why}", task.name());
+                    crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "{name} failed: {why}");
                     let last = left == 1;
                     self.steps.remove(0);
                     if last {
                         return Step::Fail(why);
                     }
-                    if !in_desert {
+                    // (a warp totem that could not be made is no reason to stay home: the bus goes instead. One short of
+                    // its hardwood, the day's dive was "skipped" with it, three times running)
+                    if !in_desert && !name.contains("Warp Totem") {
                         self.gave_up = true;
                     }
                 }

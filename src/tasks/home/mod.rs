@@ -210,7 +210,9 @@ pub fn errand(extra: &crate::data::extra::Extra, raining: bool) -> Option<Family
             let other = if seen == "FarmHouse" { "Farm" } else { "FarmHouse" };
             visits.push(Visit { name: pet.name.clone(), places: vec![if seen.is_empty() { "Farm".to_string() } else { seen.clone() }, other.to_string()] });
         }
-        if let Some(b) = pet.bowl.as_ref().filter(|b| !b.watered && !raining) {
+        // (a full bowl only adds six points a day, up to the thousand, and a dry one costs nothing: at the thousand the
+        // daily walk to it is for nothing, and a bowl hemmed in by the coop was "no way" four hundred times)
+        if let Some(b) = pet.bowl.as_ref().filter(|b| !b.watered && !raining && pet.points < pet.max) {
             bowl = Some(Bowl { at: (b.x, b.y + b.h - 1) });
         }
     }

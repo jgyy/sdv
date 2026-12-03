@@ -146,11 +146,16 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
     // in the evening, when there is no strength left to break it (and a day's growth was lost to that, twice)
     let empty = plot_tiles.iter().filter(|p| world.here.dirt_at(p.0, p.1).is_some_and(|d| d.crop.is_none())).count();
     let afford = (world.player.money.max(0) as usize * 9 / 10) / SEED_PRICE;
-    let mut ahead = if seed.is_none() && world.here.farm && world.clock.time < 900 && world.clock.season != crate::world::Season::Winter && world.clock.days_left() >= 4 {
+    let ahead = if seed.is_none() && world.here.farm && world.clock.time < 900 && world.clock.season != crate::world::Season::Winter && world.clock.days_left() >= 4 {
         afford.min(crate::plan::farming::sown_a_day(world)).saturating_sub(empty)
     } else {
         0
     };
+    // (and no more ground broken than the seeds in hand and the day's buying will fill: with ten seeds carried, all
+    // two thousand bare tiles of a spring plot were to be hoed, the chores were out of time at noon every day, the
+    // empty tiles were never counted, and not a seed was bought for a week)
+    let carried = seed.map_or(0, |s| s.stack.max(0) as usize);
+    let mut to_break = carried.saturating_sub(empty) + ahead;
     if seed.is_some() || ahead > 0 {
         for &at in plot_tiles {
             if skip.contains(&at) {
@@ -160,23 +165,23 @@ pub fn jobs(world: &World, grid: &Grid, plot_tiles: &[Pos], seed: Option<&Item>,
                 // (a seed set in tilled soil costs no strength: the evening's planting goes on however tired)
                 Some(d) if d.crop.is_none() && seed.is_some() => out.push((Job::Plant, at)),
                 Some(_) => {}
-                None if energy <= BREAK_GROUND => {}
-                None if seed.is_none() && ahead == 0 => {}
-                None => match grid.at(at.0, at.1) {
-                    Tile::Soil if world.tool(Tool::Hoe).is_some() => {
-                        ahead = ahead.saturating_sub(1);
-                        out.push((Job::Till, at));
+                None if energy <= BREAK_GROUND || to_break == 0 => {}
+                None => {
+                    let job = match grid.at(at.0, at.1) {
+                        Tile::Soil if world.tool(Tool::Hoe).is_some() => Some(Job::Till),
+                        // grass and weeds over tillable ground are cut before the hoe can break the soil
+                        Tile::Weed | Tile::Grass => Some(Job::Clear(Tool::Weapon)),
+                        Tile::Floor if grid.diggable(at.0, at.1) => Some(Job::Clear(Tool::Weapon)),
+                        // (a wild tree's seed or sprout: the axe takes it out whatever its age)
+                        Tile::Sprout | Tile::Twig if world.tool(Tool::Axe).is_some() => Some(Job::Clear(Tool::Axe)),
+                        Tile::Stone if world.tool(Tool::Pickaxe).is_some() => Some(Job::Clear(Tool::Pickaxe)),
+                        _ => None,
+                    };
+                    if let Some(job) = job {
+                        to_break -= 1;
+                        out.push((job, at));
                     }
-                    Tile::Weed => out.push((Job::Clear(Tool::Weapon), at)),
-                    // grass over tillable ground is cut before the hoe can break the soil
-                    Tile::Grass => out.push((Job::Clear(Tool::Weapon), at)),
-                    Tile::Floor if grid.diggable(at.0, at.1) => out.push((Job::Clear(Tool::Weapon), at)),
-                    // (a wild tree's seed or sprout: the axe takes it out whatever its age)
-                    Tile::Sprout if world.tool(Tool::Axe).is_some() => out.push((Job::Clear(Tool::Axe), at)),
-                    Tile::Stone if world.tool(Tool::Pickaxe).is_some() => out.push((Job::Clear(Tool::Pickaxe), at)),
-                    Tile::Twig if world.tool(Tool::Axe).is_some() => out.push((Job::Clear(Tool::Axe), at)),
-                    _ => {}
-                },
+                }
             }
         }
     }
@@ -309,6 +314,17 @@ impl Task for Chores {
         let tiles: Vec<Pos> = if trellis { plot_tiles.iter().copied().filter(|p| corners.contains(p)).collect() } else { plot_tiles.clone() };
         // the job in hand: done once the tile no longer needs it
         let all = jobs(world, &grid, &tiles, seed, &self.skip);
+        // (a full pack before any harvest left: a crop cut with the scythe falls to the ground and is not taken, and
+        // no try "fails" to call for the tidy below. Sixty-five "Inventory Full" in a season of mornings, the animals'
+        // round having filled the pack just before)
+        // (one slot left is full enough: a harvest may bring two things, a crop and what came with it)
+        if world.free_slots() <= 1 && self.tidied < HARVEST_TIDIES && self.job.is_none() && all.iter().any(|(j, _)| *j == Job::Harvest) {
+            self.tidied += 1;
+            crate::log_info!(crate::logging::Logger::new("sdvbot.farm"), "the pack is full before the harvest: making room");
+            let keep = crate::plan::keep::Keep::build(world, ctx.data, ctx.progress, !ctx.mem.recall("chest").is_null());
+            self.tidy = Some(crate::tasks::upkeep::Tidy::with_room(keep, 4));
+            return Step::Wait(0.0);
+        }
         if let Some((job, at)) = self.job {
             let still = job == Job::Refill || all.iter().any(|(j, p)| *j == job && *p == at);
             if !still {

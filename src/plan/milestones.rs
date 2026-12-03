@@ -79,7 +79,7 @@ const STAIR_STONE: i64 = 99;
 const STONE_KEPT: i64 = 60;
 
 /// How far from where it is wanted a spot for a chest or a machine is looked for (steps along the rows and columns).
-const SPOT_REACH: i64 = 40;
+const SPOT_REACH: i64 = 80;
 
 /// A free tile near `near` for a chest or a machine: open ground, off the plot and the farm's paths, with room to walk
 /// around it.
@@ -193,9 +193,11 @@ const GEODE_ROOM: i64 = 10;
 const DIVE_STONE_KEPT: i64 = 500;
 
 /// The chests after the first.
-const CHESTS: [&str; 8] = ["chest2", "chest3", "chest4", "chest5", "chest6", "chest7", "chest8", "chest9"];
+/// (Sixteen: at nine, all of them stood at thirty-one to thirty-six of thirty-six, and the game said "Inventory Full"
+/// fifty times a day over a pack that had nowhere to empty.)
+const CHESTS: [&str; 16] = ["chest2", "chest3", "chest4", "chest5", "chest6", "chest7", "chest8", "chest9", "chest10", "chest11", "chest12", "chest13", "chest14", "chest15", "chest16", "chest17"];
 /// Free slots in all the chests together below which more are built, and how many a day.
-const CHESTS_FREE: usize = 45;
+const CHESTS_FREE: usize = 90;
 /// Chests built in a day, at most.
 const CHESTS_A_DAY: usize = 2;
 
@@ -360,8 +362,9 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.push(Box::new(Fetch::optional(vec![(crate::tasks::mine::STAIRCASE.to_string(), STAIRS_CARRIED)])));
         }
     }
-    // a real sword for the deeper floors, in place of the one Marlon gave away
-    if let Some((name, price)) = sword_to_buy(world) {
+    // a real sword for the deeper floors, in place of the one Marlon gave away (by the best one had, carried or stored:
+    // the infinity blade, put away in a chest the hour it was forged, was "no sword", and a lava katana was bought)
+    if let Some((name, price)) = sword_to_buy(&all) {
         // (a slot for it first: one, not a day's worth of room. With the Guild next door and a pack two slots short of
         // "roomy", the farmer walked home and back for the sword)
         let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), 1));
@@ -414,7 +417,12 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     let cooking = crate::plan::economy::tool_bars(&all).map_or(0, |(bar, _)| (crate::plan::economy::furnaces(mem) as i64).min(all.count(ore(bar)) / 5 + 3));
     // (a tool's dearer steps wait for the kitchen too)
     if let Some((name, gold, bar)) = crate::plan::economy::upgrade_soon(&all, cooking).filter(|(_, gold, _)| fund == 0 || *gold < 10_000 || real >= gold + fund + UPGRADE_MARGIN) {
-        let needs = vec![(bar.to_string(), 5)];
+        let mut needs = vec![(bar.to_string(), 5)];
+        // (and the tool itself when it lies in a chest: Clint upgrades only what is carried, and the pan, never carried,
+        // was "not sold" six walks running)
+        if let Some(pan) = all.tool(Tool::Pan).filter(|_| name.ends_with("Pan") && world.tool(Tool::Pan).is_none()) {
+            needs.push((pan.id.clone(), 1));
+        }
         let at_hand = vec![(bar.to_string(), (5 - cooking).max(0))];
         if from_chest(world, storage, &at_hand).is_some() {
             // (the pickaxe is two days gone: an ore the board asks for today is dug first, and Clint's counter is walked
@@ -640,6 +648,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     }
     // a tapper on one tree of each kind (those whose trees are gone forgotten first)
     crate::tasks::tapper::forget_lost(world, mem);
+    crate::plan::economy::forget_lost_rarecrows(world, mem);
     if crate::tasks::tapper::tapped(mem).len() < crate::tasks::tapper::SPECIES.len()
         && progress.known_crafting.iter().any(|r| r == "Tapper")
         && crate::tasks::tapper::ready(mem, world.clock.days_played)
@@ -649,12 +658,13 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             out.push(set);
         } else if let Some(r) = data.recipes.get("Tapper", false) {
             if all.count(TAPPER) > 0 {
-                out.push(fetching(vec![(TAPPER.to_string(), 1)], set));
+                let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), 2));
+                out.push(Box::new(Sequence { label: "set a tapper on a tree".to_string(), tasks: vec![tidy, fetching(vec![(TAPPER.to_string(), 1)], set)] }));
             } else if from_chest(world, storage, &claimed(&r.ingredients, &spoken)).is_some() {
                 spoken = with_spoken(&r.ingredients, &spoken);
                 let craft = Box::new(Craft::new("Tapper", false, 1));
                 let made = fetching(r.ingredients.clone(), Box::new(Sequence { label: "set a tapper on a tree".to_string(), tasks: vec![craft, set] }));
-                let tidy = Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false));
+                let tidy = Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), 3));
                 out.push(Box::new(Sequence { label: "set a tapper on a tree".to_string(), tasks: vec![tidy, made] }));
             }
         }

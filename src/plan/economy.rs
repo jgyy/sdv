@@ -20,17 +20,29 @@ use crate::world::{Pos, Storage, Tool, World};
 
 /// The machines made beyond the first ones: (remembered as, recipe, item, at most). The dehydrator and the fish
 /// smoker make the shipping collection's dried and smoked goods and what the raccoons ask for; a few of each do.
-const MORE: [(&str, &str, &str, usize); 5] = [
+/// (Once the collections were done the farm's gold was all that was left to grow, and the machines are what grow it:
+/// a starfruit is 950 gold raw, 1,580 dried, 2,170 in a jar and 3,150 in a keg. The kegs are as many as the oak
+/// resin allows, the dehydrators as the fire quartz does; the crystalariums copy diamonds from the battery packs.)
+const MORE: [(&str, &str, &str, usize); 6] = [
     ("jar", "Preserves Jar", "(BC)15", MOST),
     ("keg", "Keg", "(BC)12", MOST),
-    ("dehydrator", "Dehydrator", "(BC)Dehydrator", 3),
+    ("dehydrator", "Dehydrator", "(BC)Dehydrator", DEHYDRATORS),
+    ("crystalarium", "Crystalarium", "(BC)21", CRYSTALARIUMS),
     ("smoker", "Fish Smoker", "(BC)FishSmoker", 2),
-    ("seedmaker", "Seed Maker", "(BC)25", 2),
+    ("seedmaker", "Seed Maker", "(BC)25", SEED_MAKERS),
 ];
 /// Of each, at most.
 /// (Thirty: at twelve, a field of 260 tiles sent its melons and starfruit raw to the bin, a jar turning a melon's 250
-/// gold into 550 and a starfruit's 750 into 1,550.)
-pub const MOST: usize = 30;
+/// gold into 550 and a starfruit's 750 into 1,550. A hundred and twenty once gold is all that is left to grow.)
+pub const MOST: usize = 120;
+/// Dehydrators at most: five fruit a day each, a day's thousand gold and more of starfruit or ancient fruit.
+const DEHYDRATORS: usize = 60;
+/// Crystalariums at most (a battery pack each), copying diamonds.
+const CRYSTALARIUMS: usize = 60;
+/// Seed makers at most: the ancient fruit's seeds, two a fruit, for the field's own ancient fruit.
+const SEED_MAKERS: usize = 24;
+/// Machines set up in one morning at most.
+const MACHINES_A_DAY: usize = 8;
 
 /// The names extra machines are remembered under: `jar_extra3`, `keg_extra3` ... (the first two of each are the
 /// milestones' own).
@@ -50,6 +62,22 @@ pub fn extra_machines(mem: &Memory) -> Vec<(String, Pos)> {
         }
     }
     out
+}
+
+/// What is always kept is kept up to so many, the rest sold: the island's fruit (the obelisk's ten bananas long
+/// given), the monsters' leavings, the coffee beans (a few rows of them for the drink), sap. (A thousand bananas,
+/// eleven hundred pieces of bug meat, a thousand of slime and seven hundred coffee beans filled the eight chests and the
+/// pack, and the fruit salad's apricot could not be carried to the kitchen.)
+/// (And the bars beyond what the machines and sprinklers still to be made take: seven hundred iridium bars, nine
+/// hundred of gold and of iron lay in the chests, a million gold at the smith's prices.)
+const HOARDS: [(&str, i64); 10] = [("91", 30), ("88", 60), ("90", 30), ("433", 60), ("92", 400), ("771", 400), ("337", 300), ("336", 400), ("335", 250), ("334", 250)];
+/// The monsters' leavings (bug meat, slime, wings, essences) kept of each.
+const LOOT_KEPT: i64 = 150;
+
+/// How many of an item always kept are kept at most, if there is a limit.
+pub fn hoard_cap(item: &crate::world::Item) -> Option<i64> {
+    let id = item.bare_id();
+    HOARDS.iter().find(|(h, _)| *h == id).map(|(_, n)| *n).or_else(|| (item.category == crate::world::item::category::MONSTER_LOOT).then_some(LOOT_KEPT))
 }
 
 /// Furnaces kept at most: one smelts two bars a day (it is fed morning and evening), and a field of sprinklers wants
@@ -120,6 +148,24 @@ fn more_furnaces(
 /// Dwarf's and the museum's two): all eight together bring the Deluxe Scarecrow's recipe.
 pub const RARECROWS: [&str; 8] = ["(BC)110", "(BC)113", "(BC)126", "(BC)136", "(BC)137", "(BC)138", "(BC)139", "(BC)140"];
 
+/// Rarecrows remembered as set down on the farm and no longer there, forgotten (seen from the farm itself): the
+/// Rarecrow Society's letter, the deluxe scarecrow's recipe, wants all eight to exist, and a furnace stood on the
+/// tile where the fifth had been remembered for years, so the Flower Dance's booth never sold another.
+pub fn forget_lost_rarecrows(world: &World, mem: &mut Memory) {
+    if world.player.location != "Farm" || !world.here.farm {
+        return;
+    }
+    for id in RARECROWS {
+        let key = format!("rarecrow_{}", crate::world::item::bare(id));
+        let Some(at) = mem.recall_tile(&key) else { continue };
+        if !world.here.objects.iter().any(|o| o.id == id) && world.count(id) == 0 {
+            crate::log_info!(crate::logging::Logger::new("sdvbot.plan"), "the rarecrow {id} remembered at {at:?} is gone: to be had again");
+            mem.forget(&key);
+            mem.save();
+        }
+    }
+}
+
 /// A rarecrow won or bought is set down on the farm: it scares crows like any other, and it is not lost out of a
 /// crowded chest.
 fn rarecrow(world: &World, storage: Option<&Storage>, mem: &Memory, farm: Option<&Grid>) -> Option<Box<dyn Task>> {
@@ -175,8 +221,31 @@ fn recipes(world: &World, progress: &Progress) -> Vec<Box<dyn Task>> {
 pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Option<&Storage>, mem: &mut Memory, farm: Option<&Grid>, spoken: &mut Vec<(String, i64)>) -> Vec<Box<dyn Task>> {
     let mut out = recipes(world, progress);
     out.extend(rarecrow(world, storage, mem, farm));
+    out.extend(wood_stock(world, storage));
     out.extend(more_machines(world, data, progress, storage, mem, farm, spoken));
+    // (the ancient fruit first: it stands into the fall and bears every week; the starfruit fills what is left)
+    out.extend(crate::plan::farming::ancient_field(world, storage, mem));
+    out.extend(crate::plan::farming::starfruit_field(world, storage, mem));
     out
+}
+
+/// Wood kept in stock once the farm is rich, bought at Robin's when short: every machine, chest and tapper is made of
+/// it. (With thirteen wood left, the chests that would have emptied the pack could not be made, nor a jar or a keg,
+/// and the morning's crystalariums failed for want of room, seven of eight.)
+const WOOD_STOCK: i64 = 1_200;
+/// Wood bought at the most at once.
+const WOOD_BUY: i64 = 999;
+/// Gold a farm has before wood is bought for stock.
+const WOOD_RICH: i64 = 1_000_000;
+
+/// Wood bought at Robin's for the stock, once rich.
+fn wood_stock(world: &World, storage: Option<&Storage>) -> Option<Box<dyn Task>> {
+    let short = (WOOD_STOCK - world.with_stored(storage).count("388")).min(WOOD_BUY);
+    if world.player.money < WOOD_RICH || short < WOOD_STOCK / 4 {
+        return None;
+    }
+    let price = if world.clock.year >= 2 { 50 } else { 10 };
+    Shopping::new("Carpenter", vec![Want::id("(O)388", short, short * price)]).map(|s| Box::new(s) as Box<dyn Task>)
 }
 
 /// Plans for more machines on the farm, placed on free tiles.
@@ -214,20 +283,32 @@ fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: O
     // the kind there are fewer of first
     let mut kinds: Vec<(usize, &str, &str, &str, usize)> = MORE.iter().map(|(k, r, id, most)| ((3..=MOST).filter(|n| !mem.recall(&key(k, *n)).is_null()).count(), *k, *r, *id, *most)).collect();
     kinds.sort();
-    for (have, kind, recipe, id, most) in kinds {
+    // (several a morning, the kind there are fewest of first: one a day, a farm of eighteen million gold had seven
+    // kegs and three dehydrators after nine years)
+    let mut out: Vec<Box<dyn Task>> = Vec::new();
+    let mut made: Vec<String> = Vec::new();
+    for (have, kind, recipe, id, most) in kinds.into_iter().flat_map(|k| std::iter::repeat_n(k, MACHINES_A_DAY)) {
+        if out.len() >= MACHINES_A_DAY {
+            break;
+        }
+        let have = have + made.iter().filter(|m| *m == kind).count();
         // (the jars and kegs count the milestones' first two besides; the others are all made here)
         let cap = if most == MOST { MOST - 2 } else { most };
         if have >= cap || !second(kind) || !progress.known_crafting.iter().any(|r| r == recipe) {
             continue;
         }
-        let Some(n) = (3..=MOST).find(|n| mem.recall(&key(kind, *n)).is_null()) else { continue };
-        let carried = world.count(id) > 0;
+        let Some(n) = (3..=MOST).find(|n| mem.recall(&key(kind, *n)).is_null() && !made.contains(&key(kind, *n))) else { continue };
+        let carried = world.count(id) > made.iter().filter(|m| m.starts_with(&format!("{kind}_"))).count() as i64;
         let needs = data.recipes.get(recipe, false).map(|r| r.ingredients.clone()).unwrap_or_default();
         if !carried && (needs.is_empty() || from_chest(world, storage, &crate::plan::milestones::claimed(&needs, spoken)).is_none()) {
             continue;
         }
-        let Some(at) = free_spot(farm, home, &taken) else { return Vec::new() };
-        let mut steps: Vec<Box<dyn Task>> = vec![Box::new(Tidy::new(Keep::build(world, data, progress, storage.is_some()), false))];
+        let Some(at) = free_spot(farm, home, &taken) else { break };
+        // (the spot and its ring are spoken for: the next machine of the morning stands a tile further on)
+        taken.extend((-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (at.0 + dx, at.1 + dy))));
+        // (room for each of its materials and the machine itself: with the pack full, a crystalarium's battery pack and
+        // iridium bars stayed in the chest, "0 of the 1", morning after morning)
+        let mut steps: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(Keep::build(world, data, progress, storage.is_some()), needs.len() as i64 + 1))];
         if !carried {
             *spoken = crate::plan::milestones::with_spoken(&needs, spoken);
             steps.push(fetching(needs, Box::new(Craft::new(recipe, false, 1))));
@@ -236,9 +317,10 @@ fn more_machines(world: &World, data: &GameData, progress: &Progress, storage: O
         place.remember = Some(key(kind, n));
         steps.push(Box::new(place));
         crate::log_info!(crate::logging::Logger::new("sdvbot.economy"), "another {recipe} ({} so far) at {at:?}", have + 2);
-        return vec![Box::new(Sequence { label: format!("set up another {recipe}"), tasks: steps })];
+        made.push(key(kind, n));
+        out.push(Box::new(Sequence { label: format!("set up another {recipe}"), tasks: steps }));
     }
-    Vec::new()
+    out
 }
 
 // What Clint sells and does: ore to smelt at home, and the tools' upgrades.
@@ -467,7 +549,9 @@ pub fn crab_pots(world: &World, data: &GameData, progress: &Progress, storage: O
     let bait = all.count(crabpot::BAIT);
     // bait for a few days of every pot
     // (one walk to Willy's for bait, not two: the rod's fifty and the pots' forty were bought two hours apart)
-    let catch_wanted = crabpot::CATCH.iter().any(|id| progress.fish.is_missing(id)) || crate::plan::goals::kitchen::shellfish_wanted(&all, data, progress);
+    // (and while the raccoons ask for one: five periwinkles stood a season in their request, with the pots untended)
+    let raccoons = crabpot::CATCH.iter().any(|id| crate::tasks::home::raccoon::reserved(&progress.extra, id, 1) > all.count(id));
+    let catch_wanted = crabpot::CATCH.iter().any(|id| progress.fish.is_missing(id)) || crate::plan::goals::kitchen::shellfish_wanted(&all, data, progress) || raccoons;
     if !pots.is_empty() && catch_wanted && bait < pots.len() as i64 * 2 && world.player.money >= 500 && !out.iter().any(|t| t.name().contains(crabpot::BAIT)) {
         // (a fortnight's worth when the purse allows: forty at a time were a walk to the beach every other day)
         let (n, budget) = if world.player.money >= 4000 { (300, 1600) } else { (40, 250) };

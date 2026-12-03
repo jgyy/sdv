@@ -614,12 +614,14 @@ const BUSY: f64 = 0.5;
 
 /// The most a stack may be worth (price x count) to be thrown away to make way for a purchase.
 const WAY_WORTH: i64 = 400;
+/// Things kept for what a machine makes of them while the shipping collection lacks it: (input, product).
+const MADE_INTO: [(&str, &str); 2] = [("107", "807"), ("812", "447")];
 
 /// A slot freed on the spot for a thing about to be bought (`id`, qualified) into a full pack: the cheapest stack
 /// carried that nothing waits for is thrown away. Never a tool, a seed, bait or tackle, nor what a quest, the raccoons,
 /// the museum or the shipping collection still lacks. (A full pack refuses every purchase: the cart's rare seed, the
 /// stardrop's first step, and a quest's cola were both refused to a pack of small stacks of fish and dandelions.)
-pub fn make_way(w: &World, progress: &Progress, id: &str) -> Option<Step> {
+pub fn make_way(w: &World, data: &crate::data::GameData, progress: &Progress, id: &str) -> Option<Step> {
     if w.free_slots() > 0 || w.items().any(|i| i.id == id && i.quality == 0 && i.stack < 999) {
         return None;
     }
@@ -631,9 +633,14 @@ pub fn make_way(w: &World, progress: &Progress, id: &str) -> Option<Step> {
         .filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && !i.is_seed() && !matches!(i.category, category::BAIT | category::TACKLE))
         .filter(|i| i.price > 0 && i.price * i.stack <= WAY_WORTH && !crate::plan::keep::CANNOT_TRASH.contains(&i.id.as_str()))
         .filter(|i| !progress.museum.is_missing(&i.id) && !progress.shipped.is_missing(&i.id))
+        // (nor what the shipping collection's last things are made of: a dinosaur egg, a pepper rex's one drop in ten,
+        // made way in the cavern while its mayonnaise was the bin's last)
+        .filter(|i| !MADE_INTO.iter().any(|(input, product)| i.bare_id() == *input && progress.shipped.is_missing(product)))
         // (nor what the raccoons' flavoured goods are made of: purple mushrooms waiting for the dehydrator went to make
         // way in the Mines, one at a time, and the request waited on)
         .filter(|i| !quest.iter().any(|(q, _)| q == i.bare_id()) && !raccoons.iter().any(|(r, _)| r == i.bare_id() || i.matches_want(r) || r.split_once(':').is_some_and(|(_, of)| of == i.bare_id())))
+        // (nor what a dish still to cook takes: the fruit salad's apricots made way in the Mines, two days running)
+        .filter(|i| !crate::plan::goals::kitchen::unmade_takes(data, progress, i.bare_id()))
         .min_by_key(|i| i.price * i.stack)?;
     crate::log_info!(crate::logging::Logger::new("sdvbot"), "the pack is full: the {} x{} makes way for {id}", cheap.name, cheap.stack);
     Some(Step::act("trash", json!({"slots": [cheap.slot]})))

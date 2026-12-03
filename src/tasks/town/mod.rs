@@ -318,6 +318,19 @@ impl Task for Foremost {
         self.0.deadline()
     }
 
+    // (and the hour it opens: a festival's grounds are walked to for their opening, not stood at from dawn)
+    fn not_before(&self) -> Option<i64> {
+        self.0.not_before()
+    }
+
+    fn start_by(&self) -> Option<i64> {
+        self.0.start_by()
+    }
+
+    fn spot(&self) -> Option<crate::world::Pos> {
+        self.0.spot()
+    }
+
     fn place(&self) -> Option<String> {
         self.0.place()
     }

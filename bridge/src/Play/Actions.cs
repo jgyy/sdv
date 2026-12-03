@@ -55,6 +55,7 @@ namespace SdvBotBridge
                 case "buy_animal": return Livestock.Buy(body);
                 case "animal_doors": return Livestock.OpenDoors();
                 case "feed": return Livestock.Feed();
+                case "pond_empty": return Livestock.EmptyPond(body);
                 case "pet": return Livestock.Pet(body);
                 case "mount": return Livestock.Mount();
                 case "dismount": return Livestock.Dismount();
@@ -433,12 +434,22 @@ namespace SdvBotBridge
             // (slot, count) pairs; a bare slot ships the whole stack
             var items = (body["items"] as JArray ?? new JArray()).Select(t => (slot: (int)t[0], count: (int)t[1])).ToList();
             items.AddRange((body["slots"] as JArray ?? new JArray()).Select(t => (slot: (int)t, count: int.MaxValue)));
-            int shipped = 0;
-            foreach (var (slot, count) in items)
+            // the purse is a 32-bit number the game never clamps: paid past 2,147,483,647 overnight it wraps into a debt.
+            // What the bin holds and what goes in now never takes it past the top, less a margin for the day's other gold
+            long room = (long)int.MaxValue - PurseMargin - P.Money - farm.getShippingBin(P).Where(i => i != null).Sum(i => SaleValue(i) * (long)i.Stack);
+            int shipped = 0, held = 0;
+            foreach (var (slot, wanted) in items)
             {
-                if (!Select(slot) || P.ActiveItem == null || !P.ActiveItem.canBeShipped() || count <= 0)
+                if (!Select(slot) || P.ActiveItem == null || !P.ActiveItem.canBeShipped() || wanted <= 0)
                     continue;
                 var item = P.ActiveItem;
+                long unit = Math.Max(0, SaleValue(item));
+                int count = (int)Math.Min(Math.Min(wanted, item.Stack), unit == 0 ? item.Stack : Math.Max(0, room / unit));
+                if (count < Math.Min(wanted, item.Stack))
+                    held++;
+                if (count <= 0)
+                    continue;
+                room -= unit * count;
                 if (count >= item.Stack)
                 {
                     if (bin.leftClicked())
@@ -453,7 +464,20 @@ namespace SdvBotBridge
                 farm.lastItemShipped = part;
                 shipped++;
             }
-            return shipped > 0 ? new JObject { ["status"] = "ok", ["shipped"] = shipped } : Util.Error("nothing shipped (too far from the bin?)");
+            if (held > 0)
+                ModEntry.Log.Log($"ship: {held} stacks held back, the purse ({P.Money}) is near the top of what it can hold", LogLevel.Warn);
+            return shipped > 0 ? new JObject { ["status"] = "ok", ["shipped"] = shipped, ["held"] = held }
+                : held > 0 ? Util.Error("nothing shipped: the purse is near its limit") : Util.Error("nothing shipped (too far from the bin?)");
+        }
+
+        /// <summary>Gold kept free under the purse's 32-bit limit for what else comes in before the night's payout (a
+        /// quest's reward, a sale at a counter).</summary>
+        private const long PurseMargin = 250_000;
+
+        /// <summary>What the game pays for one of this item at the bin: the professions' and quality's due included.</summary>
+        private static long SaleValue(Item item)
+        {
+            return item is StardewValley.Object o ? o.sellToStorePrice(P.UniqueMultiplayerID) : Utility.getSellToStorePriceOfItem(item, false);
         }
 
         private static JObject Store(JObject body)

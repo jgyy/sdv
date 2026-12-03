@@ -43,7 +43,7 @@ impl Cart {
     }
 
     /// Choose what to buy from the open shop menu, given the gold, the world and the progress, or close it.
-    fn shop_menu(&mut self, menu: &crate::world::Menu, money: i64, w: &crate::world::World, progress: &crate::data::perfection::Progress) -> Step {
+    fn shop_menu(&mut self, menu: &crate::world::Menu, money: i64, w: &crate::world::World, data: &crate::data::GameData, progress: &crate::data::perfection::Progress) -> Step {
         let stock = &menu.stock;
         for entry in stock.iter() {
             let id = entry.id.clone();
@@ -54,7 +54,7 @@ impl Cart {
             let n = affordable(want, entry, money);
             // (room made first: a full pack refuses the purchase)
             if n > 0 {
-                if let Some(way) = crate::tasks::make_way(w, progress, &id) {
+                if let Some(way) = crate::tasks::make_way(w, data, progress, &id) {
                     return way;
                 }
             }
@@ -97,7 +97,7 @@ impl Task for Cart {
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let menu = ctx.world.menu.as_ref()?;
-        (menu.kind == "ShopMenu" && !self.finished).then(|| self.shop_menu(menu, ctx.world.player.money, ctx.world, ctx.progress))
+        (menu.kind == "ShopMenu" && !self.finished).then(|| self.shop_menu(menu, ctx.world.player.money, ctx.world, ctx.data, ctx.progress))
     }
 
     fn step(&mut self, ctx: &mut Ctx) -> Step {

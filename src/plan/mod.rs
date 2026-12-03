@@ -255,6 +255,10 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
             }
             let (sx, sy) = plot.iter().fold((0, 0), |a, p| (a.0 + p.0, a.1 + p.1));
             taken.extend(crate::tasks::tapper::lay_grove(mem, farm, (sx / plot.len() as i64, sy / plot.len() as i64), &taken));
+            // (and the sap row beside it, while the statue of blessings waits for sap)
+            if goals::fiber::sap_short(&w.with_stored(i.storage), i.progress) {
+                taken.extend(crate::tasks::tapper::lay_sap_row(mem, farm, (sx / plot.len() as i64, sy / plot.len() as i64), &taken));
+            }
             // the orchard's row, laid out once (by the house)
             goals::orchard::lay_row(mem, farm, farm.spot("house_door").unwrap_or((farm.w / 2, farm.h / 2)), &taken);
             goals::orchard::move_shut(mem, farm, &taken);
@@ -318,7 +322,8 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         out.push(Box::new(rod));
     }
     if !tended {
-        out.extend(tend_machines(i, mem, &keep));
+        // (the keep undiscounted: the refill draws on the chests, and the fruit salad's one stored apricot went to a jar)
+        out.extend(tend_machines(i, mem, &Keep::build(w, i.data, i.progress, i.storage.is_some())));
     }
     // seeds for the empty plot tiles, then plant them (once the chores have seen which are empty)
     if w.clock.season != crate::world::Season::Winter {
@@ -370,6 +375,7 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         out.insert(0, round);
     }
     out.retain(|t| !t.shut_today(&w.clock));
+    out.extend(quests::drops_hunt(w, i.data, i.progress));
     // the Fair: the best the farm has to show goes along for the grange display, and the day is spent there (its
     // prize counter has a stardrop)
     // (not once its stardrop is eaten and its scarecrow stands: the day is the farm's and the Mines' then)
@@ -382,7 +388,9 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         let picks = crate::tasks::fest::grange_picks(all.items(), &|item| asked.iter().any(|(id, _)| id == item.bare_id()));
         let fetch = Box::new(Fetch::optional(picks.iter().map(|item| (item.bare_id().to_string(), 1)).collect()));
         let fair = Box::new(Sequence { label: crate::tasks::fest::FAIR.to_string(), tasks: vec![fetch, Box::new(crate::tasks::fest::Fair::default())] });
-        out.push(Box::new(crate::tasks::quest::Between { from: 900, to: 1400, task: fair }));
+        // (the day's great errand: left to take its turn among the day's others, the Luau's soup was walked to at
+        // ten past two, its pot cleared)
+        out.push(Box::new(crate::tasks::town::Foremost(Box::new(crate::tasks::quest::Between { from: 900, to: 1400, task: fair }))));
     }
     // the Luau: a gold-starred thing to eat worth a hundred and sixty gold into its soup, for the governor's best
     // word (an achievement), while that is still to be had
@@ -392,7 +400,8 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         if let Some(item) = all.items().filter(|it| crate::tasks::fest::luau::fit(it)).max_by_key(|it| it.price) {
             let fetch = Box::new(Fetch::optional(vec![(item.bare_id().to_string(), 1)]));
             let luau = Box::new(Sequence { label: crate::tasks::fest::luau::LUAU.to_string(), tasks: vec![fetch, Box::new(crate::tasks::fest::luau::Luau::new(f))] });
-            out.push(Box::new(crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: luau }));
+            let timed = crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: luau };
+            out.push(Box::new(crate::tasks::town::Foremost(Box::new(timed))));
         }
     }
     // a festival with a booth that sells what the collections ask for (a recipe, a scarecrow of the set): walked into
@@ -405,7 +414,8 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
         // (and what a stall sells by the dozen: the Egg Festival's strawberry seeds)
         let growing: Vec<String> = mem.recall(farming::GROWING).as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let bulk = goals::seasons::stall_wants(f.name, &all, i.progress, &growing);
-        out.push(Box::new(crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: Box::new(Booth::new(f, wants).buying(bulk)) }));
+        let timed = crate::tasks::quest::Between { from: f.open, to: crate::world::time_of(crate::world::minutes_of(f.close) - 20), task: Box::new(Booth::new(f, wants).buying(bulk)) };
+        out.push(Box::new(crate::tasks::town::Foremost(Box::new(timed))));
     }
     // the town's rounds that can wait (the museum, Clint's geodes and ore, the Community Center's boards) are walked
     // on the town's days only: every morning one or another of them was due, and with them all a day's errands ran
@@ -425,7 +435,10 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     // (nor on the bookseller's day with books of his to buy: he comes two days a season, and on the third year's fall
     // 19th the island took the day while 369,000 gold waited for him; "out of time" at six)
     let at_bookseller = |t: &dyn Task| t.name() == crate::plan::goals::books::BUY;
-    if out.iter().any(|t| at_festival(t.as_ref())) || out.iter().any(|t| at_bookseller(t.as_ref())) {
+    // (nor in the week of an order that wants a hundred of a monster's leavings: its hunt is begun by eleven, and
+    // the island's morning made Gunther's and Willy's hunts "too late" day after day)
+    let hunting = |t: &dyn Task| t.name().starts_with(quests::DROPS_HUNT);
+    if out.iter().any(|t| at_festival(t.as_ref()) || at_bookseller(t.as_ref()) || hunting(t.as_ref())) {
         out.retain(|t| t.name() != "a day in the desert" && t.name() != "a day on the island");
     }
 
@@ -781,9 +794,15 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
     // (and never what the museum still lacks: the first dinosaur egg ever found went into the mayonnaise machine, and
     // the museum's case stayed empty)
     let lacking: Vec<String> = i.progress.museum.missing.iter().map(|id| crate::world::item::bare(id).to_string()).collect();
-    let museum = lacking.clone();
+    let museum: Vec<String> = lacking.iter().cloned().chain(crate::plan::goals::kitchen::unmade_ingredients(i.data, i.progress)).collect();
     let spare_keep = keep.clone();
     let spare_museum = museum.clone();
+    // what the raccoons' request is made of goes into its machine before anything else, until the good is had (a keg
+    // freed each morning was refilled with starfruit, and the last request's bok choy found "no keg free" for days)
+    // (and the ancient fruit to the seed makers alone while the field's seeds are short: see `farming::seeds_first`)
+    let stocked = i.world.with_stored(i.storage);
+    let mut first = crate::tasks::home::raccoon::machines_first(&i.progress.extra, &stocked);
+    first.extend(farming::seeds_first(&stocked, mem));
     let machines = Box::new(
         Machines::new("Farm", Box::new(move |item| Keep::always(item) || museum.iter().any(|m| m == item.bare_id()) || keep.held_for_others(item.bare_id()) >= item.stack))
             .refilling(Box::new(move |item| {
@@ -792,9 +811,13 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
                 }
                 (item.stack - spare_keep.held_for_others(item.bare_id())).max(0)
             }))
-            .making_room(keep_room.clone()),
+            .making_room(keep_room.clone())
+            .feeding_first(first.clone()),
     );
     let mut tasks: Vec<Box<dyn Task>> = Vec::new();
+    if !first.is_empty() {
+        tasks.push(Box::new(Fetch::optional(first.iter().map(|(machine, of)| (of.clone(), crate::tasks::craft::first_batch(machine))).collect())));
+    }
     let needs = smelting(i.world, i.storage, i.progress.quests.has(crate::data::quests::SMELTING), economy::furnaces(mem));
     // (what is carried already needs no trip to the chest: the fetch finds nothing to take and is done)
     if milestones::from_chest(i.world, i.storage, &needs).is_some_and(|take| !take.is_empty()) {
@@ -832,15 +855,15 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
 pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
     let mut keep = Keep::build(i.world, i.data, i.progress, i.storage.is_some());
     let mut out: Vec<Box<dyn Task>> = Vec::new();
-    // seeds bought today go into the ground (and get their water) before bed, while there is evening left for it
-    if i.world.clock.time < farming::LAST_PLANTING && farming::seeds_to_plant(i.world, i.data) {
-        out.push(Box::new(Chores::new(2400)));
-    }
-    // (a furnace emptied and refilled twice a day makes two bars; but not begun late: the round of thirty machines
-    // set all over the farm is an hour and more, and from half past nine it ended in bed after midnight, night after
-    // night)
+    // (a furnace fed twice a day makes two bars; but not begun late: the round of thirty machines is an hour and more,
+    // and from half past nine it ended in bed after midnight, night after night; and before the planting, which ran
+    // to midnight and sent the round walking the farm in the dark until two)
     if i.world.clock.time < MACHINES_EVENING_BY {
         out.extend(tend_machines(i, mem, &keep));
+    }
+    // seeds bought today go into the ground (and get their water) before bed, while there is evening left for it
+    if i.world.clock.time < farming::LAST_PLANTING && farming::seeds_to_plant(i.world, i.data) {
+        out.push(Box::new(Chores::new(farming::LAST_PLANTING)));
     }
     // tomorrow's floors of the Mines are paid for in health: on the way home, salads from the Saloon
     if let Some(shop) = activities::provisions(i, activities::PROVISIONS) {

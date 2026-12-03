@@ -44,6 +44,11 @@ pub fn ripe(progress: &Progress) -> bool {
 pub fn errands(w: &World, all: &World, progress: &Progress, keep: &Keep) -> Vec<Box<dyn Task>> {
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     if !wanted(progress) {
+        // (the order done, the bed's taro is reaped all at once and the lower rows go back to the ancient fruit: fifty-
+        // seven ripe taro stood there a year after the panel was made, and the ancient fruit kept to the upper rows)
+        if count(progress, "taroSown") > 0 {
+            out.push(Box::new(Sequence { label: "clear the greenhouse's taro".to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(Glass::reap(TARO_BED))] }));
+        }
         return out;
     }
     // the order under way asks for taro: all of it reaped (the day's shipping takes it to the bin)
@@ -127,7 +132,8 @@ pub fn ancient(w: &World, all: &World, progress: &Progress, keep: &Keep, mem: &c
     let (x0, y0, x1, y1) = bed.rect;
     let room = ((x1 - x0 + 1) * (y1 - y0 + 1) - bed.sprinklers.len() as i64 - planted).max(0);
     let take = seeds.min(room);
-    let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(keep.clone(), 2)), Box::new(FillCan::new())];
+    // (room for the harvest in each of its qualities: with two slots the picking said "Inventory Full" twenty times)
+    let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(keep.clone(), 6)), Box::new(FillCan::new())];
     if take > w.count(seed) {
         tasks.push(Box::new(Fetch::optional(vec![(seed.to_string(), take)])));
     }

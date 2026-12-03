@@ -335,6 +335,22 @@ namespace SdvBotBridge
                     }
                 }
             }
+            // (and the Night Market's boats, opened by their tile's index alone, as the game's own check reads it: the
+            // magic boat's shop (70 of the market's sheet: summer's seeds on the second night) and the travelling
+            // cart's (399))
+            if (loc.Name == "BeachNightMarket")
+            {
+                for (int y = 0; y < layer.LayerHeight; y++)
+                {
+                    for (int x = 0; x < layer.LayerWidth; x++)
+                    {
+                        int index = loc.getTileIndexAt(x, y, "Buildings", "night market");
+                        string name = index == 70 ? "MagicBoat" : index == 399 ? "NightTraveler" : null;
+                        if (name != null && !list.Any(a => a.Item1 == x && a.Item2 == y))
+                            list.Add((x, y, name));
+                    }
+                }
+            }
             // (and the bedroom doors: an interior door's tile, with its "Door <name>" action, is lifted off the
             // Buildings layer while the door stands open, so the scan above never saw Sam's, Alex's or Marnie's, and
             // walks went into them: "You're not good enough friends ...")
@@ -592,7 +608,8 @@ namespace SdvBotBridge
                             Add("bus", x, y);
             }
             // the Night Market's submarine (its door on the pier: tile 653 of the market's own sheet), its travelling
-            // cart (877), and inside the submarine the captain's lever (217), by the game's own checks
+            // cart (399: 877 is the gift giver's), and inside the submarine the captain's lever (217), by the game's
+            // own checks
             if (loc.Name == "BeachNightMarket" || loc.Name == "Submarine")
             {
                 var layer = loc.Map.GetLayer("Buildings");
@@ -609,7 +626,7 @@ namespace SdvBotBridge
                         int index = loc.getTileIndexAt(x, y, "Buildings", "night market");
                         if (index == 653 && s["submarine"] == null)
                             Add("submarine", x, y);
-                        if (index == 877 && s["cart"] == null)
+                        if (index == 399 && s["cart"] == null)
                             Add("cart", x, y);
                     }
                 }

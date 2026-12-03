@@ -89,7 +89,7 @@ impl Stall {
             Some((id, n, recipe)) => {
                 // (room made first: a full pack refuses the purchase)
                 if !recipe && !id.starts_with("name:") {
-                    if let Some(way) = crate::tasks::make_way(ctx.world, ctx.progress, &id) {
+                    if let Some(way) = crate::tasks::make_way(ctx.world, ctx.data, ctx.progress, &id) {
                         return Some(way);
                     }
                 }

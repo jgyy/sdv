@@ -208,6 +208,8 @@ pub const COFFEE: &str = "433";
 pub const COFFEE_PRICE: i64 = 3000;
 /// The stone a rich farm buys at Robin's for a dive's staircases (ninety-nine each), when less than so much is by.
 const DIVE_STONE: i64 = 1500;
+/// Free slots made before winter's wild things are fetched for their packets.
+const WILD_ROOM: i64 = 8;
 /// Stone below which a rich farm buys more for the dive's staircases.
 const DIVE_STONE_LOW: i64 = 3000;
 /// What a stone costs at Robin's, in gold.
@@ -257,11 +259,9 @@ const SUBMARINE_FISH: [&str; 3] = ["798", "799", "800"];
 /// Hour (hhmm) the rod is put up for the way home from the submarine.
 const SUBMARINE_UNTIL: i64 = 2230;
 
-/// Wild things a bundle may wait for, the season they are found in and the places walked for them.
-const WILD: [(&str, Season, &[&str]); 3] =
-    [("406", Season::Fall, &["BusStop", "Town", "Mountain", "Forest", "Backwoods"]), ("392", Season::Winter, &["Beach"]), ("414", Season::Winter, &["BusStop", "Town", "Mountain", "Forest"])];
-/// Such a round ends by this hour (hhmm).
-const FORAGE_UNTIL: i64 = 1130;
+/// Such a round ends by this hour (hhmm). (What is found lies where it grew until it is picked: held to the morning,
+/// the round for the life elixir's morel was begun after the morning's errands, at twenty to two, and ended at once.)
+const FORAGE_UNTIL: i64 = 1700;
 /// The town day's round of the ground for the museum, and when it ends.
 const MUSEUM_ROUND: [&str; 7] = ["Farm", "BusStop", "Town", "Beach", "Forest", "Mountain", "Backwoods"];
 /// Hour (hhmm) the town day's round of the ground for the museum ends.
@@ -320,14 +320,7 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     let all = w.with_stored(storage);
     let clock = &w.clock;
     let keep = crate::plan::keep::Keep::build(w, data, progress, storage.is_some());
-    // three galaxy souls bought of Mr. Qi: forged into the galaxy sword at home, with the mini-forge out of the chest
-    // and twenty cinder shards a soul (the third makes it the infinity blade)
-    let sword = isle::GALAXY_SWORD;
-    if all.count(isle::SOUL) >= 3 && all.items().any(|i| i.id == sword) && all.count("848") >= 60 && all.items().any(|i| i.id == "(BC)MiniForge") {
-        let needs = vec![("(BC)MiniForge".to_string(), 1), (isle::SOUL.to_string(), 3), ("848".to_string(), 60)];
-        let forge = crate::tasks::town::ForgeSword::new(sword, isle::SOUL);
-        out.push(Box::new(Sequence { label: forge.name(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 4)), Box::new(crate::tasks::upkeep::Fetch::new(needs)), Box::new(forge)] }));
-    }
+    out.extend(isle::forge(&all, data, progress, &keep));
     // the mystic tree's seed, once made: into the ground in the tappers' grove, four tiles down from its first tree
     // (the clearing spares it as it spares the grove's own, and a tapper goes on it when it is grown)
     if all.count(crate::tasks::tapper::MYSTIC_SEED) > 0 {
@@ -461,6 +454,8 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     }
     // a banana or a mango sapling bartered for on the island: under the greenhouse's glass
     out.extend(orchard::tropical(&all, mem, progress.built.iter().any(|b| b == "Greenhouse")));
+    // (and a fruit tree whose fruit a dish still to cook wants)
+    out.extend(orchard::for_dishes(&all, data, progress, mem, progress.built.iter().any(|b| b == "Greenhouse")));
     // (and their fruit picked, two days in three: a tree holds three at the most; not on the island's day, which
     // leaves from the barn door)
     if clock.day % 3 != 1 {
@@ -532,6 +527,7 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     out.extend(isle::trip(w, &all, data, progress, &keep, mem));
     out.extend(isle::keepsake(&all, progress));
     out.extend(fiber::errands(w, &all, data, progress, &keep));
+    out.extend(fiber::sap_errands(w, &all, data, progress, &keep, mem));
     out.extend(panel::errands(w, &all, progress, &keep));
     out.extend(panel::berries(w, &all, progress, &keep));
     out.extend(panel::ancient(w, &all, progress, &keep, mem));
@@ -616,8 +612,9 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
             out.push(Box::new(shop));
         }
     }
-    // iron ore and coal for the cavern's bombs, bought likewise
-    if crate::plan::activities::cavern_wanted(&all, progress) && w.player.money >= crate::plan::activities::DIVE_RICH && progress.known_crafting.iter().any(|r| r == "Bomb") {
+    // iron ore and coal for the cavern's bombs, bought likewise (and only short of Perfection: see the stone below)
+    let diving = progress.game_percent < 1.0 && crate::plan::activities::cavern_wanted(&all, progress);
+    if diving && w.player.money >= crate::plan::activities::DIVE_RICH && progress.known_crafting.iter().any(|r| r == "Bomb") {
         let had: i64 = crate::tasks::mine::BOMBS.iter().map(|id| all.count(id)).sum();
         let (ore, coal) = ((BLAST_ORE - all.count("380")).max(0), (BLAST_COAL - all.count("382")).max(0));
         if had < BOMBS_RICH / 2 && (ore > 0 || coal > 0) {
@@ -641,11 +638,13 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // and in thirty-two days a million and fifty thousand gold of stone went down the cavern while the clock, a
     // tenth of Perfection for ten million, waited on a purse that grew by seven hundred thousand)
     let clock_first = progress.has("hasPickedUpMagicInk") && !progress.gold_clock;
-    // (the Cryptic Note's dive takes four times the staircases: their stone bought in the same measure)
-    let scale = crate::plan::activities::dive_staircases(w, progress) / crate::plan::activities::DIVE_STAIRCASES_RICH;
-    if crate::plan::activities::cavern_wanted(&all, progress)
+    // (and only while Perfection is short: past it a dive is the Cryptic Note's alone, a quest of no gold, and 7,500
+    // stone bought for it in one summer were the summer's whole profit, 750,000 gold)
+    let scale = crate::plan::activities::stone_scale(w, progress);
+    if scale > 0
+        && crate::plan::activities::cavern_wanted(&all, progress)
         && w.player.money >= crate::plan::activities::DIVE_RICH
-        && all.count("390") < DIVE_STONE_LOW * scale.max(1)
+        && all.count("390") + 99 * all.count(crate::tasks::mine::STAIRCASE) < DIVE_STONE_LOW * scale.max(1)
         && progress.has("ccVault")
         && !clock_first
     {
@@ -673,7 +672,9 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     if let Some((name, needs, sets)) = seasons::wild_packets(clock, &all, data, progress) {
         crate::log_info!(LOG, "the field in winter: {sets} packets of {name} from the wild things at hand");
         let needs: Vec<(String, i64)> = needs.into_iter().map(|(id, n)| (id, n * sets)).collect();
-        let tidy = Box::new(Tidy::new(crate::plan::keep::Keep::build(w, data, progress, storage.is_some()), false));
+        // (room made for the four things in each quality they come in: with one slot free, a crystal fruit of one
+        // quality came and the rest stayed in the chest, and the packets failed three mornings running)
+        let tidy = Box::new(Tidy::with_room(crate::plan::keep::Keep::build(w, data, progress, storage.is_some()), WILD_ROOM));
         let craft = fetching(needs, Box::new(crate::tasks::craft::Craft::new(name, false, sets)));
         out.push(Box::new(Sequence { label: format!("craft {name} x{sets}"), tasks: vec![tidy, craft] }));
     }
@@ -738,9 +739,9 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     let c = &progress.center;
     let open = c.unlocked && c.can_read && !c.joja && !c.complete;
     let wanted = if open { bundles::wanted_items(&bundles::states(&data.bundles, &c.bundles)) } else { Default::default() };
-    let lacking = |id: &str| wanted.contains_key(id) && all.count(id) == 0;
+    let lacking = |id: &str| (wanted.contains_key(id) || kitchen::unmade_takes(data, progress, id)) && all.count(id) == 0;
     if clock.day % 2 == 0 && clock.time < FORAGE_UNTIL - 200 {
-        if let Some((id, _, round)) = WILD.iter().find(|(id, season, _)| *season == clock.season && lacking(id)) {
+        if let Some((id, _, round)) = kitchen::WILD.iter().find(|(id, season, _)| *season == clock.season && lacking(id)) {
             let round: Vec<String> = round.iter().filter(|p| !crate::data::calendar::festival_at(clock, p)).map(|p| p.to_string()).collect();
             out.push(Box::new(crate::tasks::forage::Forage::new(round, FORAGE_UNTIL).seeking(id)));
         }
@@ -868,6 +869,7 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     if clock.season == Season::Winter && (15..=17).contains(&clock.day) && !deep.is_empty() && w.player.money >= fare * 2 && w.tool(crate::world::Tool::FishingRod).is_some() {
         out.push(Box::new(crate::tasks::town::submarine::Ride::new(deep, SUBMARINE_UNTIL)));
     }
+    out.extend(kitchen::boat_seeds(&all, data, progress));
     // the statue in the Secret Woods: a sweet gem berry held up to it, and a second press for the stardrop it gives
     // (the berry gone into it already on an earlier day: the second press alone)
     let fed = !mem.recall(crate::tasks::town::STATUE_FED).is_null() || STATUE_FED_ON.contains(&clock.days_played);

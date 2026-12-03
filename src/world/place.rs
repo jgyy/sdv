@@ -124,6 +124,9 @@ pub struct TreeAt {
     /// a seed hangs in it, to be shaken down
     #[serde(deserialize_with = "lenient::flag")]
     pub seed: bool,
+    /// moss grows on it (a blade swung beside it takes it)
+    #[serde(deserialize_with = "lenient::flag")]
+    pub moss: bool,
 }
 
 /// A large resource: stump, log, boulder, meteorite (2x2).

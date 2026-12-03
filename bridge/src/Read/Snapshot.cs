@@ -506,8 +506,9 @@ namespace SdvBotBridge
                         }
                         break;
                     // (a felled tree's stump stands until the axe takes it too: told apart, as no tapper goes on it)
+                    // (and moss on it: a swing of a blade beside it takes one or two, for the statue of blessings)
                     case Tree t:
-                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = t.stump.Value ? "stump" : "tree", ["seed"] = t.hasSeed.Value, ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0, ["species"] = t.treeType.Value });
+                        trees.Add(new JObject { ["x"] = x, ["y"] = y, ["kind"] = t.stump.Value ? "stump" : "tree", ["seed"] = t.hasSeed.Value, ["stage"] = t.growthStage.Value, ["tapped"] = t.tapped.Value, ["fruit"] = 0, ["species"] = t.treeType.Value, ["moss"] = t.hasMoss.Value });
                         break;
                     case Grass:
                         grass.Add(Util.Pos(x, y));

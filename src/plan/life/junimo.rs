@@ -61,15 +61,16 @@ fn reaped(at: Pos) -> impl Iterator<Item = Pos> {
     (cy - REACH..=cy + REACH).flat_map(move |y| (cx - REACH..=cx + REACH).map(move |x| (x, y)))
 }
 
-/// Choose the sites, once the plot is laid out (see the module's note). Bare ground only (soil or grass, untilled):
-/// a tile with a crop on it would have to wait out its crop, and a dead one stands until it is cut.
-pub fn choose(farm: &Grid, plot: &[Pos]) -> Vec<Pos> {
+/// Choose the sites, once the plot is laid out (see the module's note), beside those `had` already. Bare ground only
+/// (soil or grass, untilled): a tile with a crop on it would have to wait out its crop, and a dead one stands until it
+/// is cut.
+pub fn choose(farm: &Grid, plot: &[Pos], had: &[Pos]) -> Vec<Pos> {
     let in_plot: HashSet<Pos> = plot.iter().copied().collect();
     let bare = |p: Pos| in_plot.contains(&p) && farm.diggable(p.0, p.1) && matches!(farm.at(p.0, p.1), Tile::Soil | Tile::Grass);
     let candidates: Vec<Pos> = plot.iter().copied().filter(|&at| footprint(at).all(bare)).collect();
-    let mut covered: HashSet<Pos> = HashSet::new();
-    let mut chosen: Vec<Pos> = Vec::new();
-    let mut used: HashSet<Pos> = HashSet::new();
+    let mut covered: HashSet<Pos> = had.iter().copied().flat_map(reaped).collect();
+    let mut chosen: Vec<Pos> = had.to_vec();
+    let mut used: HashSet<Pos> = had.iter().copied().flat_map(footprint).collect();
     while chosen.len() < HUTS {
         let gain = |at: Pos| reaped(at).filter(|p| in_plot.contains(p) && !covered.contains(p) && !used.contains(p)).count();
         let best = candidates.iter().copied().filter(|&at| footprint(at).all(|p| !used.contains(&p))).max_by_key(|&at| (gain(at), -at.1, -at.0));
@@ -81,19 +82,21 @@ pub fn choose(farm: &Grid, plot: &[Pos]) -> Vec<Pos> {
     chosen
 }
 
-/// The sites, chosen and remembered the first time the plot is big enough; their tiles leave the plot.
-pub fn plan(mem: &mut Memory, farm: &Grid) -> Vec<Pos> {
+/// The sites, chosen and remembered the first time the plot is big enough; their tiles leave the plot. Once every
+/// hut chosen stands (`standing`), more are chosen beside them for the plot they do not reach (two were chosen while
+/// the plot was small, and two thousand tiles grew beyond their reach, harvested by hand or not at all).
+pub fn plan(mem: &mut Memory, farm: &Grid, standing: usize) -> Vec<Pos> {
     let had = sites(mem);
-    if !had.is_empty() {
+    if had.len() >= HUTS || !had.is_empty() && standing < had.len() {
         return had;
     }
     let plot = crate::tasks::plot::from_json(mem.recall("plot"));
     if plot.len() < LEAST_PLOT {
         return had;
     }
-    let chosen = choose(farm, &plot);
-    if chosen.is_empty() {
-        return chosen;
+    let chosen = choose(farm, &plot, &had);
+    if chosen.len() <= had.len() {
+        return had;
     }
     let taken: HashSet<Pos> = chosen.iter().copied().flat_map(footprint).collect();
     let rest: Vec<Pos> = plot.into_iter().filter(|p| !taken.contains(p)).collect();
@@ -133,7 +136,7 @@ pub fn errands(w: &World, all: &World, progress: &Progress, mem: &mut Memory, fa
         return out;
     }
     let sites = match farm {
-        Some(farm) => plan(mem, farm),
+        Some(farm) => plan(mem, farm, progress.junimo_huts.len()),
         None => sites(mem),
     };
     let standing: Vec<Pos> = progress.junimo_huts.iter().map(|h| (h.0, h.1)).collect();
@@ -163,7 +166,7 @@ mod tests {
         let row_refs: Vec<&str> = rows.iter().map(String::as_str).collect();
         let farm = Grid::from_rows("Farm", &row_refs);
         let plot: Vec<Pos> = (5..25).flat_map(|y| (5..45).map(move |x| (x, y))).collect();
-        let chosen = choose(&farm, &plot);
+        let chosen = choose(&farm, &plot, &[]);
         assert!(chosen.len() >= 2, "{chosen:?}");
         for at in &chosen {
             assert!(footprint(*at).all(|p| plot.contains(&p)), "{at:?} inside the plot");
@@ -172,6 +175,10 @@ mod tests {
         let mut seen = HashSet::new();
         assert!(chosen.iter().flat_map(|at| footprint(*at)).all(|p| seen.insert(p)));
         // a plot too small for one hut's worth: none
-        assert!(choose(&farm, &plot[..40]).is_empty() || choose(&farm, &plot[..40]).len() == 1);
+        assert!(choose(&farm, &plot[..40], &[]).is_empty() || choose(&farm, &plot[..40], &[]).len() == 1);
+        // beside one already standing, the next go where it does not reach, and it is kept
+        let more = choose(&farm, &plot, &chosen[..1]);
+        assert_eq!(more[0], chosen[0]);
+        assert!(more.len() >= 2 && more[1..].iter().all(|at| !reaped(chosen[0]).any(|p| p == *at)), "{more:?}");
     }
 }

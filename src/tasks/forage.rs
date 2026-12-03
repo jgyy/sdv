@@ -198,7 +198,10 @@ fn finds(w: &World) -> Vec<Pos> {
     let dig = w.here.spots.iter().filter(|s| s.kind != "panning" && w.tool(Tool::Hoe).is_some()).map(|s| (s.x, s.y));
     // (and an oak off the farm with an acorn hanging in it, shaken: the mystic tree's seed is made of five, and none
     // was ever come by but from the farm's own felled oaks)
-    let oaks = w.here.trees.iter().filter(|t| !w.here.farm && t.kind == "tree" && t.seed && !t.tapped && (t.species == "1" || t.species == "2")).map(|t| (t.x, t.y));
+    // (and a palm with a coconut in it: on the island one shaken down in ten is a golden coconut, and the field office's
+    // fossilized skull lies in those alone; the plain ones buy more of them of the island's trader, ten each)
+    let palm = |t: &crate::world::TreeAt| t.species == "6" || t.species == "9";
+    let oaks = w.here.trees.iter().filter(|t| !w.here.farm && t.kind == "tree" && t.seed && !t.tapped && (t.species == "1" || t.species == "2" || palm(t))).map(|t| (t.x, t.y));
     lying.chain(wild).chain(dig).chain(w.here.bushes.iter().copied()).chain(oaks).collect()
 }
 
@@ -446,7 +449,7 @@ impl Task for Lumber {
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         // clearing the farm: the grass, and every wild tree whatever its age but the ones kept for the tappers
         if self.clean {
-            let spared = crate::tasks::tapper::spared(&w.here.trees, grid.spot("house_door").unwrap_or((grid.w / 2, grid.h / 2)), &crate::tasks::tapper::grove(ctx.mem));
+            let spared = crate::tasks::tapper::spared(&w.here.trees, grid.spot("house_door").unwrap_or((grid.w / 2, grid.h / 2)), &crate::tasks::tapper::kept(ctx.mem));
             let scythe = tool_slot(w, Tool::Weapon).is_some();
             let axe = !tired && tool_slot(w, Tool::Axe).is_some();
             // (a seed comes up for the pickaxe or the hoe as well: with the axe away at Clint's the day's new seeds
@@ -511,10 +514,12 @@ impl Task for Lumber {
         }
         // until the scarecrow is up, weeds (its fiber) come first
         let want_fiber = self.fiber_only || ctx.mem.recall("scarecrow").is_null();
+        // (never the grove's or the sap row's trees: a mahogany grown and not yet tapped is felled for its wood)
+        let kept = if w.here.farm { crate::tasks::tapper::kept(ctx.mem) } else { Vec::new() };
         let mut best: Option<(i64, Pos, Tool)> = None;
         for y in 0..grid.h {
             for x in 0..grid.w {
-                if self.skip.contains(&(x, y)) {
+                if self.skip.contains(&(x, y)) || kept.contains(&(x, y)) {
                     continue;
                 }
                 let tool = match grid.at(x, y) {
@@ -692,5 +697,127 @@ fn tool_slot(w: &crate::world::World, tool: Tool) -> Option<i64> {
     match tool {
         Tool::Weapon => crate::tasks::farm::scythe(w).map(|s| s.slot),
         other => w.tool(other).map(|t| t.slot),
+    }
+}
+
+/// Swings at one mossy tree before it is left alone (a swing that reaches it takes the moss at once).
+const MOSS_SWINGS: i64 = 3;
+
+/// Take the moss off the grown trees of a round of places with the scythe: a swing of a blade beside a mossy tree
+/// takes one or two (the statue of blessings asks for 333 of it, and nothing else gathered any).
+pub struct Moss {
+    /// the places still to go round, last first
+    round: Vec<String>,
+    /// the game time (hhmm) to stop by
+    until: i64,
+    /// the walk under way
+    goto: Option<GoTo>,
+    /// the tree being scraped, and the swings at it so far
+    target: Option<(Pos, i64)>,
+    /// trees given up on in this place
+    skip: HashSet<Pos>,
+    /// swings made in all
+    swings: i64,
+}
+
+impl Moss {
+    /// A round of these places (in this order) until a game time.
+    pub fn new(places: &[&str], until: i64) -> Moss {
+        Moss { round: places.iter().rev().map(|p| p.to_string()).collect(), until, goto: None, target: None, skip: HashSet::new(), swings: 0 }
+    }
+
+    /// This place done: on to the next of the round.
+    fn next_place(&mut self) -> Step {
+        self.round.pop();
+        self.skip.clear();
+        self.target = None;
+        if self.round.is_empty() {
+            Step::Done
+        } else {
+            Step::Wait(0.0)
+        }
+    }
+}
+
+impl Task for Moss {
+    fn name(&self) -> String {
+        "scrape the moss off the woods' trees".to_string()
+    }
+
+    fn place(&self) -> Option<String> {
+        self.round.last().cloned()
+    }
+
+    fn deadline(&self) -> Option<i64> {
+        Some(self.until)
+    }
+
+    /// (its hour is when the work stops, not a door that shuts)
+    fn start_by(&self) -> Option<i64> {
+        None
+    }
+
+    fn achieved(&self) -> Option<i64> {
+        Some(self.swings)
+    }
+
+    fn step(&mut self, ctx: &mut Ctx) -> Step {
+        if let Some(wait) = busy(ctx.world) {
+            return wait;
+        }
+        if ctx.world.clock.time >= self.until {
+            return Step::Done;
+        }
+        if let Some(goto) = self.goto.as_mut() {
+            match goto.step(ctx) {
+                Step::Done => self.goto = None,
+                Step::Fail(_) if self.round.last().is_none_or(|p| *p != ctx.world.player.location) => {
+                    self.goto = None;
+                    return self.next_place();
+                }
+                Step::Fail(_) => {
+                    self.goto = None;
+                    if let Some((at, _)) = self.target.take() {
+                        self.skip.insert(at);
+                    }
+                    return Step::Wait(0.0);
+                }
+                other => return other,
+            }
+        }
+        let Some(place) = self.round.last().cloned() else { return Step::Done };
+        let w = ctx.world;
+        let Some(scythe) = tool_slot(w, Tool::Weapon) else { return Step::Fail("no scythe to scrape the moss with".to_string()) };
+        if w.player.location != place {
+            self.goto = Some(GoTo::location(&place));
+            return Step::Wait(0.0);
+        }
+        // the tree in hand: struck from beside it until its moss is gone
+        if let Some((at, n)) = self.target {
+            let mossy = w.here.trees.iter().any(|t| (t.x, t.y) == at && t.moss);
+            if mossy && n < MOSS_SWINGS && distance(w.player.pos(), at) == 1 {
+                self.target = Some((at, n + 1));
+                self.swings += 1;
+                return use_tool(scythe, at);
+            }
+            if mossy {
+                self.skip.insert(at);
+            }
+            self.target = None;
+        }
+        let grid = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
+        let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
+        let mossy = w.here.trees.iter().filter(|t| t.kind == "tree" && t.moss && t.stage >= 5 && !self.skip.contains(&(t.x, t.y)));
+        let Some((tree, _)) = dist.nearest_next_to(mossy, |t| (t.x, t.y)) else { return self.next_place() };
+        let at = (tree.x, tree.y);
+        self.target = Some((at, 0));
+        if distance(w.player.pos(), at) == 1 {
+            return Step::Wait(0.0);
+        }
+        self.goto = Some(GoTo::next_to(&place, at));
+        Step::Wait(0.0)
     }
 }

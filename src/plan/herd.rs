@@ -11,7 +11,7 @@ use crate::tasks::{Sequence, Task};
 use crate::world::{Storage, World};
 
 /// Days of hay bought at a time, and the days' worth left in store when more is bought.
-const HAY_DAYS: i64 = 7;
+const HAY_DAYS: i64 = 20;
 /// Days of hay left in store at or below which more is bought.
 const HAY_DAYS_LEFT: i64 = 3;
 
@@ -28,14 +28,28 @@ const SILOS: i64 = 3;
 /// What Robin asks in gold for a silo.
 const SILO_GOLD: i64 = 100;
 /// Fish ponds kept at most: one for a squid (its ink: the shipping collection's and two dishes'), one for any fish
-/// (its roe, aged in a jar: the collection's).
-const PONDS: usize = 2;
+/// (its roe, aged in a jar: the collection's), and one more when a pond keeps a fish that makes neither.
+const PONDS: usize = 3;
+/// Fish a pond keeps without making roe (`Data/FishPondData`): the crab pot's catches (shells, seaweed and the like
+/// instead: a mussel pond stood two years without one roe, and the aged roe with it), the jellies, the squids (ink),
+/// and the sturgeon (its roe ages into caviar, not aged roe).
+const ROELESS: [&str; 16] = ["715", "716", "717", "718", "719", "720", "721", "722", "723", "372", "SeaJelly", "RiverJelly", "CaveJelly", "151", "799", "698"];
 /// What Robin asks in gold for a fish pond.
 const POND_GOLD: i64 = 5_000;
 /// A squid, as a thing carried.
 const SQUID: &str = "(O)151";
 /// The dearest fish put into the roe pond.
 const POND_FISH_PRICE: i64 = 150;
+
+/// A fish that makes roe in a pond, cheap enough to give one (a carried fish, any quality).
+pub fn makes_roe(item: &crate::world::Item) -> bool {
+    item.category == crate::world::item::category::FISH && item.price > 0 && item.price <= POND_FISH_PRICE && !ROELESS.contains(&item.bare_id())
+}
+
+/// Does a pond keep a fish that makes roe?
+pub fn roe_pond(progress: &Progress) -> bool {
+    progress.fish_ponds.iter().any(|p| !p.fish.is_empty() && !ROELESS.contains(&crate::world::item::bare(&p.fish)))
+}
 
 /// Are fish ponds still wanted: (for a squid's ink, for a fish's roe)?
 pub fn ponds_wanted(progress: &Progress) -> (bool, bool) {
@@ -44,14 +58,22 @@ pub fn ponds_wanted(progress: &Progress) -> (bool, bool) {
 }
 
 /// The fish ponds: built at Robin's while their ink or roe is wanted (no other source gave either: the Mines' squid
-/// kids dropped their ink into the lava), stocked with a squid and with the cheapest fish at hand, and emptied of what
-/// they make.
+/// kids dropped their ink into the lava), stocked with a squid and with the cheapest fish at hand that makes roe, and
+/// emptied of what they make.
 fn ponds(world: &World, progress: &Progress, storage: Option<&Storage>, keep: &Keep, money: i64, out: &mut Vec<Box<dyn Task>>) {
     use crate::tasks::home::ponds::{PondJob, TendPonds};
     let all = world.with_stored(storage);
     let (ink, roe) = ponds_wanted(progress);
-    let wanted = (usize::from(ink) + usize::from(roe)).min(PONDS);
-    if progress.fish_ponds.len() < wanted && money >= POND_GOLD + CUSHION && world.player.house_upgrade_days < 0 {
+    // (a pond counts for what its fish makes: one keeping mussels is no roe pond, and another is built beside it)
+    let bare = |p: &crate::data::perfection::FishPond| crate::world::item::bare(&p.fish).to_string();
+    let empty = progress.fish_ponds.iter().filter(|p| p.fish.is_empty()).count();
+    let ink_pond = progress.fish_ponds.iter().any(|p| p.fish == SQUID);
+    let roe_pond = roe_pond(progress);
+    let short = usize::from(ink && !ink_pond) + usize::from(roe && !roe_pond);
+    // (and one whose fish make nothing wanted is as good as empty: it is emptied below)
+    let useless = |p: &crate::data::perfection::FishPond| !p.fish.is_empty() && ROELESS.contains(&bare(p).as_str()) && !(ink && p.fish == SQUID);
+    let spare = empty + progress.fish_ponds.iter().filter(|p| useless(p)).count();
+    if short > spare && progress.fish_ponds.len() < PONDS && money >= POND_GOLD + CUSHION && world.player.house_upgrade_days < 0 {
         let needs = vec![("390".to_string(), 200), ("152".to_string(), 5), ("153".to_string(), 5)];
         if from_chest(world, storage, &needs).is_some() {
             if let Some(order) = AtCounter::new("Carpenter", "have Robin build a fish pond", "build", serde_json::json!({"building": "Fish Pond"}), 1).map(|o| o.costing(POND_GOLD)) {
@@ -60,25 +82,35 @@ fn ponds(world: &World, progress: &Progress, storage: Option<&Storage>, keep: &K
             }
         }
     }
-    let squid_kept = progress.fish_ponds.iter().any(|p| p.fish == SQUID);
-    let cheap_fish = all
-        .items()
-        .filter(|i| i.category == crate::world::item::category::FISH && i.price > 0 && i.price <= POND_FISH_PRICE && !keep.for_quest(i) && keep.held_for_others(i.bare_id()) < all.count(i.bare_id()))
-        .min_by_key(|i| i.price)
-        .map(|i| i.id.clone());
-    let mut squid_given = false;
+    // (the one put by for it first: held back from the bin for the pond, it is not "held for others")
+    let put_by = keep.pond_fish.as_deref().and_then(|id| all.items().find(|i| i.bare_id() == id)).map(|i| i.id.clone());
+    let cheap_fish =
+        put_by.or_else(|| all.items().filter(|i| makes_roe(i) && !keep.for_quest(i) && keep.held_for_others(i.bare_id()) < all.count(i.bare_id())).min_by_key(|i| i.price).map(|i| i.id.clone()));
+    let mut squid_given = ink_pond;
+    // (one roe pond: the next empty one waits for a squid, which bites on winter nights only)
+    let mut roe_given = roe_pond || !roe;
     let mut jobs: Vec<PondJob> = Vec::new();
     for p in progress.fish_ponds.iter().filter(|p| p.days_left == 0) {
-        let stock = if !p.fish.is_empty() {
-            None
-        } else if ink && !squid_kept && !squid_given && all.count(SQUID) > 0 {
-            squid_given = true;
-            Some(SQUID.to_string())
+        // (a pond whose fish make nothing wanted, with no empty one beside it: emptied and given the roe fish. The
+        // mussels put in as "the cheapest fish" made shells and seaweed for two years, and no roe)
+        let (stock, empty_first) = if p.fish.is_empty() {
+            if ink && !squid_given && all.count(SQUID) > 0 {
+                squid_given = true;
+                (Some(SQUID.to_string()), false)
+            } else if !roe_given && cheap_fish.is_some() {
+                roe_given = true;
+                (cheap_fish.clone(), false)
+            } else {
+                (None, false)
+            }
+        } else if useless(p) && empty == 0 && !roe_given && cheap_fish.is_some() {
+            roe_given = true;
+            (cheap_fish.clone(), true)
         } else {
-            cheap_fish.clone()
+            (None, false)
         };
         if !p.output.is_empty() || stock.is_some() {
-            jobs.push(PondJob { at: (p.x, p.y), stock });
+            jobs.push(PondJob { at: (p.x, p.y), stock, empty: empty_first });
         }
     }
     if !jobs.is_empty() && world.clock.time < 2200 {

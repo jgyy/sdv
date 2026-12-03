@@ -23,8 +23,14 @@ const SCROLL_ONE: &str = "96";
 const DUG_A_FLOOR: i64 = 20;
 /// The cave carrot (Marnie's request, and the shipping collection): crates and barrels hold one often.
 pub const CAVE_CARROT: &str = "78";
+/// The dinosaur egg (a pepper rex leaves one in ten), and the mayonnaise made of it (the shipping collection's).
+pub const DINO_EGG: &str = "107";
+/// See [`DINO_EGG`].
+pub const DINO_MAYO: &str = "807";
 /// Steps to a crate or barrel gone out of the way for while the cave carrot is wanted.
 const CRATE_REACH: i64 = 8;
+/// The same while the raccoons' requests want cave carrots: any crate on the floor (one in thirteen holds one or two).
+const CRATE_REACH_RACCOONS: i64 = 60;
 /// Health share below which the bot eats (or leaves, with nothing to eat).
 pub const HURT: f64 = 0.5;
 /// The share of energy below which the trip is called off.
@@ -34,6 +40,8 @@ const STAIR_SECONDS: f64 = 4.0;
 /// Game minutes a floor with nothing to break is waited on for its last monsters to come (a floor that opens only when
 /// all are slain; the flying ones cannot be walked up to).
 const INFESTED_WAIT: i64 = 30;
+/// The same with a staircase carried, the way down that does not wait on the monsters.
+const INFESTED_WAIT_STAIRS: i64 = 10;
 /// Staircases are not set down for the elevator's next floor after this (hhmm): bed comes first.
 const FLEE_LATEST: i64 = 2400;
 /// The least energy worked down to (below nothing the farmer crawls, and soon after passes out).
@@ -245,8 +253,10 @@ impl Mining {
         }
     }
 
-    /// A staircase set down beside the farmer (it is a ladder down the moment it lands), if one is carried.
-    fn staircase(&mut self, w: &World) -> Option<Step> {
+    /// A staircase set down beside the farmer (it is a ladder down the moment it lands), if one is carried: on one of
+    /// the eight tiles round, open floor with nothing on it (the four sides alone, tried blind, were walls and rocks
+    /// where the farmer stepped off the ladder, and a dive of ninety-four staircases turned back at the fourth floor).
+    fn staircase(&mut self, w: &World, grid: Option<&crate::world::Grid>) -> Option<Step> {
         // the ladder shows a moment after the staircase is set down: one set down and not yet seen is waited for (four
         // went down on one floor in a fifth of a second, each asked for because the last had "done nothing")
         let carried: i64 = w.items().filter(|i| i.id == STAIRCASE).map(|i| i.stack).sum();
@@ -264,7 +274,8 @@ impl Mining {
         }
         let item = w.items().find(|i| i.id == STAIRCASE)?;
         let pos = w.player.pos();
-        let at = [(0, 1), (1, 0), (0, -1), (-1, 0)].iter().map(|(dx, dy)| (pos.0 + dx, pos.1 + dy)).find(|p| !self.no_stairs.contains(p))?;
+        let open = |p: &Pos| grid.is_none_or(|g| g.passable(p.0, p.1)) && w.here.object_at(p.0, p.1).is_none() && !w.here.ladders.contains(p) && !w.here.shafts.contains(p);
+        let at = [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)].iter().map(|(dx, dy)| (pos.0 + dx, pos.1 + dy)).find(|p| !self.no_stairs.contains(p) && open(p))?;
         self.stair_set = Some((w.here.mine_level, carried, now, at));
         crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a staircase down from floor {} at {at:?}", w.here.mine_level);
         Some(crate::tasks::place(item.slot, at))
@@ -529,7 +540,7 @@ impl Task for Mining {
         // a full pack leaves what the floors give on the ground ("Inventory Full" fifty times on one hunt of the lava
         // floors): the cheapest thing nothing waits for makes way, a few times a floor
         if w.free_slots() == 0 && self.made_room < FLOOR_TRASHES {
-            if let Some(step) = crate::tasks::make_way(w, ctx.progress, "what the floor gives") {
+            if let Some(step) = crate::tasks::make_way(w, ctx.data, ctx.progress, "what the floor gives") {
                 self.made_room += 1;
                 return step;
             }
@@ -609,16 +620,10 @@ impl Task for Mining {
         // a crate or barrel near by while the cave carrot is still wanted (Marnie's request, the shipping collection):
         // they hold one often, and only those in the way were ever broken (three years, and not one carrot)
         // (and while the raccoons' request, or the next two, want more of them than are carried: five, then pickled)
-        let extra = &ctx.progress.extra;
-        let racc_carrots: i64 = crate::tasks::home::raccoon::wants(extra)
-            .into_iter()
-            .chain(crate::tasks::home::raccoon::upcoming(extra, 2))
-            .map(|(id, n)| match id.split_once(':') {
-                Some((kind, of)) if of == CAVE_CARROT => n * crate::tasks::home::raccoon::inputs_per(kind),
-                None if id == CAVE_CARROT => n,
-                _ => 0,
-            })
-            .sum();
+        // (the raccoons' wait goes across the floor for them: crates in the way only, or within eight steps, brought two
+        // carrots in a year and a half while their request for five stood, and "Good Neighbors" with it)
+        let racc_carrots = crate::tasks::home::raccoon::reserved(&ctx.progress.extra, CAVE_CARROT, 2);
+        let reach = if racc_carrots > 0 { CRATE_REACH_RACCOONS } else { CRATE_REACH };
         let carrot = ctx.progress.quests.open().any(|q| q.id == crate::data::quests::CARRY_IN[0].0) || ctx.progress.shipped.is_missing(CAVE_CARROT) || racc_carrots > 0;
         if carrot && w.count(CAVE_CARROT) < racc_carrots.max(1) && !leaving && !self.fleeing && !tired && health >= HURT {
             if let Some(pick) = w.tool(Tool::Pickaxe) {
@@ -633,7 +638,7 @@ impl Task for Mining {
                     .iter()
                     .filter(|o| o.kind == "container" && !self.skip.contains(&(o.x, o.y)))
                     .filter_map(|o| dist.next_to((o.x, o.y)).map(|d| (d, (o.x, o.y))))
-                    .filter(|(d, _)| *d <= CRATE_REACH)
+                    .filter(|(d, _)| *d <= reach)
                     .min();
                 if let Some((_, at)) = crate_near {
                     if distance(w.player.pos(), at) == 1 {
@@ -699,11 +704,17 @@ impl Task for Mining {
                 }
             }
         }
+        // what a board's order is after, wherever on the floor (see `chase`)
+        if let Some(step) = self.chase(ctx, w, &here, level, leaving, health) {
+            return step;
+        }
         // the Guild's lists before any way down: a mummy or a pepper rex that can be walked up to, wherever on the
         // floor (dived past by ladder and staircase, five mummies were slain in two seasons of dives)
         if self.skull && !leaving && !self.fleeing && health >= HURT && self.hunts < HUNT_WALKS && w.weapon().is_some() {
             let open = |key: &str| ctx.progress.monsters.iter().any(|m| m.key == key && m.left() > 0);
-            let listed = |m: &crate::world::Being| (m.name.contains("Mummy") && open("Mummies") && BOMBS.iter().any(|b| w.count(b) > 0)) || (m.name.contains("Pepper Rex") && open("Dinos"));
+            // (and a pepper rex while the bin waits for dinosaur mayonnaise: one in ten leaves a dinosaur egg)
+            let egg = ctx.progress.shipped.is_missing(DINO_MAYO) && w.count(DINO_EGG) == 0;
+            let listed = |m: &crate::world::Being| (m.name.contains("Mummy") && open("Mummies") && BOMBS.iter().any(|b| w.count(b) > 0)) || (m.name.contains("Pepper Rex") && (open("Dinos") || egg));
             if w.here.monsters.iter().any(|m| m.downed && listed(m) && distance(w.player.pos(), (m.x, m.y)) <= BOMB_NEAR + 4) {
                 return Step::Wait(0.2);
             }
@@ -725,7 +736,7 @@ impl Task for Mining {
             return self.walk(ctx, GoTo::next_to(&here, ladder));
         }
         if self.fleeing {
-            if let Some(step) = self.staircase(w) {
+            if let Some(step) = self.staircase(w, None) {
                 return step;
             }
         }
@@ -740,17 +751,23 @@ impl Task for Mining {
         }
         let dist = Distances::new(&grid, w.player.pos(), &Avoid::none());
         let Some(pick) = w.tool(Tool::Pickaxe) else { return Step::Fail("no pickaxe".to_string()) };
-        // the Skull Cavern by the bomb, while there are bombs and stones enough for one
-        if self.skull && !leaving && !self.fleeing && health >= HURT {
-            if let Some(step) = self.blast(ctx, w, &grid, &dist) {
+        // the Skull Cavern's floors are wide and its ladders scarce: a staircase carried goes down at once
+        // (on its upper floors without a look round: they hold little, and the way down is what they are for)
+        let carried = w.items().filter(|i| i.id == STAIRCASE).map(|i| i.stack).sum::<i64>();
+        // (and all the way down while the Cryptic Note asks for the hundredth floor: begun at the fortieth to bomb and
+        // fight each floor for twenty minutes, dives ended at the fiftieth or sixtieth, out of time, nine times running,
+        // nine hundred thousand gold of stone gone on them. Rushed, a floor is a staircase and the walk into it)
+        let cryptic = ctx.progress.quests.has(crate::data::quests::CRYPTIC_NOTE) && level < crate::plan::activities::DEEP_FLOOR;
+        let rush = (level < RUSH_FLOOR || cryptic) && carried > RUSH_KEPT;
+        if self.skull && (rush || self.floor_minutes(w) >= STAIRCASE_AFTER) {
+            if let Some(step) = self.staircase(w, Some(&grid)) {
                 return step;
             }
         }
-        // the Skull Cavern's floors are wide and its ladders scarce: a staircase carried goes down at once
-        // (on its upper floors without a look round: they hold little, and the way down is what they are for)
-        let rush = level < RUSH_FLOOR && w.items().filter(|i| i.id == STAIRCASE).map(|i| i.stack).sum::<i64>() > RUSH_KEPT;
-        if self.skull && (rush || self.floor_minutes(w) >= STAIRCASE_AFTER) {
-            if let Some(step) = self.staircase(w) {
+        // the Skull Cavern by the bomb, while there are bombs and stones enough for one (not on a floor rushed: the
+        // staircase is the way down there)
+        if self.skull && !rush && !leaving && !self.fleeing && health >= HURT {
+            if let Some(step) = self.blast(ctx, w, &grid, &dist) {
                 return step;
             }
         }
@@ -807,7 +824,10 @@ impl Task for Mining {
         // monsters left that cannot be walked up to (they fly, or sit in the dirt): they come, given a while
         let lurking = w.here.monsters.iter().any(|m| m.health > 0);
         // (by the sword alone, a shorter while: what is left may be walled in behind stones there is no strength for)
-        let patience = if by_sword { sword_minutes.unwrap_or(0) < SWORD_WAIT } else { self.floor_minutes(w) < INFESTED_WAIT };
+        // (with a staircase carried, not past the idle rule's ten minutes: the farmer stood twenty on floor 91 with
+        // sixty-four of them in the pack)
+        let wait = if w.count(STAIRCASE) > 0 { INFESTED_WAIT_STAIRS } else { INFESTED_WAIT };
+        let patience = if by_sword { sword_minutes.unwrap_or(0) < SWORD_WAIT } else { self.floor_minutes(w) < wait };
         if !self.skull && lurking && self.phase != Phase::Leave && patience && health >= HURT {
             // (monsters are given up by the tile they stood on, and slimes hop: on a floor of them the tiles given up
             // soon covered it, and five slimes were "out of reach" on open ground. They are looked at afresh)
@@ -822,8 +842,12 @@ impl Task for Mining {
             return Step::Wait(0.2);
         }
         // nothing left to break and no ladder: a staircase if one is carried, a shaft if there is one, else leave
-        if let Some(step) = self.staircase(w) {
+        if let Some(step) = self.staircase(w, Some(&grid)) {
             return step;
+        }
+        // (a staircase carried and no open tile beside the farmer: a few steps onto open floor, and it goes down there)
+        if let Some(spot) = self.stair_spot(w, &grid) {
+            return self.walk(ctx, GoTo::tile(&here, spot));
         }
         if let Some(shaft) = w.here.shafts.first().copied().filter(|_| health > 0.6) {
             if distance(w.player.pos(), shaft) <= 1 {

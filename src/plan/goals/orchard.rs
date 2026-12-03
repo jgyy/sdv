@@ -231,6 +231,34 @@ pub fn tropical(all: &crate::world::World, mem: &Memory, built: bool) -> Option<
     Some(crate::plan::milestones::fetching(vec![(sapling.to_string(), 1)], Box::new(plant)))
 }
 
+/// The fruit trees' saplings sold at Pierre's and the fruit of each: cherry, apricot, orange, peach, pomegranate, apple.
+pub const FRUIT_TREES: [(&str, &str); 6] = [("628", "638"), ("629", "634"), ("630", "635"), ("631", "636"), ("632", "637"), ("633", "613")];
+/// Gold a sapling for the glass may cost at most.
+const SAPLING_BUDGET: i64 = 6_000;
+
+/// A fruit tree under the glass for a dish known and never cooked: the orchard's trees bear in one season, and the fruit
+/// salad's apricot, lost one spring, was a year from the next. Bought at Pierre's and set in a free spot, it bears
+/// every day of the year four weeks later.
+pub fn for_dishes(all: &crate::world::World, data: &crate::data::GameData, progress: &crate::data::perfection::Progress, mem: &Memory, built: bool) -> Option<Box<dyn Task>> {
+    if !built {
+        return None;
+    }
+    let taken: Vec<Pos> = mem.keep.iter().filter(|(k, _)| k.starts_with(UNDER_GLASS)).filter_map(|(_, v)| crate::base::lenient::tile(v).ok().flatten().as_ref().copied()).collect();
+    let at = GLASS.iter().copied().find(|p| !taken.contains(p))?;
+    let (sapling, _) = FRUIT_TREES
+        .iter()
+        .find(|(sapling, fruit)| crate::plan::goals::kitchen::unmade_takes(data, progress, fruit) && all.count(fruit) == 0 && mem.recall(&format!("{UNDER_GLASS}{sapling}")).is_null())?;
+    let mut plant = crate::tasks::craft::Place::new(&format!("(O){sapling}"), "Greenhouse", at);
+    plant.sapling = true;
+    plant.remember = Some(format!("{UNDER_GLASS}{sapling}"));
+    let plant = crate::plan::milestones::fetching(vec![(sapling.to_string(), 1)], Box::new(plant));
+    if all.count(sapling) > 0 {
+        return Some(plant);
+    }
+    let shop = crate::tasks::shop::Shopping::new("SeedShop", vec![crate::tasks::shop::Want::id(&format!("(O){sapling}"), 1, SAPLING_BUDGET)])?;
+    Some(Box::new(crate::tasks::Sequence { label: format!("set a {sapling} sapling under the glass"), tasks: vec![Box::new(shop), plant] }))
+}
+
 /// A tile for a fruit tree: open ground off the plot and the paths, nothing growing or standing within two tiles.
 pub fn orchard_spot(farm: &Grid, near: Pos, avoid: &HashSet<Pos>) -> Option<Pos> {
     let clear = crate::tasks::plot::keep_clear(farm);

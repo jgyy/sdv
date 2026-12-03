@@ -70,18 +70,24 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
             continue;
         }
         if let Some((item, n)) = q.wants() {
+            // (the board's daily notice is not given what the raccoons' requests wait for: two of the cave carrots
+            // put by for their five went to Shane and Sebastian in one afternoon)
+            // (nor what a dish or a craft known and never made still waits for: Emily's notice took the fruit salad's
+            // melon)
+            let unmade = i64::from(crate::plan::goals::kitchen::unmade_takes(data, progress, item));
+            let racc = if q.daily { crate::tasks::home::raccoon::reserved(&progress.extra, item, 2) + unmade } else { 0 };
             // two quests for one villager (Robin's axe and her hardwood): one visit each, in turn
-            if all.count(item) >= n && !q.target.is_empty() && !unreachable(&q.target) {
+            if all.count(item) - racc >= n && !q.target.is_empty() && !unreachable(&q.target) {
                 visits.push(Visit::quest(&q.target, Some(item.to_string()), &q.id));
                 needs.push((item.to_string(), n));
             } else if q.ask == Ask::Deliver && !q.target.is_empty() {
                 // not at hand, but on a shelf in town (Evelyn's Joja Cola is the Saloon's for 75g): bought, and the
                 // journal's next look plans the delivery
-                let short = n - all.count(item);
+                let short = n - (all.count(item) - racc);
                 let open =
                     |shop: &str| QUEST_SHOPS.contains(&shop) && crate::data::calendar::shop(shop).is_some_and(|s| !s.closed.contains(&world.clock.weekday()) && world.clock.time < s.close - 100);
                 let sold = data.objects.get(item).and_then(|o| o.shops.iter().filter(|(shop, price)| **price > 0 && open(shop)).min_by_key(|(shop, price)| (**price, (*shop).clone())));
-                if let Some((shop, price)) = sold.filter(|(_, price)| **price * short <= QUEST_BUY && world.player.money >= **price * short + QUEST_BUY_SPARE) {
+                if let Some((shop, price)) = sold.filter(|(_, price)| short > 0 && **price * short <= QUEST_BUY && world.player.money >= **price * short + QUEST_BUY_SPARE) {
                     out.extend(crate::tasks::shop::Shopping::new(shop, vec![crate::tasks::shop::Want::id(&format!("(O){item}"), short, price * short)]).map(|s| Box::new(s) as Box<dyn Task>));
                 }
             }
@@ -95,7 +101,13 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                 let behind = BEHIND_DOORS.iter().find(|(id, ..)| *id == q.id);
                 let owner = behind.and_then(|(_, owner, ..)| progress.friend(owner)).filter(|f| f.points < crate::tasks::ROOM_FRIENDS);
                 if let (Some(f), Some((_, _, house, open))) = (owner, behind) {
-                    let spoken = |i: &crate::world::Item| log.kept().iter().any(|(k, _)| k == i.bare_id()) || progress.museum.is_missing(&i.id);
+                    let racc = crate::tasks::home::raccoon::wants(&progress.extra);
+                    let spoken = |i: &crate::world::Item| {
+                        log.kept().iter().any(|(k, _)| k == i.bare_id())
+                            || progress.museum.is_missing(&i.id)
+                            || racc.iter().any(|(w, _)| i.matches_want(w))
+                            || crate::plan::goals::kitchen::unmade_takes(data, progress, i.bare_id())
+                    };
                     let gift = f.giftable(false).then(|| crate::tasks::social::best_gift(&all, data, &f.name, &spoken)).flatten().map(|(i, _)| i.bare_id().to_string());
                     // (one call a day, while it still gains something: as one of the day's six rounds of deliveries
                     // it walked home for the gift six times, though the first round had given it)
@@ -224,9 +236,23 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
         // (the other orders that pay in a recipe are taken meanwhile: held back for hers, which asks for the ripe taro
         // one week in a dozen, the bobber, the bone mill, the crusher, the mini-obelisk and the farm computer all
         // waited on it for years. Hers comes first whenever it is up and can be filled)
+        // (and while any of them is still to be paid, no other: one board slot, and Pam's potato juice held it for
+        // two weeks of Mondays while Caroline's and the others came and went)
+        let recipes_left = unpaid.clone().next().is_some() || crate::plan::goals::panel::wanted(progress);
+        let others = ORDER_CHOICE.iter().filter(|_| !recipes_left);
         if caroline {
             out.push(Box::new(crate::tasks::quest::AcceptOrder::new("Caroline")));
-        } else if let Some(key) = unpaid.chain(ORDER_CHOICE.iter()).filter(|k| **k != "Caroline").find(|k| log.available_orders.iter().any(|a| a == *k)) {
+        } else if let Some(key) = unpaid
+            .chain(others)
+            .filter(|k| **k != "Caroline")
+            // (nor one done already: the board shows Gunther's until Monday after it is filled, and would not give it
+            // again, three walks to it in two days)
+            .filter(|k| !log.completed_orders.iter().any(|c| c == *k))
+            // (a week's order is due the next Monday whenever it is taken: Gunther's, taken on a Sunday, had one day for
+            // its hundred bone fragments and lapsed. Taken by Wednesday, or when it is a delivery of things at hand)
+            .filter(|k| world.clock.weekday() <= ORDER_TAKEN_BY || DELIVER_ORDERS.iter().any(|(d, _, _)| d == *k))
+            .find(|k| log.available_orders.iter().any(|a| a == *k))
+        {
             out.push(Box::new(crate::tasks::quest::AcceptOrder::new(key)));
         }
     }
@@ -553,6 +579,56 @@ fn drops(out: &mut Vec<Activity>, world: &World, data: &GameData, progress: &Pro
     }
 }
 
+/// Passes through the lair an order's hunt makes in a day, each from its top (the time ends it sooner).
+const DROPS_PASSES: usize = 3;
+/// How the errand of an order's hunt for a monster's leavings is named (the monster's name follows).
+pub const DROPS_HUNT: &str = "hunt the Mines for the order's";
+/// The hour (hhmm) an order's hunt for a monster's leavings is planned until, and when it ends.
+const DROPS_HUNT_BY: i64 = 1100;
+/// See [`DROPS_HUNT_BY`].
+const DROPS_HUNT_UNTIL: i64 = 1900;
+
+/// The board's order that asks for a hundred of what a monster of the Mines leaves (Willy's bug meat, Gunther's
+/// bones), as the day's errand from the morning on: left to the blocks the day's errands left over, Willy's week had
+/// one afternoon of it, and the order ran out at forty of a hundred.
+pub fn drops_hunt(world: &World, data: &GameData, progress: &Progress) -> Option<Box<dyn Task>> {
+    if !crate::plan::activities::mines_open(world, progress) || world.clock.time >= DROPS_HUNT_BY {
+        return None;
+    }
+    // (the Wizard's prismatic slime: any floor's green slimes, one in eighty turning while his order is open, so as
+    // many floors as the day allows, down from the top)
+    if progress.quests.orders.iter().flat_map(|o| o.objectives.iter()).any(|ob| ob.kind == "SlayObjective" && !ob.complete && ob.target.contains("Prismatic")) {
+        let mut hunt = crate::tasks::mine::Mining::new(DROPS_HUNT_UNTIL, 120, false);
+        hunt.lift_to = Some(5);
+        crate::log_info!(crate::logging::Logger::new("sdvbot.quests"), "the board's order wants a prismatic slime: down the Mines from floor 5");
+        let room = Box::new(Tidy::with_room(Keep::build(world, data, progress, true), 4));
+        let task = Box::new(Sequence { label: format!("{DROPS_HUNT} prismatic slime"), tasks: vec![room, Box::new(hunt)] });
+        return Some(Box::new(crate::tasks::town::Foremost(task)));
+    }
+    let ob = progress.quests.orders.iter().flat_map(|o| o.objectives.iter()).find(|ob| ob.kind == "CollectObjective" && !ob.complete)?;
+    let named: Vec<String> = ob.tags.iter().flat_map(|set| set.split(',')).filter_map(|t| tag_item(data, t)).collect();
+    let bones = ob.tags.iter().any(|t| t.contains("bone_item"));
+    let (_, monster) = ORDER_DROPS.iter().find(|(id, _)| named.iter().any(|n| n == id) || bones && *id == "881")?;
+    let (_, first, last) = LAIRS.iter().find(|(name, ..)| monster.contains(name))?;
+    if world.player.deepest_mine < *first {
+        return None;
+    }
+    crate::log_info!(crate::logging::Logger::new("sdvbot.quests"), "the board's order wants {} more of what {monster} leaves: a hunt on floors {first}-{last}", ob.count - ob.done);
+    let room = Box::new(Tidy::with_room(Keep::build(world, data, progress, true), 8));
+    // (round the lair again from its top, by the elevator, while the day lasts: one pass of floors 11 to 29 was over
+    // at ten to five, eleven pieces of bug meat, and the rest of the day went on other things)
+    let mut tasks: Vec<Box<dyn Task>> = vec![room];
+    for _ in 0..DROPS_PASSES {
+        let mut hunt = crate::tasks::mine::Mining::new(DROPS_HUNT_UNTIL, ((last + 5) / 5 * 5).min(120), false);
+        hunt.lift_to = Some((first / 5 * 5).max(5));
+        tasks.push(Box::new(hunt));
+    }
+    let task = Box::new(Sequence { label: format!("{DROPS_HUNT} {monster} drops"), tasks });
+    // (the day's great errand after the farm's round, and its hours its own: held to its starting hour as `Early`, it
+    // was cut off at eleven, an hour in, every day of Willy's second week)
+    Some(Box::new(crate::tasks::town::Foremost(task)))
+}
+
 /// Offer a hunt of the lair's monster in place of the plain Mines trip, worth this much, going down from the deepest
 /// stop of the elevator inside the lair.
 fn hunt_worth(out: &mut Vec<Activity>, world: &World, monster: &str, value: f64) {
@@ -588,6 +664,8 @@ const RECIPE_ORDERS: [&str; 6] = ["Robin2", "Willy", "Gunther", "Wizard2", "Linu
 /// What an order asks to be gathered that a monster of the Mines leaves behind: (the thing, the monster). Willy's
 /// hundred pieces of bug meat, Gunther's hundred bone fragments.
 const ORDER_DROPS: [(&str, &str); 2] = [("684", "Bug"), ("881", "Skeleton")];
+/// The last weekday (Monday 1) a week's order is taken on: it is due the next Monday, five days off from a Wednesday.
+const ORDER_TAKEN_BY: i64 = 3;
 /// The day (counted from the first of the first spring) the town's special orders board opens
 /// (`SpecialOrder.IsSpecialOrdersBoardUnlocked`: 58 days played).
 const BOARD_OPENS: i64 = 58;

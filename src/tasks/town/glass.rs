@@ -60,6 +60,19 @@ pub const PINE_BED: Bed =
 /// The island field's bed again, sown with starfruit where the pineapples leave it room: the Junimo huts' makings
 /// (nine each), grown there in any season.
 pub const STAR_BED: Bed = Bed { place: "IslandWest", by: "IslandWest", rect: PINE_BED.rect, sprinklers: &PINE_SPRINKLERS, seed: "(O)486", crop: "268", what: "the island's field with starfruit" };
+/// The island field's bed again, sown with the fruit salad's melons and blueberries (summer's seeds, sown there in any
+/// season) where the pineapples and the starfruit leave it room.
+pub const SALAD_BEDS: [Bed; 2] = [
+    Bed { place: "IslandWest", by: "IslandWest", rect: PINE_BED.rect, sprinklers: &PINE_SPRINKLERS, seed: "(O)479", crop: "254", what: "the island's field with melons" },
+    Bed { place: "IslandWest", by: "IslandWest", rect: PINE_BED.rect, sprinklers: &PINE_SPRINKLERS, seed: "(O)481", crop: "258", what: "the island's field with blueberries" },
+];
+/// The island farm's field below the pineapples, ten rows of thirty, for money: twelve iridium sprinklers in a five-tile
+/// grid water it all, and the ancient fruit bears there every week of every season (twice what the farm's field gives a
+/// seed in a year, where the winter kills it).
+pub const ISLE_SPRINKLERS: [Pos; 12] = [(70, 51), (75, 51), (80, 51), (85, 51), (90, 51), (95, 51), (70, 56), (75, 56), (80, 56), (85, 56), (90, 56), (95, 56)];
+/// The island farm's field of ancient fruit.
+pub const ISLE_ANCIENT: Bed =
+    Bed { place: "IslandWest", by: "IslandWest", rect: (68, 49, 97, 58), sprinklers: &ISLE_SPRINKLERS, seed: "(O)499", crop: "454", what: "the island's field of ancient fruit" };
 /// The greenhouse bed's lower five rows (its three lower sprinklers water them), of strawberries: grown out of their
 /// spring for the raccoons' dried strawberries, the bin and "Polyculture" (an Egg Festival's packets lay in a chest).
 pub const BERRY_SPRINKLERS: [Pos; 3] = [(6, 17), (11, 17), (15, 17)];
@@ -82,6 +95,8 @@ pub const ANCIENT_FULL: Bed = Bed { place: PLACE, by: "Farm", rect: (4, 10, 15, 
 pub const ANCIENT_KEY: &str = "ancient_glass";
 /// Tries at one tile before it is left.
 const TRIES: i64 = 4;
+/// Swings at a stump, a log or a boulder on a bed before it is given up.
+const CLUMP_TRIES: i64 = 12;
 
 /// What a visit to a bed is for.
 #[derive(Clone, Copy, PartialEq)]
@@ -112,12 +127,20 @@ pub struct Glass {
     most: Option<i64>,
     /// where the day of a sowing that put anything in is noted
     note: Option<&'static str>,
+    /// where how many of the bed's sprinklers stand is noted
+    sprinkler_note: Option<&'static str>,
 }
 
 impl Glass {
     /// A sowing of the bed.
     pub fn sow(bed: Bed) -> Glass {
-        Glass { bed, mode: Mode::Sow, goto: None, tries: HashMap::new(), skip: HashSet::new(), done: 0, most: None, note: None }
+        Glass { bed, mode: Mode::Sow, goto: None, tries: HashMap::new(), skip: HashSet::new(), done: 0, most: None, note: None, sprinkler_note: None }
+    }
+
+    /// How many of the bed's sprinklers stand, noted under `key` at the end of the visit.
+    pub fn noting_sprinklers(mut self, key: &'static str) -> Glass {
+        self.sprinkler_note = Some(key);
+        self
     }
 
     /// The day noted under `key` when the sowing puts anything in the ground.
@@ -191,6 +214,11 @@ impl Task for Glass {
         }
         let me = w.player.pos();
         let dirt = |p: Pos| w.here.dirt.iter().find(|d| (d.x, d.y) == p);
+        // (only the ground that can be hoed: a bed drawn over a field's edge tried each rock and path five times a visit)
+        let ground = match ctx.here() {
+            Ok(g) => g,
+            Err(e) => return Step::Fail(e.0),
+        };
         // what there is to do, tile by tile: (the tile, the tool or thing used on it; none: by hand)
         let mut jobs: Vec<(Pos, Option<i64>)> = Vec::new();
         if matches!(self.mode, Mode::Sow | Mode::Tend) {
@@ -203,9 +231,29 @@ impl Task for Glass {
                     }
                 }
             }
+            // (a bed off the farm is cleared first, the island's field of its weeds, stones and twigs, and of the
+            // stumps, logs and boulders lying on it: tiles under them were never sown)
+            let scythe = crate::tasks::farm::scythe(w).map(|s| s.slot);
+            let (axe, pick) = (w.tool(Tool::Axe).map(|t| t.slot), w.tool(Tool::Pickaxe).map(|t| t.slot));
+            let inside = |x: i64, y: i64| x >= bed.rect.0 && x <= bed.rect.2 && y >= bed.rect.1 && y <= bed.rect.3;
+            if place != "Greenhouse" {
+                for at in tiles(bed) {
+                    let tool = w.here.object_at(at.0, at.1).and_then(|o| match o.kind.as_str() {
+                        "weed" => scythe,
+                        "stone" => pick,
+                        "twig" => axe,
+                        _ => None,
+                    });
+                    jobs.extend(tool.map(|t| (at, Some(t))));
+                }
+                for c in w.here.clumps.iter().filter(|c| (c.x..c.x + c.w).any(|x| (c.y..c.y + c.h).any(|y| inside(x, y)))) {
+                    let (tool, level) = crate::tasks::town::gifts::tool_for(&c.kind);
+                    jobs.extend(w.tool(tool).filter(|t| t.level >= level).map(|t| ((c.x, c.y), Some(t.slot))));
+                }
+            }
             for at in tiles(bed) {
                 match dirt(at) {
-                    None => jobs.extend(hoe.filter(|_| tuber.is_some() && w.here.object_at(at.0, at.1).is_none()).map(|h| (at, Some(h)))),
+                    None => jobs.extend(hoe.filter(|_| tuber.is_some() && w.here.object_at(at.0, at.1).is_none() && ground.diggable(at.0, at.1)).map(|h| (at, Some(h)))),
                     Some(d) if d.crop.is_none() => jobs.extend(tuber.map(|t| (at, Some(t)))),
                     Some(_) => {}
                 }
@@ -246,6 +294,9 @@ impl Task for Glass {
                 w.count(crop),
                 self.skip.len()
             );
+            if let Some(key) = self.sprinkler_note {
+                ctx.mem.note(key, serde_json::json!(sprinklers.iter().filter(|p| w.here.object_at(p.0, p.1).is_some()).count()));
+            }
             if let (Mode::Sow, Some(key), true) = (self.mode, self.note, self.done > 0) {
                 ctx.mem.note(key, serde_json::json!(ctx.world.clock.days_played));
             }
@@ -259,18 +310,21 @@ impl Task for Glass {
             self.goto = Some(GoTo::next_to(place, at));
             return Step::Wait(0.0);
         }
+        // (a log takes six swings of the iridium axe, a stump or a boulder three)
+        let clump = ctx.world.here.clumps.iter().any(|c| (c.x, c.y) == at);
         let n = self.tries.entry(at).or_insert(0);
         *n += 1;
-        if *n > TRIES {
+        if *n > if clump { CLUMP_TRIES } else { TRIES } {
             self.skip.insert(at);
             return Step::Wait(0.0);
         }
         self.done += i64::from(*n == 1);
         ctx.maps.touch(place);
         let tool = |t: Tool| ctx.world.tool(t).is_some_and(|i| Some(i.slot) == with);
+        let swung = tool(Tool::Hoe) || tool(Tool::WateringCan) || tool(Tool::Axe) || tool(Tool::Pickaxe) || crate::tasks::farm::scythe(ctx.world).is_some_and(|s| Some(s.slot) == with);
         match with {
             None => interact(at, None),
-            Some(slot) if tool(Tool::Hoe) || tool(Tool::WateringCan) => use_tool(slot, at),
+            Some(slot) if swung => use_tool(slot, at),
             Some(slot) => crate::tasks::place(slot, at),
         }
     }

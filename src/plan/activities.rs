@@ -598,7 +598,7 @@ pub const DIVE_STAIRCASES_RICH: i64 = 25;
 pub const DIVE_RICH: i64 = 400_000;
 /// ... and while the Cryptic Note asks for the cavern's hundredth floor: twenty-five reached its thirty-seventh at
 /// best, a floor a quarter of an hour without one; with this many most of the way down is a staircase a floor.
-pub const CRYPTIC_STAIRCASES: i64 = 80;
+pub const CRYPTIC_STAIRCASES: i64 = 105;
 
 /// Staircases a dive takes at most.
 pub fn dive_staircases(world: &World, progress: &Progress) -> i64 {
@@ -626,9 +626,18 @@ pub fn cavern_wanted(all: &World, progress: &Progress) -> bool {
     let lists = progress.monsters.iter().any(|m| CAVERN_LISTS.contains(&m.key.as_str()) && m.killed < m.count);
     // ("Cryptic Note", the secret note's quest: the Skull Cavern's hundredth floor, DEEP_FLOOR)
     let cryptic = progress.quests.has(crate::data::quests::CRYPTIC_NOTE);
+    let dino_egg = progress.shipped.is_missing(crate::tasks::mine::DINO_MAYO) && all.count(crate::tasks::mine::DINO_EGG) == 0;
     all.player.has("skull_key")
         && all.weapon().is_some_and(|w| w.damage >= DIVE_DAMAGE)
-        && (lists || cryptic || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED || !progress.museum.missing.is_empty())
+        // (and the dinosaur egg for the bin's dinosaur mayonnaise: a pepper rex of the cavern leaves one in ten)
+        && (lists || cryptic || all.count("337") + all.count("386") / 5 < IRIDIUM_WANTED || !progress.museum.missing.is_empty() || dino_egg)
+}
+
+/// How many dives' worth of stone is bought at Robin's for the cavern's staircases: one while Perfection is short, none
+/// past it. (For the Cryptic Note alone, every dive begins again at the cavern's first floor and took seventy
+/// staircases to reach its sixty-ninth: six thousand stone, 600,000 gold, a try, four tries in a season.)
+pub fn stone_scale(_w: &World, progress: &Progress) -> i64 {
+    i64::from(progress.game_percent < 1.0)
 }
 
 /// The day in the desert as an activity, when a reason to go is open.
@@ -695,7 +704,11 @@ pub fn desert_trip(world: &World, data: &GameData, progress: &Progress, keep: &K
     }
     let gift = if sandy {
         best_gift(world, data, "Sandy", &|i| {
-            keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste("Sandy", &i.id, &data.objects) != Taste::Love || progress.museum.is_missing(&i.id) || keep.for_quest(i)
+            keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste("Sandy", &i.id, &data.objects) != Taste::Love
+                || progress.museum.is_missing(&i.id)
+                || keep.for_quest(i)
+                || keep.raccoons_want(i)
+                || crate::plan::goals::kitchen::unmade_takes(data, progress, i.bare_id())
         })
         .map(|(i, _)| i.bare_id().to_string())
     } else {
@@ -820,6 +833,9 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
                 // (nor the gold-starred of a crop a bundle wants starred: four of six such pumpkins went as presents)
                 || keep.starred.get(i.bare_id()).is_some_and(|quality| i.quality >= *quality)
                 || promised.get(i.bare_id()).copied().unwrap_or(0) >= world.count(i.bare_id())
+                // (nor what the raccoons' request waits for, nor what a dish still to cook does)
+                || keep.raccoons_want(i)
+                || crate::plan::goals::kitchen::unmade_takes(data, progress, i.bare_id())
         })
     };
     // what is loved goes to those who love it first: handed out in the order of the round, three hot peppers went to

@@ -406,6 +406,25 @@ namespace SdvBotBridge
             return new JObject { ["status"] = "ok", ["opened"] = opened };
         }
 
+        /// <summary>Empty the fish pond whose top-left tile is (x, y), as the "empty the pond" button of its menu does
+        /// once answered Yes: its fish are thrown out onto the ground beside it (a pond keeping a fish that makes nothing
+        /// wanted is given another).</summary>
+        public static JObject EmptyPond(JObject body)
+        {
+            if (Game1.currentLocation is not Farm farm)
+                return Util.Error("the ponds are on the farm");
+            int x = Util.Int(body, "x"), y = Util.Int(body, "y");
+            var pond = farm.buildings.OfType<StardewValley.Buildings.FishPond>().FirstOrDefault(f => f.tileX.Value == x && f.tileY.Value == y);
+            if (pond == null)
+                return Util.Error($"no fish pond at ({x}, {y})");
+            // (the menu shows the button only for a finished pond with fish in it)
+            if (pond.daysOfConstructionLeft.Value > 0 || pond.currentOccupants.Value <= 0)
+                return Util.Error("the pond has no fish to empty");
+            string was = pond.fishType.Value ?? "";
+            pond.ClearPond();
+            return new JObject { ["status"] = "ok", ["emptied"] = was };
+        }
+
         /// <summary>Hay carried onto the empty trough tiles of the building the farmer is in.</summary>
         public static JObject Feed()
         {

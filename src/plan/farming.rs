@@ -146,7 +146,9 @@ impl Task for SeedRun {
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if self.inner.is_none() {
             let seen = ctx.mem.recall(FREE_TILES);
-            let today = seen[0].as_i64() == Some(ctx.mem.day);
+            // (a count of the last few days will do: the chores note it only on a day they finish the whole plot, and
+            // with two thousand bare tiles of a spring they did not, so not a seed was bought for a week)
+            let today = seen[0].as_i64().is_some_and(|d| ctx.mem.day - d <= FREE_TILES_DAYS);
             let (free, fed) = if today { (seen[1].as_u64().unwrap_or(0) as usize, seen[2].as_u64().unwrap_or(0) as usize) } else { (0, 0) };
             let growing: Vec<String> = ctx.mem.recall(GROWING).as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
             // (no more than an evening can put in the ground: two thousand bare tiles are not two thousand seeds)
@@ -160,23 +162,128 @@ impl Task for SeedRun {
     }
 }
 
+/// Days a count of the plot's empty tiles is good for when the seeds are bought.
+const FREE_TILES_DAYS: i64 = 3;
 /// Seeds bought for a day at the most.
 pub const SOWN_A_DAY: usize = 240;
-/// ... and by a farm that has all the gold it will ever spend (the clock is bought, the last obelisk's million lies
-/// by): what the collections, the dishes and the quests ask for goes into the ground whatever this says, and of the
-/// crop grown for money only a patch. Two hundred and forty seeds a day were the whole morning and the whole evening
-/// of every day of a spring, on a farm with three and a half million gold and a museum to dig for.
-const SOWN_RICH: usize = 40;
-/// Gold at which a farm has all it will ever spend.
+/// Gold at which a farm is rich: the summer field is then Sandy's starfruit, bought by the thousand.
 const RICH_ENOUGH: i64 = 2_000_000;
 
-/// Seeds for so many bare tiles are bought, and so much ground broken ahead of them, in a day.
-pub fn sown_a_day(world: &World) -> usize {
-    if world.player.purse.max(world.player.money) >= RICH_ENOUGH {
-        SOWN_RICH
-    } else {
-        SOWN_A_DAY
+/// Seeds for so many bare tiles are bought, and so much ground broken ahead of them, in a day. (Once rich it was a
+/// patch of forty, the rest of the day for the collections; with them done the farm's gold is what is left to grow,
+/// and the whole field is sown again.)
+pub fn sown_a_day(_world: &World) -> usize {
+    SOWN_A_DAY
+}
+
+/// Starfruit seeds the summer field is sown with at most.
+const STAR_FIELD: i64 = 2_000;
+/// The starfruit seed's id, and its name on Sandy's shelf.
+const STAR_SEED: (&str, &str) = ("486", "Starfruit Seeds");
+/// What a starfruit seed costs at Sandy's.
+const STAR_PRICE: i64 = 400;
+/// The last summer day a starfruit sown still ripens by the season's end (thirteen days).
+const STAR_LAST_DAY: i64 = 15;
+/// Starfruit seeds bought in one trip at least (a bus ride for fewer is not worth its morning).
+const STAR_TRIP: i64 = 200;
+/// The hour (hhmm) the trip for them is over by: the bus, Sandy's shelf and the bus home. (At one o'clock the trip,
+/// begun after the morning's round, was "out of time" at Sandy's counter with 1,988 seeds to buy.)
+const STAR_TRIP_UNTIL: i64 = 1700;
+
+/// The ancient fruit's seed: the greenhouse's own fruit through the seed makers, two a fruit.
+const ANCIENT_SEED: &str = "499";
+/// Ancient seeds kept back for the greenhouse's bed (the room its lower rows give).
+const ANCIENT_GLASS: i64 = 60;
+
+/// The field sown with ancient fruit from spring to the end of summer (it bears every week from four weeks on, until
+/// the winter kills it): the seeds beyond what the greenhouse's bed takes, a day's sowing at a time.
+pub fn ancient_field(world: &World, storage: Option<&crate::world::Storage>, mem: &Memory) -> Option<Box<dyn Task>> {
+    let season = world.clock.season;
+    if !matches!(season, crate::world::Season::Spring | crate::world::Season::Summer) {
+        return None;
     }
+    let seeds = world.with_stored(storage).count(ANCIENT_SEED) - ANCIENT_GLASS;
+    let free = mem.recall(FREE_TILES)[1].as_i64().unwrap_or(0);
+    let n = seeds.min(free).min(SOWN_A_DAY as i64);
+    if n <= 0 || world.count(ANCIENT_SEED) >= n {
+        return None;
+    }
+    let fetch = Box::new(crate::tasks::upkeep::Fetch::new(vec![(ANCIENT_SEED.to_string(), n)]));
+    Some(Box::new(Sequence { label: format!("sow the field with {n} ancient fruit"), tasks: vec![fetch, Box::new(crate::tasks::farm::Chores::new(LAST_PLANTING))] }))
+}
+
+/// Ancient fruit wanted standing (the farm's field, the island's and the greenhouse's), seeds in hand counted: while
+/// fewer, every ancient fruit goes to the seed makers (two seeds a fruit), not to a jar or a keg. A field of ancient
+/// fruit bears every week from its fourth to the end of the fall; a seed sown in spring is a dozen fruit by winter.
+/// (Counted by the seeds in stock alone, it never ended: each seed went into the ground the day it was made.)
+const ANCIENT_WANTED: i64 = 2_400;
+
+/// The seed makers' share of the machines' round: the ancient fruit, while the plants and seeds are short.
+pub fn seeds_first(stocked: &World, mem: &Memory) -> Vec<(String, String)> {
+    let field = mem.recall(GROWING).as_array().map_or(0, |a| a.iter().filter(|s| s.as_str() == Some(ANCIENT_SEED)).count() as i64);
+    let isle = mem.recall("isle_field_plants").as_i64().unwrap_or(0);
+    let glass = mem.recall(crate::tasks::town::glass::ANCIENT_KEY).as_i64().unwrap_or(0);
+    let had = field + isle + glass + stocked.count(ANCIENT_SEED);
+    // (and only while a seed sown still pays: on the farm's field until the summer's middle, three harvests or more
+    // before the winter; past it only for the island's room, where the year round is its season)
+    let season = stocked.clock.season;
+    let field_pays = season == crate::world::Season::Spring || season == crate::world::Season::Summer && stocked.clock.day <= SEEDS_UNTIL_DAY;
+    let isle_room = (crate::plan::goals::isle::ISLE_FIELD_TILES - isle - stocked.count(ANCIENT_SEED)).max(0);
+    (had < ANCIENT_WANTED && (field_pays || isle_room > 0)).then(|| ("Seed Maker".to_string(), crate::plan::keep::ANCIENT_FRUIT.to_string())).into_iter().collect()
+}
+
+/// The summer day after which ancient fruit goes to the seed makers only for the island's field.
+const SEEDS_UNTIL_DAY: i64 = 14;
+
+/// Starfruit seeds the summer field still has a use for (sown by the fifteenth, they ripen by the twenty-eighth):
+/// kept, not sold as more than a few of a kind.
+pub fn field_starfruit(world: &World) -> i64 {
+    let summer = world.clock.season == crate::world::Season::Summer && world.clock.day <= STAR_LAST_DAY;
+    let spring_end = world.clock.season == crate::world::Season::Spring && world.clock.day >= 22;
+    if (summer || spring_end) && world.player.money.max(world.player.purse) >= RICH_ENOUGH {
+        STAR_FIELD
+    } else {
+        0
+    }
+}
+
+/// Starfruit seeds kept the year round once rich (bought for a summer and not all sown, they wait for the next, not
+/// the bin's half price: 1,631 were left over the summer they were bought).
+pub fn starfruit_kept(world: &World) -> i64 {
+    if world.player.money.max(world.player.purse) >= RICH_ENOUGH {
+        STAR_FIELD
+    } else {
+        0
+    }
+}
+
+/// The summer field of starfruit, once the farm is rich: Sandy's seeds bought by the thousand in a short trip, and a
+/// day's sowing fetched from the chest each morning. (Forty tiles a day of what Pierre sold, on a farm of eighteen
+/// million gold, made fifty thousand a day: a starfruit is 950 gold raw, 1,580 dried, 2,170 in a jar.)
+pub fn starfruit_field(world: &World, storage: Option<&crate::world::Storage>, mem: &Memory) -> Vec<Box<dyn Task>> {
+    let want = field_starfruit(world);
+    if want == 0 {
+        return Vec::new();
+    }
+    let all = world.with_stored(storage);
+    let seeds = all.count(STAR_SEED.0);
+    let seen = mem.recall(FREE_TILES);
+    let free = seen[1].as_i64().unwrap_or(0).min(want);
+    let growing = mem.recall(GROWING).as_array().map_or(0, |a| a.iter().filter(|s| s.as_str() == Some(STAR_SEED.0)).count() as i64);
+    let mut out: Vec<Box<dyn Task>> = Vec::new();
+    // (bought ahead from the spring's last week: the trip is a morning, the summer's first day is for sowing)
+    let short = (free.max(want - growing).min(want) - seeds).min((world.player.money - RICH_ENOUGH) / STAR_PRICE);
+    if short >= STAR_TRIP && world.clock.time < 1000 {
+        let wants = vec![Want::named(STAR_SEED.1, short, short * STAR_PRICE)];
+        out.push(Box::new(crate::tasks::bus::DesertTrip::new(None, None, wants, STAR_TRIP_UNTIL, false)));
+    }
+    if world.clock.season == crate::world::Season::Summer && seeds > 0 && free > 0 && world.count(STAR_SEED.0) < seeds.min(free).min(SOWN_A_DAY as i64) {
+        let n = seeds.min(free).min(SOWN_A_DAY as i64);
+        let fetch = Box::new(crate::tasks::upkeep::Fetch::new(vec![(STAR_SEED.0.to_string(), n)]));
+        let sow = Box::new(crate::tasks::farm::Chores::new(LAST_PLANTING));
+        out.push(Box::new(Sequence { label: format!("sow the summer field with {n} starfruit"), tasks: vec![fetch, sow] }));
+    }
+    out
 }
 /// Planting goes on until then.
 pub const LAST_PLANTING: i64 = 2330;
@@ -305,6 +412,9 @@ pub fn seeds_to_buy(world: &World, data: &GameData, progress: &Progress, knobs: 
             || bundle_wants.contains_key(harvest)
             || dish_wants.iter().any(|d| d == harvest)
             || quest_wants.iter().any(|q| q == harvest)
+            // (and what the raccoons' request is made of: the last of the nine asked for bok choy juice, and no bok
+            // choy was sown)
+            || crate::tasks::home::raccoon::reserved(&progress.extra, harvest, 1) > world.count(harvest)
             || poly(harvest) > 0
     };
     let mut out = Vec::new();

@@ -395,7 +395,7 @@ pub struct Achievement {
     /// what earns it
     #[serde(deserialize_with = "lenient::text")]
     pub what: String,
-    /// earned (on this farm, or by the Steam account)
+    /// earned (on this farm; one only the platform shows, also by the Steam account)
     #[serde(deserialize_with = "lenient::flag")]
     pub earned: bool,
 }
@@ -639,9 +639,11 @@ impl From<RawProgress> for Progress {
         if !v.flags.iter().any(|f| f == "ccPantry") {
             built.retain(|x| x != "Greenhouse");
         }
-        // (what the Steam account already has counts as earned: a new farm does not chase it again)
+        // (what only the platform shows counts as earned once the Steam account has it: a new farm does not play the
+        // arcade's hours again. The game's own achievements are the farm's: its collections page shows each one
+        // only once this farm has earned it, so the Fair's ribbon, the Luau's soup and the movie are chased again)
         let account = crate::host::achievements::unlocked();
-        let achievements = v.achievements.into_iter().map(|a| Achievement { earned: a.earned || account.contains(&crate::host::achievements::key(&a.name)), ..a }).collect();
+        let achievements = v.achievements.into_iter().map(|a| Achievement { earned: a.earned || a.id < 0 && account.contains(&crate::host::achievements::key(&a.name)), ..a }).collect();
         Progress {
             game_percent: v.percent,
             shipped: v.shipped,

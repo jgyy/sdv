@@ -12,7 +12,7 @@ use crate::tasks::isle::volcano::{Fill, Volcano, FARM_TOTEM};
 use crate::tasks::isle::{Gather, Perches, Trip, FARE, GOLDEN, LEAVE_BY, PARROT_GOLD, WALNUTS};
 use crate::tasks::social::{best_gift, Social, Visit};
 use crate::tasks::upkeep::{Fetch, Tidy};
-use crate::tasks::Task;
+use crate::tasks::{Sequence, Task};
 use crate::world::World;
 
 /// The logger of the island's planning.
@@ -44,6 +44,42 @@ const LEO_UNTIL: i64 = 1400;
 const STAR_SEEDS: &str = "486";
 /// Where the day the starfruit was last sown is noted.
 const STAR_SOWN: &str = "isle_starfruit_sown";
+/// What the day the fruit salad's seeds were sown on the island is remembered under, by crop: melons, blueberries.
+const SALAD_SOWN: [(&str, &str); 2] = [("254", "isle_melons_sown"), ("258", "isle_blueberries_sown")];
+
+/// The key the sowing of the fruit salad's `crop` is remembered under.
+fn salad_sown(crop: &str) -> &'static str {
+    SALAD_SOWN.iter().find(|(c, _)| *c == crop).map_or("isle_salad_sown", |(_, k)| k)
+}
+/// Tiles of the island's field of ancient fruit (its rectangle less its sprinklers).
+pub const ISLE_FIELD_TILES: i64 = 30 * 10 - 12;
+/// Where how many of the island field's sprinklers stand is noted.
+const ISLE_FIELD_SPRINKLERS: &str = "isle_field_sprinklers";
+/// Where the island field's ancient fruit standing is noted (by its tending).
+const ISLE_FIELD_PLANTS: &str = "isle_field_plants";
+/// Gold a farm has before the island's field is grown for money.
+const ISLE_FIELD_RICH: i64 = 1_000_000;
+
+/// The island's field of ancient fruit, once the farm is rich and the island's farm is open: (seeds to take, sprinklers
+/// to take, sprinklers to make first). Every visit picks what is ripe; the seeds the seed makers made go into the free
+/// ground first, before the farm's field (here a seed bears every week of the year).
+fn isle_field(all: &World, w: &World, mem: &crate::tasks::Memory) -> Option<(i64, i64, i64)> {
+    use crate::tasks::town::glass::{ISLE_ANCIENT, ISLE_SPRINKLERS, SPRINKLER};
+    if w.player.money < ISLE_FIELD_RICH || w.tool(crate::world::Tool::Hoe).is_none() {
+        return None;
+    }
+    let standing = mem.recall(ISLE_FIELD_SPRINKLERS).as_i64().unwrap_or(0);
+    let short = (ISLE_SPRINKLERS.len() as i64 - standing).max(0);
+    let sprinklers = all.count(SPRINKLER).min(short);
+    let made = [("336", 1), ("337", 1), ("787", 1)].iter().map(|(id, n)| all.count(id) / n).min().unwrap_or(0);
+    let craft = (short - sprinklers).min(made).max(0);
+    let (x0, y0, x1, y1) = ISLE_ANCIENT.rect;
+    let room = (x1 - x0 + 1) * (y1 - y0 + 1) - ISLE_SPRINKLERS.len() as i64 - mem.recall(ISLE_FIELD_PLANTS).as_i64().unwrap_or(0);
+    let seeds = all.count(crate::world::item::bare(ISLE_ANCIENT.seed)).min(room.max(0));
+    let planted = mem.recall(ISLE_FIELD_PLANTS).as_i64().unwrap_or(0);
+    (seeds > 0 || planted > 0).then_some((seeds, sprinklers + craft, craft))
+}
+
 /// Days the sown starfruit is looked after.
 const STAR_DAYS: i64 = 30;
 /// With the walnuts and parrots done, the island is gone to one day in three (the desert has the day after, the town the third).
@@ -78,6 +114,14 @@ pub const TOTEM_HONEY: i64 = 4;
 
 /// The ginger's round, made after the climb, ends by then.
 const GINGER_UNTIL: i64 = 1930;
+
+/// Ginger roots the known recipes never made still take: three for the dwarf's ginger ale, one for the island's warp
+/// totem.
+fn ginger_wanted(progress: &Progress) -> i64 {
+    let cook = |r: &str| progress.cooking.is_missing(r) && progress.known_cooking.iter().any(|k| k == r);
+    let craft = |r: &str| progress.crafting.is_missing(r) && progress.known_crafting.iter().any(|k| k == r);
+    i64::from(cook("Ginger Ale")) * 3 + i64::from(craft("Warp Totem: Island"))
+}
 /// Mr. Qi's Walnut Room, where its board hangs, the orders taken off it (those the bot can do: the bottom of the
 /// Mines in their dangerous week is five floors from the elevator's last stop), and his recipes with their prices
 /// in gems, the cheapest first.
@@ -106,6 +150,29 @@ pub const SOUL: &str = "896";
 const SOUL_GEMS: i64 = 40;
 /// Item id of the galaxy sword.
 pub const GALAXY_SWORD: &str = "(W)4";
+
+/// The mini-forge, as a thing carried.
+pub const MINI_FORGE: &str = "(BC)MiniForge";
+
+/// Three galaxy souls bought of Mr. Qi: forged into the galaxy sword at home, with the mini-forge out of the chest
+/// and twenty cinder shards a soul (the third makes it the infinity blade, "Infinite Power"). The mini-forge is made
+/// again when none is had (the one made for the collection went out with the chest's junk, and the three souls lay
+/// in a chest for a year).
+pub fn forge(all: &World, data: &GameData, progress: &Progress, keep: &crate::plan::keep::Keep) -> Option<Box<dyn Task>> {
+    if all.count(SOUL) < 3 || !all.items().any(|i| i.id == GALAXY_SWORD) || all.count("848") < 60 {
+        return None;
+    }
+    let mut tasks: Vec<Box<dyn Task>> = vec![Box::new(crate::tasks::upkeep::Tidy::with_room(keep.clone(), 4))];
+    if !all.items().any(|i| i.id == MINI_FORGE) {
+        let r = data.recipes.get("Mini-Forge", false).filter(|r| progress.known_crafting.iter().any(|k| k == "Mini-Forge") && r.ingredients.iter().all(|(id, n)| all.count(id) >= *n))?;
+        tasks.push(crate::plan::milestones::fetching(r.ingredients.clone(), Box::new(crate::tasks::craft::Craft::new("Mini-Forge", false, 1))));
+    }
+    let needs = vec![(MINI_FORGE.to_string(), 1), (SOUL.to_string(), 3), ("848".to_string(), 60)];
+    let forge = crate::tasks::town::ForgeSword::new(GALAXY_SWORD, SOUL);
+    tasks.push(Box::new(crate::tasks::upkeep::Fetch::new(needs)));
+    tasks.push(Box::new(forge));
+    Some(Box::new(Sequence { label: "forge the galaxy souls into the sword".to_string(), tasks }))
+}
 
 /// Galaxy souls still to buy: up to three in all, as the gems allow, once Mr. Qi's recipes are all known and while
 /// the galaxy sword is the best there is.
@@ -240,9 +307,11 @@ fn trader(all: &World, progress: &Progress, mem: &crate::tasks::Memory) -> Optio
     // (and for the pineapple seeds that lie in one of seven, five at a time: the magma caps buy a seed or two a
     // visit, and the island's field wants four dozen)
     let skull = progress.has("islandNorthCaveOpened") && progress.has("fossilWanted820") && progress.crafting.is_missing("Ostrich Incubator") && all.count("820") == 0;
-    if (skull || pines > 0 || crate::plan::goals::panel::pines_short(all, progress) > 5) && all.count("791") < 4 && all.count("88") >= 50 {
-        wants.push(("(O)791".to_string(), 4));
-        pay.push(("88".to_string(), 40));
+    // (as many as the coconuts at hand buy, up to four: waiting for fifty, the skull's coconuts were never bought)
+    let golden = (all.count("88") / 10).min(4 - all.count("791"));
+    if (skull || pines > 0 || crate::plan::goals::panel::pines_short(all, progress) > 5) && golden > 0 {
+        wants.push(("(O)791".to_string(), golden));
+        pay.push(("88".to_string(), golden * 10));
     }
     if wants.is_empty() && !pudding && !soil {
         return None;
@@ -328,7 +397,9 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     // (ginger is left in the ground until Caroline's order asks for a hundred of it: only what is dug after the
     // order is taken counts, so it is let grow thick, and then dug every day of the order's month)
     let ginger_order = crate::plan::goals::panel::wanted(progress) && crate::plan::goals::panel::asked(progress, crate::tasks::forage::GINGER);
-    let ginger = ginger_order && built("Turtle");
+    // (and a handful while what is made of it is still to be made once: left in the ground for the order alone, the
+    // dwarf's ginger ale and the island's warp totem waited two years for four roots)
+    let ginger = (ginger_order || all.count(crate::tasks::forage::GINGER) < ginger_wanted(progress)) && built("Turtle");
     // (Mr. Qi's room is reason enough: an order of his to take, or gems for a recipe)
     let qi_order = !progress.quests.orders.iter().any(|o| o.key.starts_with("QiChallenge")) && QI_ORDERS.iter().any(|k| progress.quests.available_orders.iter().any(|a| a == k));
     let qi_recipe = QI_RECIPES.iter().any(|(r, price)| !progress.known_crafting.iter().any(|k| k == r) && progress.qi_gems >= *price);
@@ -365,6 +436,15 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
         && w.tool(crate::world::Tool::Hoe).is_some()
         && crate::plan::life::junimo::starfruit_short(all, progress) > 0
         && (all.count(STAR_SEEDS) > 0 || mem.recall(STAR_SOWN).as_i64().is_some_and(|d| clock.days_played - d < STAR_DAYS));
+    // the fruit salad's melons and blueberries, while a dish still to cook wants them: their seeds sown, the fruit picked
+    let salad: Vec<&crate::tasks::town::glass::Bed> = crate::tasks::town::glass::SALAD_BEDS
+        .iter()
+        .filter(|b| crate::plan::goals::kitchen::unmade_takes(data, progress, b.crop) && all.count(b.crop) == 0)
+        .filter(|b| all.count(b.seed) > 0 || mem.recall(salad_sown(b.crop)).as_i64().is_some_and(|d| clock.days_played - d < STAR_DAYS))
+        .collect();
+    let star = star || !salad.is_empty();
+    // the island's field of ancient fruit, for money once the farm is rich (see `isle_field`)
+    let field = isle_field(all, w, mem);
     // (every day while the pineapples are being picked for the order: they bear again each week of its four)
     let regular = (clock.day % EVERY == 1 || pine_reap || ginger_order)
         && (mussels
@@ -376,6 +456,7 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
             || scraps
             || pines
             || star
+            || field.is_some()
             || !fish.is_empty()
             || leo.is_some()
             || climb
@@ -422,6 +503,8 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
                     keep.keeps(i) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(LEO, &i.id, &data.objects) != Taste::Love
                         || progress.museum.is_missing(&i.id)
                         || keep.for_quest(i)
+                        || keep.raccoons_want(i)
+                        || crate::plan::goals::kitchen::unmade_takes(data, progress, i.bare_id())
                 })
             })
             .map(|(i, _)| i.bare_id().to_string());
@@ -485,6 +568,27 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
         if seeds > 0 {
             before.push(Box::new(Fetch::optional(vec![(STAR_SEEDS.to_string(), seeds)])));
             jobs.push((Box::new(crate::tasks::town::glass::Glass::sow(crate::tasks::town::glass::STAR_BED).noting(STAR_SOWN)), LEAVE_BY));
+        }
+    }
+    if let Some((seeds, sprinklers, craft)) = field {
+        use crate::tasks::town::glass::{Glass, ISLE_ANCIENT, SPRINKLER};
+        if craft > 0 {
+            let r = [("336", craft), ("337", craft), ("787", craft)].iter().map(|(id, n)| (id.to_string(), *n)).collect();
+            before.push(crate::plan::milestones::fetching(r, Box::new(crate::tasks::craft::Craft::new("Iridium Sprinkler", false, craft))));
+        }
+        let mut take = vec![(crate::world::item::bare(ISLE_ANCIENT.seed).to_string(), seeds)];
+        if sprinklers > 0 {
+            take.push((crate::world::item::bare(SPRINKLER).to_string(), sprinklers));
+        }
+        before.push(Box::new(Fetch::optional(take)));
+        jobs.push((Box::new(Glass::tend(ISLE_ANCIENT).noting(ISLE_FIELD_PLANTS).noting_sprinklers(ISLE_FIELD_SPRINKLERS)), LEAVE_BY));
+    }
+    for bed in salad {
+        jobs.push((Box::new(crate::tasks::town::glass::Glass::reap(*bed)), LEAVE_BY));
+        let seeds = all.count(bed.seed);
+        if seeds > 0 {
+            before.push(Box::new(Fetch::optional(vec![(crate::world::item::bare(bed.seed).to_string(), seeds)])));
+            jobs.push((Box::new(crate::tasks::town::glass::Glass::sow(*bed).noting(salad_sown(bed.crop))), LEAVE_BY));
         }
     }
     // (and until that scrap is read, the rod off the island's shore: one bite in a dozen there is a scrap of the

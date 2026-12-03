@@ -14,7 +14,8 @@ pub const DRINKS: [&str; 2] = ["253", "395"];
 /// Spicy eel, pepper poppers, crab cakes: a food buff with +1 speed.
 pub const FOODS: [&str; 3] = ["226", "215", "732"];
 /// Coffee kept by, and bought this many at a time.
-pub const COFFEE_STOCK: i64 = 12;
+/// (Sixty: at twelve the Saloon was walked to every day for them, an hour of the day there and back.)
+pub const COFFEE_STOCK: i64 = 60;
 /// Gold one coffee costs at the Saloon.
 const COFFEE_PRICE: i64 = 300;
 /// Gold the farm should have before coffee is bought (it is a convenience, not an investment).

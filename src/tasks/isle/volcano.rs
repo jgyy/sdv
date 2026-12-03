@@ -447,7 +447,7 @@ impl Task for Volcano {
         // a full pack: the cheapest thing nothing waits for makes way, a few times a floor (with none free the climb
         // spent two hours on its first floor reaching for what it could not take, and turned back short of the dwarf)
         if w.free_slots() == 0 && self.made_room < ROOM_TRASHES {
-            if let Some(step) = crate::tasks::make_way(w, ctx.progress, "what the volcano gives") {
+            if let Some(step) = crate::tasks::make_way(w, ctx.data, ctx.progress, "what the volcano gives") {
                 self.made_room += 1;
                 return step;
             }

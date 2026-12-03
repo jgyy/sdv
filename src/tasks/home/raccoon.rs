@@ -142,6 +142,21 @@ pub fn machine_for(kind: &str) -> Option<(&'static str, i64)> {
     }
 }
 
+/// What the raccoons' request is made of, for its machine before anything else, until the good is had: (machine, bare
+/// id). (A keg freed each morning was refilled with starfruit, and the last request's bok choy found "no keg free"
+/// for days.)
+pub fn machines_first(extra: &crate::data::extra::Extra, stocked: &crate::world::World) -> Vec<(String, String)> {
+    wants(extra)
+        .into_iter()
+        .filter_map(|(want, _)| {
+            let (kind, of) = want.split_once(':')?;
+            let (machine, n) = machine_for(kind)?;
+            let had = stocked.items().any(|it| it.matches_want(&want));
+            (!had && stocked.count(of) >= n).then(|| (machine.to_string(), of.to_string()))
+        })
+        .collect()
+}
+
 /// How many of a flavoured good's makings go into one.
 pub fn inputs_per(kind: &str) -> i64 {
     machine_for(kind).map_or(1, |(_, n)| n)
@@ -262,6 +277,20 @@ pub fn wants(extra: &crate::data::extra::Extra) -> Vec<(String, i64)> {
 /// What the next `ahead` requests after the current one will ask for, in the same form as [`wants`].
 pub fn upcoming(extra: &crate::data::extra::Extra, ahead: usize) -> Vec<(String, i64)> {
     extra.raccoons.upcoming.iter().take(ahead).flat_map(|r| want_list(&r.wants)).collect()
+}
+
+/// How many of a thing (bare id) the current request and the next `ahead` take: the thing itself, or what their
+/// flavoured goods are made of (five for a dehydrator's load).
+pub fn reserved(extra: &crate::data::extra::Extra, id: &str, ahead: usize) -> i64 {
+    wants(extra)
+        .into_iter()
+        .chain(upcoming(extra, ahead))
+        .map(|(want, n)| match want.split_once(':') {
+            Some((kind, of)) if of == id => n * inputs_per(kind),
+            None if want == id => n,
+            _ => 0,
+        })
+        .sum()
 }
 
 /// A request's wants still to be given, as (bare id, how many) or ("kind:made of", how many).

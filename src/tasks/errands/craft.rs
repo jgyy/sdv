@@ -277,7 +277,19 @@ pub fn takes(machine: &str, item: &Item) -> bool {
 }
 
 /// Machines on a location that want attention: ready to collect, or empty and fed by something carried.
-pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(&'a Thing, Option<&'a Item>)> {
+/// How many of what a machine is fed first are fetched for it: five for a dehydrator, a batch for the seed makers (the
+/// ancient fruit, while the field's seeds are short), one otherwise.
+pub fn first_batch(machine: &str) -> i64 {
+    match machine {
+        "Dehydrator" => 5,
+        "Seed Maker" => 24,
+        _ => 1,
+    }
+}
+
+/// `first`: (machine name, bare id) pairs fed before anything else, kept or not (what the raccoons' request is made
+/// of: the last request's bok choy waited while every keg was refilled with starfruit each morning).
+pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool, first: &[(String, String)]) -> Vec<(&'a Thing, Option<&'a Item>)> {
     world
         .here
         .objects
@@ -291,30 +303,43 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
                 return None;
             }
             // the most valuable input it takes. (Ore is kept only to be smelted: a furnace gets it, five and a coal.)
-            let fits = |i: &Item| match m.name.as_str() {
-                // (a fire quartz makes three refined quartz)
-                "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386" | "909") && i.stack >= 5 || matches!(i.bare_id(), "80" | "82")) && world.count("382") > 0,
-                // (the volcano's magma caps are kept by for this: five of them dried are the bin's "dried mushrooms")
-                // (and the five grapes kept by for raisins)
-                "Dehydrator" => takes(&m.name, i) && (!keep(i) || matches!(i.bare_id(), "851" | "398")),
-                // (the ancient fruit is kept for it)
-                "Seed Maker" => takes(&m.name, i),
-                _ => !keep(i) && takes(&m.name, i),
+            let wanted_first = |i: &Item| first.iter().any(|(machine, id)| *machine == m.name && id == i.bare_id());
+            // (and to no other kind of machine: with every keg busy, a jar took the bok choy the raccoons' juice waited
+            // for, the cart's at 700 gold)
+            let wanted_elsewhere = |i: &Item| first.iter().any(|(machine, id)| *machine != m.name && id == i.bare_id());
+            let fits = |i: &Item| {
+                wanted_first(i) && takes(&m.name, i)
+                    || match m.name.as_str() {
+                        // (a fire quartz makes three refined quartz)
+                        "Furnace" => (matches!(i.bare_id(), "378" | "380" | "384" | "386" | "909") && i.stack >= 5 || matches!(i.bare_id(), "80" | "82")) && world.count("382") > 0,
+                        // (the volcano's magma caps are kept by for this: five of them dried are the bin's "dried mushrooms")
+                        // (and the five grapes kept by for raisins)
+                        "Dehydrator" => takes(&m.name, i) && (!keep(i) || matches!(i.bare_id(), "851" | "398")),
+                        // (and the roe kept by for the bin's aged roe, the dinosaur egg for its mayonnaise)
+                        "Preserves Jar" => takes(&m.name, i) && (!keep(i) || i.bare_id() == ROE),
+                        "Mayonnaise Machine" => takes(&m.name, i) && (!keep(i) || i.bare_id() == crate::tasks::mine::DINO_EGG),
+                        // (the ancient fruit is kept for it)
+                        "Seed Maker" => takes(&m.name, i),
+                        _ => !keep(i) && takes(&m.name, i),
+                    }
             };
             // (a furnace smelts ore before it refines quartz: quartz is the dearer of the two, and a pack that picked
             // some up every day in the Mines kept the ore, and the journal's copper bar, waiting for good; copper first
             // while no copper bar is carried)
             let rank = |i: &Item| match (m.name.as_str(), i.bare_id()) {
+                _ if wanted_first(i) => 5,
                 // (the five radioactive ore carried for the bin's one bar go in before any other ore: ranked with
                 // the quartz they waited behind the gold ore in every furnace for a season)
                 ("Furnace", "909") => 3,
                 // (and the grapes for raisins before any other fruit: the one dehydrator dried blueberries all fall)
                 ("Dehydrator", "398") => 3,
+                ("Preserves Jar", ROE) => 3,
+                ("Mayonnaise Machine", crate::tasks::mine::DINO_EGG) => 3,
                 ("Furnace", "378") if world.count("334") == 0 => 2,
                 ("Furnace", "378" | "380" | "384" | "386") => 1,
                 _ => 0,
             };
-            let input = world.items().filter(|i| fits(i)).max_by_key(|i| (rank(i), i.price));
+            let input = world.items().filter(|i| fits(i) && !wanted_elsewhere(i)).max_by_key(|i| (rank(i), i.price));
             input.map(|i| (m, Some(i)))
         })
         .collect()
@@ -322,6 +347,8 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
 
 /// The diamond: what a crystalarium is best set to copy.
 const DIAMOND: &str = "(O)72";
+/// Roe, aged in a preserves jar.
+const ROE: &str = "812";
 
 /// Tend every machine in a location.
 pub struct Machines {
@@ -350,6 +377,8 @@ pub struct Machines {
     tidies: i64,
     /// a crystalarium being set to diamonds: its tile, and the looks spent beside it
     reset: Option<(Pos, i64)>,
+    /// (machine name, bare id) pairs fed before anything else (see [`machine_jobs`])
+    first: Vec<(String, String)>,
 }
 
 /// Looks beside a crystalarium being set to diamonds before it is left as it is.
@@ -364,7 +393,21 @@ const ROUND_TIDIES: i64 = 3;
 impl Machines {
     /// Tend the machines in `location`, feeding them nothing that `keep` holds back.
     pub fn new(location: &str, keep: Box<dyn Fn(&Item) -> bool>) -> Machines {
-        Machines { location: location.to_string(), goto: None, done: HashSet::new(), target: None, keep, spare: None, refill: None, refilled: false, room: None, tidy: None, tidies: 0, reset: None }
+        Machines {
+            location: location.to_string(),
+            goto: None,
+            done: HashSet::new(),
+            target: None,
+            keep,
+            spare: None,
+            refill: None,
+            refilled: false,
+            room: None,
+            tidy: None,
+            tidies: 0,
+            reset: None,
+            first: Vec::new(),
+        }
     }
 
     /// A crystalarium copying something less than a diamond, with a diamond carried, is set to diamonds: one that
@@ -427,6 +470,12 @@ impl Machines {
         self
     }
 
+    /// These (machine name, bare id) pairs go in before anything else.
+    pub fn feeding_first(mut self, first: Vec<(String, String)>) -> Machines {
+        self.first = first;
+        self
+    }
+
     /// The jars and kegs left empty are filled from the chests too, with what is spare of their produce.
     pub fn refilling(mut self, spare: Box<dyn Fn(&Item) -> i64>) -> Machines {
         self.spare = Some(spare);
@@ -444,6 +493,14 @@ impl Machines {
         let mut first: Vec<(String, i64)> = Vec::new();
         if diamonds > 0 && w.free_slots() > 1 {
             first.push((crate::world::item::bare(DIAMOND).to_string(), diamonds));
+        }
+        // (and a roe for an empty jar, while one is kept by for the bin's aged roe: the pond's roe is put away at once;
+        // the dinosaur egg likewise for an empty mayonnaise machine)
+        for (machine, id) in [("Preserves Jar", ROE), ("Mayonnaise Machine", crate::tasks::mine::DINO_EGG)] {
+            let free = w.here.objects.iter().any(|o| o.name == machine && o.held.is_none() && o.minutes == 0 && !o.ready);
+            if free && w.count(id) == 0 && storage.items.iter().any(|i| i.bare_id() == id && (self.keep)(i)) && w.free_slots() > 1 {
+                first.push((id.to_string(), 1));
+            }
         }
         let mut out = self.refill_produce(w, storage, spare);
         first.append(&mut out);
@@ -533,7 +590,7 @@ impl Task for Machines {
                 other => return other,
             }
         }
-        let jobs: Vec<_> = machine_jobs(w, &*self.keep).into_iter().filter(|(m, _)| !self.done.contains(&(m.x, m.y))).collect();
+        let jobs: Vec<_> = machine_jobs(w, &*self.keep, &self.first).into_iter().filter(|(m, _)| !self.done.contains(&(m.x, m.y))).collect();
         if jobs.is_empty() {
             if !self.refilled && self.spare.is_some() && self.location == "Farm" {
                 self.refilled = true;
@@ -557,14 +614,20 @@ impl Task for Machines {
             return Step::Done;
         };
         let at = (machine.x, machine.y);
-        // (what it holds ready needs a slot: with none free, room is made first)
-        if machine.ready && w.free_slots() == 0 && self.tidies < ROUND_TIDIES {
+        // (what it holds ready needs a slot: with one or none free, room is made first)
+        if machine.ready && w.free_slots() <= 1 && self.tidies < ROUND_TIDIES {
             if let Some(keep) = self.room.clone() {
                 self.tidies += 1;
                 self.goto = None;
                 self.tidy = Some(crate::tasks::upkeep::Tidy::with_room(keep, crate::plan::economy::MACHINE_ROOM));
                 return Step::Wait(0.0);
             }
+        }
+        // (and with no room made after all, a ready machine is left for the evening's round: clicked into a full pack it
+        // said "Inventory Full" forty-four times in three days)
+        if machine.ready && w.free_slots() == 0 {
+            self.done.insert(at);
+            return Step::Wait(0.0);
         }
         if distance(w.player.pos(), at) == 1 {
             self.done.insert(at);
@@ -596,21 +659,43 @@ mod tests {
                 {"x": 4, "y": 1, "name": "Chest", "kind": "chest"}
             ]}
         }));
-        let jobs = machine_jobs(&w, &|_| false);
+        let jobs = machine_jobs(&w, &|_| false, &[]);
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0].1.unwrap().slot, 0, "the melon, the dearer input");
         assert!(jobs[1].0.ready && jobs[1].1.is_none());
-        let jobs = machine_jobs(&w, &|i| i.slot == 0);
+        let jobs = machine_jobs(&w, &|i| i.slot == 0, &[]);
         assert_eq!(jobs[0].1.unwrap().slot, 1, "the melon is kept for something else");
         assert!(takes("Furnace", w.items().nth(2).unwrap()));
         // an empty furnace is fed the ore though ore is kept, but only with coal to burn
         let mut forge = w.clone();
         forge.here.objects = World::parse(&json!({"here": {"objects": [{"x": 1, "y": 1, "name": "Furnace", "kind": "machine"}]}})).here.objects;
-        assert!(machine_jobs(&forge, &|_| true).is_empty(), "no coal");
+        assert!(machine_jobs(&forge, &|_| true, &[]).is_empty(), "no coal");
         forge.inventory.push(crate::world::Item::parse(&json!({"slot": 3, "id": "(O)382", "name": "Coal", "type": "object", "category": -15, "stack": 2})));
-        assert_eq!(machine_jobs(&forge, &|_| true)[0].1.unwrap().bare_id(), "378");
+        assert_eq!(machine_jobs(&forge, &|_| true, &[])[0].1.unwrap().bare_id(), "378");
         // quartz is dearer than copper ore, but the ore is smelted first
         forge.inventory.push(crate::world::Item::parse(&json!({"slot": 4, "id": "(O)80", "name": "Quartz", "type": "object", "category": -2, "stack": 2, "price": 25})));
-        assert_eq!(machine_jobs(&forge, &|_| true)[0].1.unwrap().bare_id(), "378");
+        assert_eq!(machine_jobs(&forge, &|_| true, &[])[0].1.unwrap().bare_id(), "378");
+    }
+
+    #[test]
+    fn what_is_wanted_first_goes_to_its_machine_alone() {
+        let w = World::parse(&json!({
+            "inventory": [
+                {"slot": 0, "id": "(O)278", "name": "Bok Choy", "type": "object", "category": -75, "price": 80},
+                {"slot": 1, "id": "(O)24", "name": "Parsnip", "type": "object", "category": -75, "price": 35}
+            ],
+            "here": {"objects": [
+                {"x": 1, "y": 1, "name": "Preserves Jar", "kind": "machine"},
+                {"x": 2, "y": 1, "name": "Keg", "kind": "machine"}
+            ]}
+        }));
+        let first = vec![("Keg".to_string(), "278".to_string())];
+        let jobs = machine_jobs(&w, &|_| false, &first);
+        let fed = |name: &str| jobs.iter().find(|(m, _)| m.name == name).and_then(|(_, i)| i.map(|i| i.bare_id().to_string()));
+        assert_eq!(fed("Keg").as_deref(), Some("278"), "the raccoons' bok choy into the keg, though the parsnip is there");
+        assert_eq!(fed("Preserves Jar").as_deref(), Some("24"), "and never into a jar");
+        // kept, it still goes to its machine
+        let jobs = machine_jobs(&w, &|i| i.slot == 0, &first);
+        assert!(jobs.iter().any(|(m, i)| m.name == "Keg" && i.is_some_and(|i| i.slot == 0)));
     }
 }

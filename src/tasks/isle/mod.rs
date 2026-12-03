@@ -105,7 +105,11 @@ impl Task for Boat {
     }
 
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
-        if let Some(filler) = self.filler.as_mut() {
+        // (the filler's menus are its own only while it runs, out on the beach: left set past the door's opening, it
+        // was handed the ticket machine's question, which went unanswered three times, and the island's day was
+        // dropped as a dialogue loop)
+        let at_boat = matches!(ctx.world.player.location.as_str(), BOAT_ROOM | DOCK);
+        if let Some(filler) = self.filler.as_mut().filter(|_| !at_boat) {
             return filler.on_menu(ctx);
         }
         let menu = ctx.world.menu.as_ref()?;
@@ -220,6 +224,8 @@ impl Task for Boat {
             }
             return Step::Wait(1.0);
         }
+        // (the wait is over: the filler with it)
+        self.filler = None;
         let w = ctx.world;
         // (straight to the very tile, from wherever on the island: sent to "the dock's place" first, the farmer
         // came down from the north by its nearest way in, onto a ledge with no way to the dock)

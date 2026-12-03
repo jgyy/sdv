@@ -168,6 +168,16 @@ impl Fair {
     fn festival(&mut self, ctx: &mut Ctx, fest: &Fest) -> Step {
         let w = ctx.world;
         self.looks += 1;
+        // (what is had already is not bought again: the stardrop eaten years before, the rarecrow standing on the
+        // farm; 3000 tokens went on the two once the ribbon brought the farmer back)
+        if self.looks == 1 {
+            if ctx.progress.stardrop("CF_Fair") {
+                self.bought.push("(O)434".to_string());
+            }
+            if !ctx.mem.recall("rarecrow_110").is_null() || w.count("(BC)110") > 0 {
+                self.bought.push("(BC)110".to_string());
+            }
+        }
         if fest.tokens != self.tokens {
             crate::log_info!(crate::logging::Logger::new("sdvbot.fair"), "star tokens: {} -> {}", self.tokens, fest.tokens);
             self.tokens = fest.tokens;

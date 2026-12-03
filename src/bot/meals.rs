@@ -42,7 +42,16 @@ impl Bot {
         let (dying, hurt) = (health < 0.25, health < EAT_HEALTH);
         // (clearing the farm, the cheap fuel carried for it is eaten before the axe is put down for want of strength)
         let clearing = self.current.as_ref().is_some_and(|t| t.name().starts_with("clear the debris"));
-        let low = if clearing { plan::CLEAN_MORNING_RESERVE + 0.05 } else { EAT_ENERGY };
+        // (and sowing: the hoe stops at a third of the farmer's strength, and with seeds in hand and no meal taken a
+        // field of two thousand tiles took fifty-odd seeds a day; 1,600 starfruit seeds missed their summer)
+        let sowing = self.current.as_ref().is_some_and(|t| t.name().starts_with("sow the") || t.name().starts_with("chores on the")) && world.items().any(|i| i.is_seed());
+        let low = if clearing {
+            plan::CLEAN_MORNING_RESERVE + 0.05
+        } else if sowing {
+            crate::tasks::farm::BREAK_GROUND + 0.05
+        } else {
+            EAT_ENERGY
+        };
         // (nor on horseback: a meal begun in the saddle never ends)
         if !(p.energy() < low || hurt) || !world.free() || p.walking || p.riding || !world.fishing.phase.is_empty() || world.clock.time >= 2300 {
             return None;

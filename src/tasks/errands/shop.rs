@@ -136,7 +136,7 @@ impl Shopping {
     }
 
     /// The menu's next step; with the farmer's world and progress, room is made in a full pack before a purchase.
-    fn shop_menu_in(&mut self, menu: &Menu, money: i64, here: Option<(&crate::world::World, &crate::data::perfection::Progress)>) -> Step {
+    fn shop_menu_in(&mut self, menu: &Menu, money: i64, here: Option<(&crate::world::World, &crate::data::GameData, &crate::data::perfection::Progress)>) -> Step {
         // unknown recipes first, one at a time (each buy changes the stock)
         if let Some(i) = self.wants.iter().position(|w| w.name.as_deref() == Some(RECIPES)) {
             let budget = self.wants[i].budget;
@@ -164,7 +164,7 @@ impl Shopping {
             let n = affordable(&want, &entry, money);
             if n > 0 {
                 // (room made first: a full pack refuses the purchase; the want is asked again on the next look)
-                if let Some(way) = here.and_then(|(w, p)| crate::tasks::make_way(w, p, entry.id.as_str())) {
+                if let Some(way) = here.and_then(|(w, d, p)| crate::tasks::make_way(w, d, p, entry.id.as_str())) {
                     self.wants.insert(0, want);
                     return way;
                 }
@@ -204,7 +204,7 @@ impl Task for Shopping {
     fn on_menu(&mut self, ctx: &mut Ctx) -> Option<Step> {
         let menu = ctx.world.menu.as_ref()?;
         match menu.kind.as_str() {
-            "ShopMenu" if !self.finished => Some(self.shop_menu_in(menu, ctx.world.player.money, Some((ctx.world, ctx.progress)))),
+            "ShopMenu" if !self.finished => Some(self.shop_menu_in(menu, ctx.world.player.money, Some((ctx.world, ctx.data, ctx.progress)))),
             "DialogueBox" if !menu.responses.is_empty() && !self.shop.answer.is_empty() && !self.finished => {
                 let key = menu.responses.iter().find(|r| r.key.starts_with(self.shop.answer)).map(|r| r.key.clone())?;
                 Some(Step::act("answer", json!({ "key": key })))

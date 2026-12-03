@@ -163,6 +163,8 @@ pub struct Keep {
     /// of [`counts`](Self::counts), what is put by only for the jars and kegs (fruit and vegetables): kept from the bin,
     /// but the machines' own to take
     pub for_machines: HashMap<String, i64>,
+    /// the fish (bare id) put by for the roe pond, while no pond keeps a fish that makes roe
+    pub pond_fish: Option<String>,
 }
 
 /// Items the game will not throw away (the trash can refuses them): never junk, so they are shipped or kept.
@@ -177,7 +179,7 @@ pub fn junk(item: &Item) -> bool {
 }
 
 /// Rewards that are things to keep, never thrown out of a crowded chest: Solid Gold Lewis (a secret note's statue).
-pub const TROPHIES: [&str; 1] = ["(BC)164"];
+pub const TROPHIES: [&str; 2] = ["(BC)164", crate::plan::goals::isle::MINI_FORGE];
 
 /// Ancient fruit and its seeds; the seeds held below which fruit goes into the seed makers, and the fruit kept for them.
 pub const ANCIENT_FRUIT: &str = "454";
@@ -242,6 +244,11 @@ impl Keep {
             for id in FOSSILS {
                 want(&mut counts, id, 3);
             }
+            // (and coconuts while the fossilized skull is wanted: it lies in a golden one now and then, which the
+            // island's trader sells for ten of them. One was thrown away in the cavern to make room)
+            if progress.has("fossilWanted820") {
+                want(&mut counts, "88", 40);
+            }
         }
         // what the raccoons' request asks for (their plain things: catches, slime, geodes...)
         // (a want of any thing of a category is kept as the thing of it most is had of)
@@ -284,6 +291,24 @@ impl Keep {
             for jelly in ["SeaJelly", "RiverJelly", "CaveJelly"] {
                 want(&mut counts, jelly, 1);
             }
+        }
+        // a dinosaur egg for the mayonnaise machine, while no dinosaur mayonnaise was ever shipped (one sold at 350
+        // is the bin's last thing out of reach for a year)
+        if progress.shipped.is_missing(crate::tasks::mine::DINO_MAYO) {
+            want(&mut counts, crate::tasks::mine::DINO_EGG, 1);
+        }
+        // a roe for a preserves jar, while no aged roe was ever shipped (the pond's roe came out after the morning's
+        // round of the machines, and the evening's shipping sold it)
+        if progress.shipped.is_missing("447") {
+            want(&mut counts, "812", 2);
+        }
+        // and the fish for the pond that makes it, while none does: the cheapest carried that makes roe (every fish
+        // caught was sold the same evening, and the pond's only candidates were mussels and clams)
+        let pond_fish = (progress.shipped.is_missing("447") && !crate::plan::herd::roe_pond(progress))
+            .then(|| world.items().filter(|i| crate::plan::herd::makes_roe(i)).min_by_key(|i| i.price).map(|i| i.bare_id().to_string()))
+            .flatten();
+        if let Some(id) = &pond_fish {
+            want(&mut counts, id, 1);
         }
         // five grapes for the dehydrator, while no raisins were ever shipped
         if progress.shipped.is_missing("Raisins") {
@@ -345,6 +370,8 @@ impl Keep {
         for (id, n) in progress.quests.kept() {
             want(&mut counts, &id, n);
         }
+        // (and the summer field's starfruit seeds, bought by the thousand: not sold as more than a few of a kind)
+        want(&mut counts, "486", crate::plan::farming::starfruit_kept(world));
         // recipes known but not yet made
         for name in progress.cooking.missing.iter().filter(|n| !tight && progress.known_cooking.contains(n)) {
             if let Some(r) = data.recipes.get(name, true) {
@@ -490,6 +517,8 @@ impl Keep {
                 i.is_seed()
                     && !TUB_SEEDS.contains(&i.bare_id())
                     && !(matches!(i.bare_id(), "831" | "833") && crate::plan::goals::panel::wanted(progress))
+                    // (nor a dish's seeds for the island, any season's: the boat's melon seeds went to the bin in winter)
+                    && !crate::tasks::town::glass::SALAD_BEDS.iter().any(|b| bare(b.seed) == i.bare_id() && crate::plan::goals::kitchen::unmade_takes(data, progress, b.crop))
                     && data.crops.by_seed(i.bare_id()).is_some_and(|c| too_late(c) && !c.grows_in(season.next()))
             })
             .map(|i| i.bare_id().to_string())
@@ -520,7 +549,20 @@ impl Keep {
                 counts.insert(id, had + n);
             }
         }
-        Keep { counts, food, unshipped, stock, starred, off_season, quest, statue: progress.stardrop("CF_Statue"), best_weapon: world.weapon().map(|w| w.id.clone()), flavored, for_machines }
+        Keep {
+            counts,
+            food,
+            unshipped,
+            stock,
+            starred,
+            off_season,
+            quest,
+            statue: progress.stardrop("CF_Statue"),
+            best_weapon: world.weapon().map(|w| w.id.clone()),
+            flavored,
+            for_machines,
+            pond_fish,
+        }
     }
 
     /// What the chest holds need not be carried as well.
@@ -586,14 +628,17 @@ impl Keep {
             let giftable = unwanted && !stale && item.price <= STOCK_PRICE && likers() >= STOCK_LIKERS;
             // (one of each thing put by for the Fair's grange display stays until the fall is out)
             let shown = matches!(season, Season::Summer | Season::Fall) && crate::tasks::fest::KINDS.contains(&item.category) && crate::tasks::fest::grange_points(item) >= FAIR_POINTS;
-            let take = if giftable {
+            let hoard = crate::plan::economy::hoard_cap(item).map(|c| c.max(self.counts.get(id).copied().unwrap_or(0)));
+            let take = if let Some(cap) = hoard {
+                (held - cap).max(0)
+            } else if giftable {
                 (held - STOCK_KIND).max(0)
             } else if shown {
                 held - 1
             } else {
                 held
             };
-            if (stale || unwanted) && take > 0 && !out.iter().any(|(o, _)| o == id) {
+            if (stale || unwanted || hoard.is_some()) && take > 0 && !out.iter().any(|(o, _)| o == id) {
                 out.push((id.to_string(), take));
             }
         }
@@ -641,6 +686,13 @@ impl Keep {
             }
             if Keep::always(item) {
                 let id = item.bare_id();
+                if let Some(cap) = crate::plan::economy::hoard_cap(item).map(|c| c.max(self.counts.get(id).copied().unwrap_or(0))) {
+                    let over = (world.count(id) - cap).min(item.stack);
+                    if over > 0 && !out.iter().any(|(slot, _)| world.items().any(|i| i.slot == *slot && i.bare_id() == id)) {
+                        out.push((item.slot, over));
+                        continue;
+                    }
+                }
                 if self.first_of_its_kind(&item.id) && !self.for_the_statue(id) && !firsts.contains(&id) {
                     firsts.push(id);
                     out.push((item.slot, 1));
@@ -894,6 +946,22 @@ mod tests {
         let w = World::parse(&json!({"inventory": [{"slot": 0, "id": "(T)IridiumRod", "type": "tool", "tool": "FishingRod"}]}));
         assert_eq!(Keep::chest_junk(&w, &chest, (1, 1)), vec![0, 1, 4]);
         assert_eq!(Keep::chest_junk(&World::default(), &chest, (1, 1)), vec![0], "no rod carried: the rods stay");
+    }
+
+    #[test]
+    fn a_dish_s_last_fruit_is_held_from_the_machines() {
+        let data = GameData {
+            recipes: crate::data::recipes::Recipes::parse(&json!({"Fruit Salad": {"ingredients": [["258", 1], ["254", 1], ["634", 1]], "yields": "610"}}), &json!({})),
+            ..GameData::default()
+        };
+        let progress = Progress::parse(&json!({"cooking": {"done": [], "missing": ["Fruit Salad"], "known": ["Fruit Salad"]}}));
+        let w = World::parse(&json!({"player": {"backpack": 36}, "inventory": [
+            {"slot": 0, "id": "(O)634", "name": "Apricot", "type": "object", "price": 50, "stack": 1, "category": -79},
+            {"slot": 1, "id": "(O)254", "name": "Melon", "type": "object", "price": 250, "stack": 3, "category": -79}
+        ]}));
+        let keep = Keep::build(&w, &data, &progress, true);
+        assert_eq!(keep.held_for_others("634"), 1, "the one apricot is the salad's: {:?} {:?}", keep.counts.get("634"), keep.for_machines.get("634"));
+        assert_eq!(keep.held_for_others("254"), 1, "one melon of three is the salad's");
     }
 
     #[test]
