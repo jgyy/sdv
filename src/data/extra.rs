@@ -91,6 +91,18 @@ pub struct Raccoons {
     /// what the current request asks for
     #[serde(deserialize_with = "lenient::list")]
     pub wants: Vec<RaccoonWant>,
+    /// the requests still to come, in order (as reckoned in this season)
+    #[serde(deserialize_with = "lenient::list")]
+    pub upcoming: Vec<RaccoonRequest>,
+}
+
+/// A raccoons' request still to come.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RaccoonRequest {
+    /// what it will ask for
+    #[serde(deserialize_with = "lenient::list")]
+    pub wants: Vec<RaccoonWant>,
 }
 
 /// One thing a raccoons' request asks for.

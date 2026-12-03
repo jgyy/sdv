@@ -462,7 +462,8 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
                         && mem.recall("rarecrow_126").is_null()
                         && world.player.money >= crate::tasks::bus::CASINO_GOLD * 3,
                 )
-                .dig_first(["124", "125"].iter().any(|id| progress.museum.is_missing(id))),
+                .dig_first(["124", "125"].iter().any(|id| progress.museum.is_missing(id)))
+                .totems(&all, progress),
             ));
         }
     }

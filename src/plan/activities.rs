@@ -267,6 +267,10 @@ pub fn mine_target(world: &World) -> i64 {
 
 /// What an hour's hunt in the Mines is worth (before the `mine_bias` knob).
 pub const HUNT_VALUE: f64 = 1.2;
+/// The purple mushroom: on the Mines' floors from 81 down only.
+const PURPLE_MUSHROOM: &str = "422";
+/// What each piece the museum lacks that the lava floors give adds to a hunt there (at most four of them).
+const LAVA_FIND_VALUE: f64 = 0.5;
 
 /// Iron bars (with the ore for more, five to a bar) below which a trip to the iron floors is worth making, and what
 /// an hour of it is worth: ahead of fishing and visits, behind a quest.
@@ -290,6 +294,19 @@ pub const HAUNTS: [(&str, i64, i64, f64); 7] =
 /// The floors to hunt on: those of the slayer goal soonest finished at the rate its monsters are met (and that the
 /// elevator reaches), as (the floor the elevator goes to, the floor the trip ends on).
 pub fn hunt(world: &World, progress: &Progress) -> Option<(i64, i64)> {
+    // (the lava floors first while the museum lacks what they give: see `LAVA_FINDS`; and while the raccoons ask for
+    // what is made of purple mushrooms, which grow on those floors only, and too few are by)
+    let purple = crate::tasks::home::raccoon::wants(&progress.extra).iter().any(|(id, n)| {
+        let need = match id.split_once(':') {
+            Some((kind, of)) if of == PURPLE_MUSHROOM => n * crate::tasks::home::raccoon::inputs_per(kind),
+            None if id == PURPLE_MUSHROOM => *n,
+            _ => 0,
+        };
+        need > world.count_one_quality(PURPLE_MUSHROOM)
+    });
+    if world.player.deepest_mine >= 120 && (purple || progress.museum.missing.iter().any(|id| LAVA_FINDS.contains(&crate::world::item::bare(id)))) {
+        return Some((80, 120));
+    }
     let left = |key: &str| progress.monsters.iter().find(|m| m.key == key).map_or(0, |m| m.left());
     let floors = |(k, _, _, rate): &(&str, i64, i64, f64)| left(k) as f64 / rate;
     let (_, first, last, _) = HAUNTS.iter().filter(|(k, first, _, _)| *first <= world.player.deepest_mine && left(k) > 0).min_by(|a, b| floors(a).total_cmp(&floors(b)))?;
@@ -319,6 +336,27 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         let mut targets = progress.fish.missing.clone();
         targets.extend(progress.quests.kept().into_iter().filter(|(id, n)| data.fish.get(id).is_some() && world.count(id) < *n).map(|(id, _)| id));
         targets.extend(bundle_fish.iter().cloned());
+        // (and the fish a dish known and never cooked is made of: the carp surprise's three carp were never fished
+        // for, a carp being no new fish)
+        let dish_fish = progress
+            .cooking
+            .missing
+            .iter()
+            .filter(|n| progress.known_cooking.contains(n))
+            .filter_map(|n| data.recipes.get(n, true))
+            .flat_map(|r| r.ingredients.iter().filter(|(id, n)| data.fish.get(id).is_some() && world.count(id) < *n).map(|(id, _)| id.clone()).collect::<Vec<_>>());
+        targets.extend(dish_fish);
+        // (and the fish the raccoons' request and the next two ask for, short of what they want)
+        for (id, n) in crate::tasks::home::raccoon::wants(&progress.extra).into_iter().chain(crate::tasks::home::raccoon::upcoming(&progress.extra, 2)) {
+            let fish = id.split_once(':').map_or(id.as_str(), |(_, of)| of).to_string();
+            if data.fish.get(&fish).is_some() && world.count(&fish) < n && !targets.contains(&fish) {
+                targets.push(fish);
+            }
+        }
+        // (and a squid for the fish pond that makes its ink, while none keeps one: squid bite only on winter nights)
+        if crate::plan::herd::ponds_wanted(progress).0 && !progress.fish_ponds.iter().any(|p| p.fish == "(O)151") && world.count("151") == 0 {
+            targets.push("151".to_string());
+        }
         let wanted = data.fish.today_by_location(&targets, &world.clock, level.fishing, until);
         // what each water pays: the mean price of what bites there now
         let pay = |place: &str| -> f64 {
@@ -421,7 +459,12 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
         // (each slayer goal finished is a twelfth of a tenth of Perfection, and the fights level combat, whose levels
         // count and teach recipes: a hunt is worth more than the formula above gives it)
         let (kind, v, hours) = match hunt(world, progress).filter(|_| world.player.deepest_mine >= 120) {
-            Some((lift, end)) => (Kind::Mine { target: end, want_ore: true, lift: Some(lift) }, v.max(HUNT_VALUE * knobs.get("mine_bias")), 4.0),
+            // (and the lava floors' finds for the museum count beside the slayer goals: see `LAVA_FINDS`)
+            Some((lift, end)) => {
+                let finds = progress.museum.missing.iter().filter(|id| LAVA_FINDS.contains(&crate::world::item::bare(id))).count() as f64;
+                let museum = if lift >= 80 { finds.min(4.0) * LAVA_FIND_VALUE } else { 0.0 };
+                (Kind::Mine { target: end, want_ore: true, lift: Some(lift) }, v.max(HUNT_VALUE * knobs.get("mine_bias")) + museum, 4.0)
+            }
             None => (Kind::Mine { target: mine_target(world), want_ore: world.player.deepest_mine >= 5, lift: None }, v, hours),
         };
         out.push(Activity { kind, value: v, hours, from: 600, to: 2200 });
@@ -483,11 +526,16 @@ pub fn candidates(world: &World, data: &GameData, progress: &Progress, knobs: &K
     let v = if berries { v.max(BERRY_FORAGE) } else { v };
     // while the museum lacks things that lie in the ground (its last sixteen all do: bones, dolls, a rusty cog),
     // a long round a day of the places their spots come up in, every worm dug
-    let digging = !progress.museum.missing.is_empty() && world.tool(Tool::Hoe).is_some();
+    // (only for what the ground gives: the artifacts, not the dwarf's scrolls and gadget nor the minerals, which come
+    // of monsters and geodes. With eight missing and one of them to be dug, the round was worth 3.0 and walked every
+    // day, while the Mines' lava floors, which give six of the eight, saw a hunt a month)
+    let diggable = diggable_missing(data, progress);
+    let digging = diggable > 0 && world.tool(Tool::Hoe).is_some();
     // (only once the museum is down to its last things: with ninety-odd missing, minerals and geodes from the Mines fill
     // it far sooner, and a dig round worth 3.0 every day of the first year left the Mines at floor 29 into fall)
     let late = progress.museum.missing.len() <= MUSEUM_LATE;
-    let v = if digging { v.max(if late { MUSEUM_FORAGE } else { MUSEUM_EARLY }) } else { v };
+    let dig_value = if late { (MUSEUM_FORAGE * diggable.min(3) as f64 / 3.0).max(MUSEUM_EARLY) } else { MUSEUM_EARLY };
+    let v = if digging { v.max(dig_value) } else { v };
     let mut round: Vec<String> = FORAGE_ROUND.iter().filter(|l| !calendar::festival_at(&world.clock, l)).map(|s| s.to_string()).collect();
     // the Secret Woods' mushrooms and ferns, once the way is open
     if progress.has("beenToWoods") {
@@ -693,10 +741,52 @@ fn bundle_forage(world: &World, data: &GameData, progress: &Progress) -> bool {
 /// What a round of foraging is worth while the museum still lacks what artifact spots give: under a hunt for the
 /// Guild's lists, over a day's fishing.
 const MUSEUM_FORAGE: f64 = 3.0;
+/// The museum's missing pieces that an artifact spot above ground may give (artifacts, not the dwarf's scrolls and
+/// gadget nor the minerals).
+pub fn diggable_missing(data: &GameData, progress: &Progress) -> usize {
+    progress.museum.missing.iter().map(|id| crate::world::item::bare(id)).filter(|id| !NOT_DUG.contains(id) && data.objects.category(id) == 0).count()
+}
+
+/// Museum pieces no dig spot above ground gives: the dwarf's scrolls (monsters' drops) and his gadget (the Mines'
+/// ground, magma geodes and troves).
+const NOT_DUG: [&str; 5] = ["96", "97", "98", "99", "122"];
+/// Museum pieces only the Mines' lava floors give (their monsters' third scroll; their magma geodes' minerals): while
+/// any is missing, a hunt goes to those floors. (Not the fourth scroll, which any monster drops, nor the gadget, which
+/// omni geodes and troves hold too: kept to the lava floors for them, the dust sprites' goal of floors 41 to 79, and
+/// their frozen geodes' kyanite, never had a hunt.)
+const LAVA_FINDS: [&str; 4] = ["98", "540", "562", "578"];
 /// The museum's missing things at or below which the dig round is worth [`MUSEUM_FORAGE`]; above it, this much.
 const MUSEUM_LATE: usize = 20;
 /// What a round of foraging is worth for the museum before the dig round is late.
 const MUSEUM_EARLY: f64 = 0.9;
+
+/// The villagers still short of their hearts at most this many (and reachable): a round of visits to them is the
+/// day's errand, not a block.
+const FEW_FRIENDS: usize = 6;
+/// The hour the errand's round of visits ends by.
+const FRIENDS_UNTIL: i64 = 2000;
+
+/// The last few villagers short of their hearts, visited every day as an errand with their gifts. (As a block the
+/// round lost the day to the desert and the island: twenty-one rounds in two hundred and forty-five days, and four
+/// of the last five lost two points a day untalked to while two loved gifts a week would have filled them.)
+/// `world` is what is carried, `all` that and what the chests hold (the gifts are chosen from all of it, and fetched).
+pub fn friends_round(world: &World, all: &World, data: &GameData, progress: &Progress, storage: Option<&crate::world::Storage>, keep: &Keep) -> Option<Box<dyn crate::tasks::Task>> {
+    let short: Vec<&str> = progress.friends_to_max().filter(|f| f.met && reachable(&f.name, world, progress) && (f.name != "Dwarf" || world.player.has("dwarvish"))).map(|f| f.name.as_str()).collect();
+    // (nor on a big festival's day: the valley's doors stay locked all that day, "It's locked..." at Sebastian's
+    // and the Wizard's, and the round was dropped)
+    if short.is_empty() || short.len() > FEW_FRIENDS || world.clock.time >= 1700 || calendar::big_festival(&world.clock).is_some() {
+        return None;
+    }
+    // (what is kept is counted over the chests too, as for the blocks' rounds: a gift is not what a recipe waits for there)
+    let gift_keep = Keep::build(all, data, progress, storage.is_some());
+    let visits: Vec<Visit> = plan_visits(all, data, progress, &gift_keep, ROUND).into_iter().filter(|(v, _)| short.contains(&v.npc.as_str())).map(|(v, _)| v).collect();
+    if visits.is_empty() {
+        return None;
+    }
+    let a = Activity { kind: Kind::Social(visits.clone()), value: 1.0, hours: 3.0, from: 900, to: FRIENDS_UNTIL };
+    let task: Box<dyn crate::tasks::Task> = Box::new(crate::tasks::social::Social::new(visits, FRIENDS_UNTIL));
+    Some(super::with_gifts(&a, world, storage, keep, task))
+}
 
 /// Villagers to visit today and the friendship points each visit would give, best first.
 pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &Keep, most: usize) -> Vec<(Visit, f64)> {
@@ -715,7 +805,11 @@ pub fn plan_visits(world: &World, data: &GameData, progress: &Progress, keep: &K
             // who love them kept ninety others from everyone who merely likes them), and what was already
             // promised to someone else today
             let spare = world.count(i.bare_id()) - keep.counts.get(i.bare_id()).copied().unwrap_or(0) - promised.get(i.bare_id()).copied().unwrap_or(0);
-            (Keep::always(i) || keep.keeps(i) && spare <= 0) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(&f.name, &i.id, &data.objects) != Taste::Love
+            !keep.stock.iter().any(|s| s == i.bare_id())
+                    // (a material always kept goes only to one who loves it; what is counted for a dish, a bundle or a
+                    // quest goes to nobody while there is none spare, loved or not: the one tomato three dishes waited
+                    // for went to someone who loves tomatoes)
+                    && (Keep::always(i) && data.social.taste(&f.name, &i.id, &data.objects) != Taste::Love || keep.counts.get(i.bare_id()).is_some_and(|n| *n > 0) && spare <= 0)
                 // what the museum still wants is not a present, however much it is loved
                 || progress.museum.is_missing(&i.id)
                 // (and the rare things everyone loves wait for a birthday)
@@ -845,5 +939,9 @@ mod tests {
         assert_eq!(hunt(&w, &p), Some((5, 30)), "the skeletons' floors not reached yet");
         w.player.deepest_mine = 3;
         assert_eq!(hunt(&w, &p), None, "no duggy floor reached yet");
+        // the museum lacking a magma geode's mineral: the lava floors, whatever goal is nearest done
+        let lava = Progress::parse(&json!({"monsters": [{"key": "Skeletons", "killed": 10, "count": 50}], "museum": {"done": [], "missing": ["540"]}}));
+        w.player.deepest_mine = 120;
+        assert_eq!(hunt(&w, &lava), Some((80, 120)));
     }
 }

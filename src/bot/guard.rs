@@ -86,7 +86,7 @@ impl Guard {
         if d == 2 {
             return Some(use_tool(weapon.slot, (p.x + (m.x - p.x).signum(), p.y + (m.y - p.y).signum())));
         }
-        Some(Step::act("face", json!({"x": m.x, "y": m.y})))
+        Some(crate::tasks::face_monster(world, at))
     }
 }
 

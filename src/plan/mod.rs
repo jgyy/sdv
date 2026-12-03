@@ -145,10 +145,14 @@ pub const FUEL_PRICE: i64 = 30;
 pub const CLEAN_EVENING_UNTIL: i64 = 2330;
 /// Share of strength the evening's clearing leaves.
 pub const CLEAN_EVENING_RESERVE: f64 = 0.04;
+/// Pieces of junk on the farm below which no round is walked to clear them. (At one, the round ran three hundred times,
+/// on winter nights too, walking the farm for a seedling or a tuft and clearing nothing: "got 0".)
+pub const CLUTTER_LEAST: i64 = 12;
+
 impl DayLog {
-    /// Is there junk on the farm that can be cleared now?
+    /// Is there junk enough on the farm, that can be cleared now, to be worth a round?
     pub fn cluttered(&self) -> bool {
-        self.junk.1 > 0
+        self.junk.1 >= CLUTTER_LEAST
     }
 }
 
@@ -272,7 +276,7 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     }
     // a cluttered farm: the morning on it after the chores goes on clearing (the farmer is there anyway, and the
     // shops are shut till nine)
-    if junk_now(mem, w).1 > 0 && w.clock.time < CLEAN_MORNING_UNTIL && !(quests::rushed(i.progress) && w.clock.time >= CLEAN_RUSHED_UNTIL) {
+    if junk_now(mem, w).1 >= CLUTTER_LEAST && w.clock.time < CLEAN_MORNING_UNTIL && !(quests::rushed(i.progress) && w.clock.time >= CLEAN_RUSHED_UNTIL) {
         // fuel for it out of what the felled trees leave: an acorn, a maple seed and a pine cone make a field snack,
         // forty-five points of strength, some twenty-eight blows of the axe (two of each seed are kept by)
         let all = w.with_stored(i.storage);
@@ -345,6 +349,9 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     out.extend(goals::errands(&saving, i.data, i.progress, i.storage, mem));
     // the pet and the children; Joja's route and the movie theater
     out.extend(life::errands(w, i.data, i.progress, i.storage, mem, farm));
+    // (gifts chosen from what the chests hold too, as the blocks' rounds choose them: from the pack alone, none of
+    // the round's five visits had one)
+    out.extend(activities::friends_round(w, &w.with_stored(i.storage), i.data, i.progress, i.storage, &keep));
     out.extend(vault);
     // (and neither while Mr. Qi's floor of the Mines is to be reached: his week is short, and a trip is the whole day)
     if i.progress.quests.orders.iter().any(|o| o.objectives.iter().any(|ob| ob.kind == "ReachMineFloorObjective" && !ob.complete)) {
@@ -778,14 +785,14 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
     let spare_keep = keep.clone();
     let spare_museum = museum.clone();
     let machines = Box::new(
-        Machines::new("Farm", Box::new(move |item| Keep::always(item) || museum.iter().any(|m| m == item.bare_id()) || keep.counts.get(item.bare_id()).is_some_and(|n| *n >= item.stack))).refilling(
-            Box::new(move |item| {
+        Machines::new("Farm", Box::new(move |item| Keep::always(item) || museum.iter().any(|m| m == item.bare_id()) || keep.held_for_others(item.bare_id()) >= item.stack))
+            .refilling(Box::new(move |item| {
                 if Keep::always(item) || spare_museum.iter().any(|m| m == item.bare_id()) || spare_keep.raccoons_want(item) {
                     return 0;
                 }
-                (item.stack - spare_keep.counts.get(item.bare_id()).copied().unwrap_or(0)).max(0)
-            }),
-        ),
+                (item.stack - spare_keep.held_for_others(item.bare_id())).max(0)
+            }))
+            .making_room(keep_room.clone()),
     );
     let mut tasks: Vec<Box<dyn Task>> = Vec::new();
     let needs = smelting(i.world, i.storage, i.progress.quests.has(crate::data::quests::SMELTING), economy::furnaces(mem));
@@ -857,7 +864,7 @@ pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
     keep.discount(i.storage);
     out.push(Box::new(Tidy::new(keep, true)));
     // strength left at bedtime is lost: with the day's goods put away, it goes on the farm's junk
-    if junk_now(mem, i.world).1 > 0 && i.world.clock.time < CLEAN_EVENING_UNTIL - 30 && i.world.player.energy() > CLEAN_EVENING_RESERVE * 2.0 {
+    if junk_now(mem, i.world).1 >= CLUTTER_LEAST && i.world.clock.time < CLEAN_EVENING_UNTIL - 30 && i.world.player.energy() > CLEAN_EVENING_RESERVE * 2.0 {
         out.push(Box::new(Lumber::clean("Farm", CLEAN_EVENING_UNTIL, CLEAN_EVENING_RESERVE)));
     }
     out.push(Box::new(Sleep::new()));

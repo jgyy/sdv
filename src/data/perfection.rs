@@ -282,6 +282,8 @@ pub struct Progress {
     pub silo_hay: i64,
     /// the Junimo huts: (x, y of the top-left tile, things in the hut)
     pub junimo_huts: Vec<(i64, i64, i64)>,
+    /// the fish ponds
+    pub fish_ponds: Vec<FishPond>,
     /// the hay the silos hold
     pub hay_room: i64,
     /// every achievement, earned or not (the game's own, and the ones only the platform shows)
@@ -570,6 +572,9 @@ struct Livestock {
     /// the Junimo huts
     #[serde(deserialize_with = "lenient::list")]
     huts: Vec<Hut>,
+    /// the fish ponds
+    #[serde(deserialize_with = "lenient::list")]
+    ponds: Vec<FishPond>,
     /// the hay the silos hold
     #[serde(deserialize_with = "lenient::int")]
     hay_room: i64,
@@ -582,6 +587,33 @@ struct Kind {
     /// the kind (`White Chicken`, `Cow` ...)
     #[serde(rename = "type", deserialize_with = "lenient::text")]
     kind: String,
+}
+
+/// A fish pond on the farm, as the bridge sends it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FishPond {
+    /// its top-left tile's column
+    #[serde(deserialize_with = "lenient::int")]
+    pub x: i64,
+    /// its top-left tile's row
+    #[serde(deserialize_with = "lenient::int")]
+    pub y: i64,
+    /// days of building left (0: standing)
+    #[serde(deserialize_with = "lenient::int")]
+    pub days_left: i64,
+    /// the fish in it (a qualified id), or empty
+    #[serde(deserialize_with = "lenient::text")]
+    pub fish: String,
+    /// how many fish
+    #[serde(deserialize_with = "lenient::int")]
+    pub population: i64,
+    /// how many it may hold for now
+    #[serde(deserialize_with = "lenient::int")]
+    pub room: i64,
+    /// what is ready to be taken out of it (a qualified id), or empty
+    #[serde(deserialize_with = "lenient::text")]
+    pub output: String,
 }
 
 /// A Junimo hut as the bridge sends it.
@@ -645,6 +677,7 @@ impl From<RawProgress> for Progress {
             stable: v.livestock.stable,
             silo_hay: v.livestock.hay,
             junimo_huts: v.livestock.huts.into_iter().map(|h| (h.x, h.y, h.items)).collect(),
+            fish_ponds: v.livestock.ponds,
             hay_room: v.livestock.hay_room,
             qi_gems: v.qi_gems,
             achievements,
@@ -804,6 +837,16 @@ impl Breakdown {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fish_ponds_are_read() {
+        let p = Progress::parse(&json!({"livestock": {"ponds": [{"x": 10, "y": 20, "days_left": 0, "fish": "(O)151", "population": 2, "room": 3, "output": "(O)814"}, {"x": 3}]}}));
+        assert_eq!(p.fish_ponds.len(), 2);
+        assert_eq!((p.fish_ponds[0].fish.as_str(), p.fish_ponds[0].output.as_str(), p.fish_ponds[0].population), ("(O)151", "(O)814", 2));
+        assert!(p.fish_ponds[1].fish.is_empty() && p.fish_ponds[1].output.is_empty(), "missing fields read as empty");
+        let wanted = Progress::parse(&json!({"shipped": {"done": [], "missing": ["814", "447"]}}));
+        assert_eq!(crate::plan::herd::ponds_wanted(&wanted), (true, true));
+    }
 
     #[test]
     fn scores_like_the_game() {

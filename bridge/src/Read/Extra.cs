@@ -155,6 +155,36 @@ namespace SdvBotBridge
                     });
                 }
                 o["wants"] = wants;
+                // (and the requests still to come, reckoned as the game will reckon them, in this season: what they ask
+                // for can be put by before they are asked)
+                var upcoming = new JArray();
+                int had = world.SeasonOfCurrentRacconBundle;
+                try
+                {
+                    world.SeasonOfCurrentRacconBundle = (Game1.seasonIndex + (Game1.dayOfMonth > 21 ? 1 : 0)) % 4;
+                    for (int k = fed + 1; k < 9; k++)
+                    {
+                        var next = Raccoon.GetBundle(k);
+                        upcoming.Add(new JObject
+                        {
+                            ["wants"] = new JArray(next.ingredients.Select(ing => new JObject
+                            {
+                                ["id"] = ing.id,
+                                ["stack"] = ing.stack,
+                                ["quality"] = ing.quality,
+                                ["of"] = ing.preservesId ?? "",
+                                ["category"] = ing.category ?? 0,
+                                ["done"] = false,
+                            })),
+                        });
+                    }
+                }
+                catch (Exception) { }
+                finally
+                {
+                    world.SeasonOfCurrentRacconBundle = had;
+                }
+                o["upcoming"] = upcoming;
             }
             return o;
         }

@@ -320,6 +320,9 @@ pub fn machine_jobs<'a>(world: &'a World, keep: &dyn Fn(&Item) -> bool) -> Vec<(
         .collect()
 }
 
+/// The diamond: what a crystalarium is best set to copy.
+const DIAMOND: &str = "(O)72";
+
 /// Tend every machine in a location.
 pub struct Machines {
     /// the location whose machines are tended
@@ -339,12 +342,89 @@ pub struct Machines {
     refill: Option<crate::tasks::upkeep::Fetch>,
     /// the chests have been tried for produce this round
     refilled: bool,
+    /// what is kept, for making room when the pack fills partway round; the tidy in hand, and how many were begun
+    room: Option<crate::plan::keep::Keep>,
+    /// the tidy in hand
+    tidy: Option<crate::tasks::upkeep::Tidy>,
+    /// tidies begun this round
+    tidies: i64,
+    /// a crystalarium being set to diamonds: its tile, and the looks spent beside it
+    reset: Option<(Pos, i64)>,
 }
+
+/// Looks beside a crystalarium being set to diamonds before it is left as it is.
+const RESET_LOOKS: i64 = 120;
+/// A crystalarium, as a thing carried.
+const CRYSTALARIUM: &str = "(BC)21";
+
+/// Tidies a round of the machines may begin when the pack fills partway (thirty jars give thirty flavours of jelly,
+/// a slot each: with the pack full the rest fell on the ground, "Inventory Full" twelve hundred times).
+const ROUND_TIDIES: i64 = 3;
 
 impl Machines {
     /// Tend the machines in `location`, feeding them nothing that `keep` holds back.
     pub fn new(location: &str, keep: Box<dyn Fn(&Item) -> bool>) -> Machines {
-        Machines { location: location.to_string(), goto: None, done: HashSet::new(), target: None, keep, spare: None, refill: None, refilled: false }
+        Machines { location: location.to_string(), goto: None, done: HashSet::new(), target: None, keep, spare: None, refill: None, refilled: false, room: None, tidy: None, tidies: 0, reset: None }
+    }
+
+    /// A crystalarium copying something less than a diamond, with a diamond carried, is set to diamonds: one that
+    /// holds a gem takes no other (the game's "AllowLoadWhenFull" is off for it), so it is picked up (its gem falls out
+    /// beside it), set down again on its tile, and given the diamond. Its diamonds sell for three of its rubies, and
+    /// ten are the volcano dwarf's price for a book of "Well-read".
+    fn reset_crystal(&mut self, ctx: &mut Ctx) -> Option<Step> {
+        let w = ctx.world;
+        if self.reset.is_none() {
+            if w.free_slots() < 2 || w.count(DIAMOND) == 0 || w.tool(crate::world::Tool::Pickaxe).is_none() {
+                return None;
+            }
+            let m = w.here.objects.iter().find(|o| o.name == "Crystalarium" && o.held.as_deref().is_some_and(|h| h != DIAMOND) && !self.done.contains(&(o.x, o.y)))?;
+            self.reset = Some(((m.x, m.y), 0));
+        }
+        let (at, looks) = self.reset?;
+        let log = crate::logging::Logger::new("sdvbot.machines");
+        // (the walk there counts too: one that cannot be got to is not walked for all day)
+        if looks > RESET_LOOKS {
+            crate::log_info!(log, "the crystalarium at {at:?} was not set to diamonds: left as it is");
+            self.reset = None;
+            self.done.insert(at);
+            return None;
+        }
+        self.reset = Some((at, looks + 1));
+        if distance(w.player.pos(), at) != 1 {
+            self.goto = Some(GoTo::next_to(&self.location, at));
+            return Some(Step::Wait(0.0));
+        }
+        match w.here.objects.iter().find(|o| (o.x, o.y) == at) {
+            Some(o) if o.name == "Crystalarium" && o.held.as_deref().is_some_and(|h| h != DIAMOND) => {
+                let pick = w.tool(crate::world::Tool::Pickaxe)?;
+                crate::log_info!(log, "picking up the crystalarium at {at:?} (copying {}) to set it to diamonds", o.held.as_deref().unwrap_or("?"));
+                Some(crate::tasks::use_tool(pick.slot, at))
+            }
+            Some(o) if o.name == "Crystalarium" && o.held.is_none() => {
+                let d = w.items().find(|i| i.id == DIAMOND)?;
+                crate::log_info!(log, "the crystalarium at {at:?} set to diamonds");
+                self.reset = None;
+                self.done.insert(at);
+                Some(interact(at, Some(d.slot)))
+            }
+            Some(_) => {
+                self.reset = None;
+                self.done.insert(at);
+                None
+            }
+            // gone: set down again once it is back in the pack (it and its gem fly to the farmer beside it)
+            None => Some(match w.items().find(|i| i.id == CRYSTALARIUM) {
+                Some(c) => place(c.slot, at),
+                None => Step::Wait(0.2),
+            }),
+        }
+    }
+
+    /// Room is made in the pack (shipped and stored by `keep`) whenever it is full before a machine with something
+    /// ready.
+    pub fn making_room(mut self, keep: crate::plan::keep::Keep) -> Machines {
+        self.room = Some(keep);
+        self
     }
 
     /// The jars and kegs left empty are filled from the chests too, with what is spare of their produce.
@@ -357,6 +437,21 @@ impl Machines {
     /// id, count), as many as there are empty machines and free slots.
     fn refill_wants(&self, w: &World, storage: &crate::world::Storage) -> Vec<(String, i64)> {
         let Some(spare) = self.spare.as_ref() else { return Vec::new() };
+        // (and a diamond for each crystalarium copying something less, if the chests hold one)
+        let crystals = w.here.objects.iter().filter(|o| o.name == "Crystalarium" && o.held.as_deref().is_some_and(|h| h != DIAMOND)).count() as i64;
+        let stored: i64 = storage.items.iter().filter(|i| i.id == DIAMOND).map(|i| i.stack).sum();
+        let diamonds = crystals.min(stored) - w.count(DIAMOND);
+        let mut first: Vec<(String, i64)> = Vec::new();
+        if diamonds > 0 && w.free_slots() > 1 {
+            first.push((crate::world::item::bare(DIAMOND).to_string(), diamonds));
+        }
+        let mut out = self.refill_produce(w, storage, spare);
+        first.append(&mut out);
+        first
+    }
+
+    /// The produce part of [`refill_wants`](Self::refill_wants).
+    fn refill_produce(&self, w: &World, storage: &crate::world::Storage, spare: &dyn Fn(&Item) -> i64) -> Vec<(String, i64)> {
         let empty = w.here.objects.iter().filter(|o| matches!(o.name.as_str(), "Preserves Jar" | "Keg") && o.held.is_none() && o.minutes == 0 && !o.ready).count() as i64;
         let mut left = empty.min(w.free_slots().saturating_sub(1) * 999);
         if left <= 0 {
@@ -409,10 +504,22 @@ impl Task for Machines {
                 other => return other,
             }
         }
+        if let Some(tidy) = self.tidy.as_mut() {
+            match tidy.step(ctx) {
+                Step::Done | Step::Fail(_) => {
+                    self.tidy = None;
+                    return Step::Wait(0.0);
+                }
+                other => return other,
+            }
+        }
         let w = ctx.world;
         if w.player.location != self.location {
             self.goto = Some(GoTo::location(&self.location));
             return Step::Wait(0.0);
+        }
+        if let Some(step) = self.reset_crystal(ctx) {
+            return step;
         }
         // (the jars and kegs still empty, once a round: what the chests hold of fruit and vegetables that nothing
         // else waits for comes out for them. Twenty-six of thirty jars stood empty with the chests full of produce)
@@ -450,6 +557,15 @@ impl Task for Machines {
             return Step::Done;
         };
         let at = (machine.x, machine.y);
+        // (what it holds ready needs a slot: with none free, room is made first)
+        if machine.ready && w.free_slots() == 0 && self.tidies < ROUND_TIDIES {
+            if let Some(keep) = self.room.clone() {
+                self.tidies += 1;
+                self.goto = None;
+                self.tidy = Some(crate::tasks::upkeep::Tidy::with_room(keep, crate::plan::economy::MACHINE_ROOM));
+                return Step::Wait(0.0);
+            }
+        }
         if distance(w.player.pos(), at) == 1 {
             self.done.insert(at);
             return interact(at, input.map(|i| i.slot));

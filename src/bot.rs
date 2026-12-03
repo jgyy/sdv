@@ -47,6 +47,11 @@ const EAT_ENERGY: f64 = 0.15;
 const PACE: f64 = 2.0;
 /// Eat below this share of health.
 const EAT_HEALTH: f64 = 0.4;
+/// The longest wait (as a task's `Step::Wait`) while the farmer is in the middle of a swing or a meal: the bridge
+/// answers the look the moment that ends (its mark has "using a tool", "free to move" and "eating"), so this is only
+/// a cap. (Tasks asked to look again at once, or in a twentieth of a second, all through a swing or a meal: a look
+/// after every one of the game's updates, and the fights and meals ran at a twentieth of the speed asked for.)
+const BUSY_WAIT: f64 = 3.0;
 /// Gold a food may cost to be eaten as a snack (more with a full purse).
 const SNACK_PRICE: i64 = 90;
 /// How early an errand sets off for a shop not yet open (hhmm): waiting at the door beats a long block started just
@@ -71,8 +76,10 @@ const MENU_PATIENCE: f64 = 45.0;
 /// Seconds frozen in the Mines before being freed (a swing takes under half a second; one a monster's hit cut off
 /// never ends).
 const MINE_PATIENCE: f64 = 1.2;
-/// Real seconds a farmer who is eating is left to it before being taken for stuck.
-const EATING_PATIENCE: f64 = 45.0;
+/// Seconds a farmer who is eating is left to it before being taken for stuck. (The bridge finishes a meal cut off
+/// by itself, and freeing one finishes it too, its energy and health given: at forty-five a farmer whose meal had
+/// been cut off stood in the Skull Cavern among its monsters for game hours, and the meal was lost.)
+const EATING_PATIENCE: f64 = 8.0;
 
 /// The game, shared with the supervisor (which pings it) and with tests (which read what their fake game was asked).
 pub type SharedGame = Rc<RefCell<dyn Game>>;
@@ -522,6 +529,7 @@ impl Bot {
                 }
                 Ok(Some(0.0))
             }
+            Step::Wait(s) if busy(world) => Ok(Some(self.scaled(s.max(BUSY_WAIT)))),
             Step::Wait(s) if s <= 0.0 && self.stalls.again() => Ok(None),
             Step::Wait(s) => Ok(Some(self.scaled(s.clamp(0.0, 2.0)))),
             Step::Done => {
@@ -905,6 +913,12 @@ fn outcome(achieved: Option<i64>, world: &World) -> String {
         Some(n) => format!(" [{time} {} {:?}, got {n}]", world.player.location, world.player.pos()),
         None => format!(" [{time} {} {:?}]", world.player.location, world.player.pos()),
     }
+}
+
+/// The farmer is in the middle of something no action can cut into (a swing, a meal, a moment held still), with no
+/// menu, cutscene or line in the water: the next look can wait for it to end.
+fn busy(world: &World) -> bool {
+    world.ready && world.menu.is_none() && world.event.is_none() && world.fishing.phase.is_empty() && world.minigame.is_none() && (world.player.using_tool || !world.player.can_move)
 }
 
 /// Outside the house's walls (a walk that ran on overnight): back to bed.

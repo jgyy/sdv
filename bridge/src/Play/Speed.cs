@@ -358,7 +358,7 @@ namespace SdvBotBridge
             int mark = Game1.activeClickableMenu?.GetType().GetHashCode() ?? 0;
             // (and the end of a tool's swing, and the farmer free to move again: the bot waits those out in one look,
             // where it used to ask every tenth of a second whether the swing was over)
-            mark = mark * 31 + (Game1.eventUp ? 1 : 0) + (Game1.newDay ? 2 : 0) + (p.controller != null ? 4 : 0) + (p.UsingTool ? 8 : 0) + (p.CanMove ? 16 : 0);
+            mark = mark * 31 + (Game1.eventUp ? 1 : 0) + (Game1.newDay ? 2 : 0) + (p.controller != null ? 4 : 0) + (p.UsingTool ? 8 : 0) + (p.CanMove ? 16 : 0) + (p.isEating ? 32 : 0);
             mark = mark * 31 + (Game1.currentLocation?.NameOrUniqueName.GetHashCode() ?? 0);
             mark = mark * 31 + Fishing.Phase().GetHashCode();
             mark = mark * 31 + p.health;
@@ -371,7 +371,7 @@ namespace SdvBotBridge
         public static void SkipWarpFade()
         {
             if (!StardewModdingAPI.Context.IsWorldReady || !Game1.fadeToBlack || Game1.globalFade || Game1.eventUp || Game1.CurrentEvent != null
-                || Game1.newDay || Game1.activeClickableMenu != null)
+                || Game1.newDay || Game1.activeClickableMenu != null || Game1.killScreen)
                 return;
             if (Game1.fadeIn && Game1.locationRequest == null)
                 return;

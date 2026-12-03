@@ -27,6 +27,66 @@ const PETTER_PURSE: i64 = 300_000;
 const SILOS: i64 = 3;
 /// What Robin asks in gold for a silo.
 const SILO_GOLD: i64 = 100;
+/// Fish ponds kept at most: one for a squid (its ink: the shipping collection's and two dishes'), one for any fish
+/// (its roe, aged in a jar: the collection's).
+const PONDS: usize = 2;
+/// What Robin asks in gold for a fish pond.
+const POND_GOLD: i64 = 5_000;
+/// A squid, as a thing carried.
+const SQUID: &str = "(O)151";
+/// The dearest fish put into the roe pond.
+const POND_FISH_PRICE: i64 = 150;
+
+/// Are fish ponds still wanted: (for a squid's ink, for a fish's roe)?
+pub fn ponds_wanted(progress: &Progress) -> (bool, bool) {
+    let ink = progress.shipped.is_missing("814") || progress.cooking.missing.iter().any(|d| d == "Seafoam Pudding" || d == "Squid Ink Ravioli");
+    (ink, progress.shipped.is_missing("447"))
+}
+
+/// The fish ponds: built at Robin's while their ink or roe is wanted (no other source gave either: the Mines' squid
+/// kids dropped their ink into the lava), stocked with a squid and with the cheapest fish at hand, and emptied of what
+/// they make.
+fn ponds(world: &World, progress: &Progress, storage: Option<&Storage>, keep: &Keep, money: i64, out: &mut Vec<Box<dyn Task>>) {
+    use crate::tasks::home::ponds::{PondJob, TendPonds};
+    let all = world.with_stored(storage);
+    let (ink, roe) = ponds_wanted(progress);
+    let wanted = (usize::from(ink) + usize::from(roe)).min(PONDS);
+    if progress.fish_ponds.len() < wanted && money >= POND_GOLD + CUSHION && world.player.house_upgrade_days < 0 {
+        let needs = vec![("390".to_string(), 200), ("152".to_string(), 5), ("153".to_string(), 5)];
+        if from_chest(world, storage, &needs).is_some() {
+            if let Some(order) = AtCounter::new("Carpenter", "have Robin build a fish pond", "build", serde_json::json!({"building": "Fish Pond"}), 1).map(|o| o.costing(POND_GOLD)) {
+                let trip = fetching(needs, Box::new(order));
+                out.push(crate::tasks::town::Pressing::boxed(Box::new(Sequence { label: trip.name(), tasks: vec![Box::new(Tidy::new(keep.clone(), false)), trip] }), ROBIN_BY));
+            }
+        }
+    }
+    let squid_kept = progress.fish_ponds.iter().any(|p| p.fish == SQUID);
+    let cheap_fish = all
+        .items()
+        .filter(|i| i.category == crate::world::item::category::FISH && i.price > 0 && i.price <= POND_FISH_PRICE && !keep.for_quest(i) && keep.held_for_others(i.bare_id()) < all.count(i.bare_id()))
+        .min_by_key(|i| i.price)
+        .map(|i| i.id.clone());
+    let mut squid_given = false;
+    let mut jobs: Vec<PondJob> = Vec::new();
+    for p in progress.fish_ponds.iter().filter(|p| p.days_left == 0) {
+        let stock = if !p.fish.is_empty() {
+            None
+        } else if ink && !squid_kept && !squid_given && all.count(SQUID) > 0 {
+            squid_given = true;
+            Some(SQUID.to_string())
+        } else {
+            cheap_fish.clone()
+        };
+        if !p.output.is_empty() || stock.is_some() {
+            jobs.push(PondJob { at: (p.x, p.y), stock });
+        }
+    }
+    if !jobs.is_empty() && world.clock.time < 2200 {
+        let fetch: Vec<(String, i64)> = jobs.iter().filter_map(|j| j.stock.clone()).filter(|id| world.count(id) == 0).map(|id| (crate::world::item::bare(&id).to_string(), 1)).collect();
+        let tasks: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(keep.clone(), 2)), Box::new(Fetch::optional(fetch)), Box::new(TendPonds::new(jobs))];
+        out.push(Box::new(Sequence { label: "tend the fish ponds".to_string(), tasks }));
+    }
+}
 
 /// Robin's animal buildings in the order wanted: (type, gold, wood, stone, an upgrade of one standing). The barn
 /// is made deluxe before the coop: pigs live there, and a truffle a pig a day is what the farm's gold comes from.
@@ -235,4 +295,5 @@ pub fn livestock(world: &World, progress: &Progress, storage: Option<&Storage>, 
             break;
         }
     }
+    ponds(world, progress, storage, &keep, money, out);
 }

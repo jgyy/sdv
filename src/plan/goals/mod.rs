@@ -192,10 +192,12 @@ pub fn legend_day(w: &World, progress: &Progress) -> bool {
 
 /// Days after a planting of the tappers' grove before what is still missing there is planted again.
 const GROVE_REPLANT: i64 = 10;
-/// The Saloon's pizzas: bought up to so many when fewer than so many are left, and what one costs.
-const DISHES: i64 = 30;
+/// The Saloon's pizzas: bought up to so many when fewer than so many are left, and what one costs. (At thirty, ten
+/// left: a dive in the cavern eats twenty-five, and the next morning's climb of the volcano went up with goat milk
+/// and fell on its top floor.)
+const DISHES: i64 = 60;
 /// Pizzas bought when fewer than this are left.
-const DISHES_LOW: i64 = 10;
+const DISHES_LOW: i64 = 30;
 /// What a pizza costs at the Saloon, in gold.
 const DISH_PRICE: i64 = 600;
 /// What Krobus asks for an iridium sprinkler.
@@ -755,7 +757,10 @@ pub fn errands(w: &World, data: &GameData, progress: &Progress, storage: Option<
     // (and, the museum done, while no dinosaur egg has gone into a mayonnaise machine: the shipping collection's
     // dinosaur mayonnaise; the egg lies under the artifact spots of the mountain and the mine's mouth)
     let dino = progress.shipped.is_missing(DINO_MAYO) && all.count(DINO_EGG) == 0;
-    if round_day && (!progress.museum.missing.is_empty() || dino) && w.tool(crate::world::Tool::Hoe).is_some() && clock.time < MUSEUM_ROUND_UNTIL - 200 {
+    // (only while something missing can be dug: with five missing and one of them in the ground, the round took a
+    // tenth of the days' hours)
+    let diggable = crate::plan::activities::diggable_missing(data, progress) > 0;
+    if round_day && (diggable || progress.museum.missing.is_empty() && dino) && w.tool(crate::world::Tool::Hoe).is_some() && clock.time < MUSEUM_ROUND_UNTIL - 200 {
         // (only where what is still missing lies, when that is known: the rib on the mountain, the vertebra in the
         // backwoods, the dried starfish on the beach)
         let places: Vec<&str> = if progress.museum.missing.is_empty() {

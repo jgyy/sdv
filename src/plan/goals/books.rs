@@ -104,7 +104,10 @@ pub fn errands(w: &World, all: &World, progress: &Progress, keep: &Keep, mem: &c
         }
         if !wants.is_empty() {
             let stall = Stall::new(BUY, "Town", At::Action("Bookseller"), wants, false);
-            out.push(Box::new(Between { from: 900, to: 1800, task: Box::new(Sequence { label: BUY.to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 8)), Box::new(stall)] }) }));
+            // (begun by noon: the random book is the only one left of two of "Well-read"'s, and a visit begun at six
+            // found the stall gone)
+            let visit = Box::new(Between { from: 900, to: 1800, task: Box::new(Sequence { label: BUY.to_string(), tasks: vec![Box::new(Tidy::with_room(keep.clone(), 8)), Box::new(stall)] }) });
+            out.push(crate::tasks::town::Pressing::boxed(visit, BOOKSELLER_BY));
         }
     }
     if unread("Book_Bombs") && w.player.has("dwarvish") && w.player.money >= 4_000 + SPARE {
@@ -113,7 +116,11 @@ pub fn errands(w: &World, all: &World, progress: &Progress, keep: &Keep, mem: &c
     if unread("Book_AnimalCatalogue") && w.player.money >= 5_000 + SPARE {
         out.extend(Shopping::new("AnimalShop", vec![Want::id("(O)Book_AnimalCatalogue", 1, 8_000)]).map(|s| Box::new(s) as Box<dyn Task>));
     }
-    out.extend(squid_fest(w, unread("Book_Crabbing"), keep));
+    // (only while the festival still gives it: its top prize is the book once ("GotCrabbingBook"), and the second
+    // winter's fell to the sand and was lost. Two days a winter were fished for it after that: the bookseller's random
+    // book is the only way left)
+    let festival_gives = !progress.has("GotCrabbingBook") && !w.player.has("GotCrabbingBook");
+    out.extend(squid_fest(w, unread("Book_Crabbing") && festival_gives, keep));
     out
 }
 
@@ -127,8 +134,13 @@ const SQUID_TOP: [(i64, i64); 2] = [(12, 8), (13, 10)];
 /// (until late: squid also bite on their own from six in the evening, beside the festival's share; fished to seven
 /// on the twelfth of the first winter the top tier was not reached)
 const SQUID_UNTIL: i64 = 2350;
-/// Slots made free before the day at the beach: the booth's prizes come in a menu of four or five things.
-const SQUID_ROOM: i64 = 8;
+/// Slots made free after the fishing, before the booth: its prizes come in a menu of four or five things.
+const SQUID_ROOM: i64 = 6;
+/// Slots made free before the day at the beach, for the catch and the prizes both (so that the tidy after the fishing
+/// need not walk home: on its way it was turned back by a minecart, and the prizes were never claimed).
+const SQUID_ROOM_BEFORE: i64 = 16;
+/// The hour (hhmm) by which a visit to the bookseller is begun.
+const BOOKSELLER_BY: i64 = 1200;
 
 /// "The Art O' Crabbing" is the SquidFest's top prize, given once (winter 12 and 13): squid bite at the beach all day
 /// then (a third to a half of the bites), and the booth by the water pays out every tier the day's squid reached. The
@@ -146,7 +158,7 @@ fn squid_fest(w: &World, unread: bool, keep: &Keep) -> Vec<Box<dyn Task>> {
     let day = Sequence {
         label: SQUID_FEST.to_string(),
         tasks: vec![
-            Box::new(Tidy::with_room(keep.clone(), SQUID_ROOM)),
+            Box::new(Tidy::with_room(keep.clone(), SQUID_ROOM_BEFORE)),
             Box::new(fish),
             Box::new(Tidy::with_room(keep.clone(), SQUID_ROOM)),
             Box::new(claim),

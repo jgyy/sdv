@@ -60,7 +60,7 @@ namespace SdvBotBridge
                 case "dismount": return Livestock.Dismount();
                 case "tv": return WatchTv();
                 case "attach": return Attach(Util.Int(body, "rod", -1), Util.Int(body, "slot", -1));
-                case "eat": return Eat(Util.Int(body, "slot", -1));
+                case "eat": return Hands.Eat(Util.Int(body, "slot", -1));
                 case "equip": return Hands.Equip(body);
                 case "use": return UseItem(Util.Int(body, "slot", -1));
                 case "touch": return Hands.Touch(Util.Int(body, "slot", -1));
@@ -122,7 +122,7 @@ namespace SdvBotBridge
 
         private static Farmer P => Game1.player;
 
-        private static bool Select(int slot)
+        internal static bool Select(int slot)
         {
             if (slot < 0 || slot >= P.Items.Count || slot >= P.MaxItems)
                 return false;
@@ -242,6 +242,10 @@ namespace SdvBotBridge
                 return Util.Error($"a menu or cutscene is up (menu {Game1.activeClickableMenu?.GetType().Name ?? "none"}, event {Game1.eventUp}/{Game1.CurrentEvent?.id ?? "none"}, dialogue {Game1.dialogueUp}, minigame {Game1.currentMinigame?.GetType().Name ?? "none"})");
             if (Game1.globalFade || Game1.fadeToBlack || Game1.newDay)
                 return Util.Error("the screen is fading");
+            // a farmer hurt past bearing falls and is held still until the game takes them to the doctor: freed every
+            // few updates instead, the farmer stood in the cavern for a minute of the wall's with the clock stopped
+            if (Game1.killScreen || P.health <= 0)
+                return Util.Error("the farmer is falling");
             // a rod left reeling with no minigame is stuck too; any other fishing goes on by itself
             // a walk pushing against something it cannot pass goes on for good: end it, the bot plans another
             if (P.controller != null && P.CanMove && !P.UsingTool)
@@ -266,6 +270,9 @@ namespace SdvBotBridge
                 return Util.Error("the player is not stuck");
             bool wasUsing = P.UsingTool, couldMove = P.CanMove;
             Fishing.Hold = false;
+            // a meal cut off part way is finished as the game would (its energy and health given), not thrown away
+            if (P.isEating)
+                Hands.FinishMeal();
             P.completelyStopAnimatingOrDoingAction();
             // a meal cut off part way leaves the player "eating" for good
             P.isEating = false;
@@ -297,9 +304,11 @@ namespace SdvBotBridge
         private const int SwingTicks = 45;
         private static int swingEnds;
 
-        /// <summary>A swing a monster cut into can fail to end, leaving the farmer holding it for good: end it.</summary>
+        /// <summary>A swing a monster cut into can fail to end, leaving the farmer holding it for good: end it. (And a
+        /// meal cut off: finished.)</summary>
         public static void AfterFrame()
         {
+            Hands.WatchMeal();
             if (swingEnds == 0 || Game1.ticks < swingEnds)
                 return;
             swingEnds = 0;
@@ -607,26 +616,6 @@ namespace SdvBotBridge
                 return Util.Error($"{name} did nothing");
             P.reduceActiveItemByOne();
             return Util.Ok($"used {name}");
-        }
-
-        private static JObject Eat(int slot)
-        {
-            if (Busy() is JObject busy)
-                return busy;
-            bool inHand = P.CurrentToolIndex == slot;
-            if (!Select(slot) || P.ActiveObject == null || P.ActiveObject.Edibility <= 0)
-                return Util.Error("nothing edible in that slot");
-            // taken in hand and eaten in the same instant, the carrying pose takes over the meal, which then never
-            // ends: it is held first and eaten when asked again
-            if (!inHand)
-                return Util.Ok("held to be eaten");
-            // a farmer still walking, even on the spot, plays the walk over the meal, which then never ends
-            P.controller = null;
-            P.Halt();
-            // the meal is what is held, not whatever an earlier one left behind
-            P.itemToEat = null;
-            P.eatHeldObject();
-            return Util.Ok();
         }
 
         /// <summary>Craft, with the items named in "protect" (bare or qualified ids) held aside meanwhile: a recipe that

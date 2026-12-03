@@ -256,9 +256,17 @@ impl Task for Make {
 /// (crab pot catches, slime, geodes...); the flavoured ones (smoked fish, dried fruit, jelly, juice, pickles) as
 /// (`"<kind>:<flavour id>"`, how many).
 pub fn wants(extra: &crate::data::extra::Extra) -> Vec<(String, i64)> {
-    extra
-        .raccoons
-        .wants
+    want_list(&extra.raccoons.wants)
+}
+
+/// What the next `ahead` requests after the current one will ask for, in the same form as [`wants`].
+pub fn upcoming(extra: &crate::data::extra::Extra, ahead: usize) -> Vec<(String, i64)> {
+    extra.raccoons.upcoming.iter().take(ahead).flat_map(|r| want_list(&r.wants)).collect()
+}
+
+/// A request's wants still to be given, as (bare id, how many) or ("kind:made of", how many).
+fn want_list(wants: &[crate::data::extra::RaccoonWant]) -> Vec<(String, i64)> {
+    wants
         .iter()
         .filter(|w| !w.done)
         .map(|w| {
@@ -292,6 +300,16 @@ pub fn resolve(want: &str, all: &crate::world::World) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_requests_are_read_ahead() {
+        let extra = crate::base::lenient::model::<crate::data::extra::Extra>(&json!({"raccoons": {"fed": 2, "wants": [], "upcoming": [
+            {"wants": [{"id": "722", "stack": 5, "of": ""}, {"id": "Jelly", "of": "400", "stack": 1}]},
+            {"wants": [{"id": "136", "stack": 3, "of": ""}]},
+            {"wants": [{"id": "999", "stack": 1, "of": ""}]}
+        ]}}));
+        assert_eq!(upcoming(&extra, 2), vec![("722".to_string(), 5), ("Jelly:400".to_string(), 1), ("136".to_string(), 3)]);
+    }
 
     #[test]
     fn flavoured_goods_match_by_what_they_are_made_of() {

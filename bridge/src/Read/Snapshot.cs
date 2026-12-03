@@ -30,7 +30,7 @@ namespace SdvBotBridge
             "willyBackRoomInvitation", "beenToWoods", "guildMember", "museumComplete", "Beat_PK", "seenBoatJourney", "gotGoldenScythe",
             "hasPickedUpMagicInk", "galaxySword", "leoMoved", "willyBoatHull", "willyBoatAnchor", "willyBoatTicketMachine", "raccoonTreeFallen", "raccoonMovedIn",
             "TH_Tunnel", "TH_Railroad", "TH_MayorFridge", "TH_SandDragon", "TH_LumberPile", "OpenedSewer", "krobusUnseal",
-            "witchStatueGone", "henchmanGone", "birdieQuestBegun", "birdieQuestFinished", "willyHours",
+            "witchStatueGone", "henchmanGone", "birdieQuestBegun", "birdieQuestFinished", "willyHours", "GotCrabbingBook",
         };
 
         public static JObject State()

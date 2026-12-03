@@ -175,6 +175,12 @@ impl Task for Booth {
         Some(self.festival.open)
     }
 
+    /// (and its end: with none, the farm's chores ran on to noon and the Egg Festival's booth was begun at ten past
+    /// two, after the festival had closed: no strawberry seeds, and the raccoons' strawberry jelly waited a year)
+    fn deadline(&self) -> Option<i64> {
+        Some(self.festival.close)
+    }
+
     fn step(&mut self, ctx: &mut Ctx) -> Step {
         if self.left {
             ctx.maps.to_festival = false;

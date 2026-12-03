@@ -841,8 +841,10 @@ impl Task for Fetch {
             // a full pack takes nothing that does not stack onto what it carries: the game refuses the withdrawal (and the
             // errand would walk to the chest, then on to its work, without the item)
             let stacks = take.iter().any(|(id, _)| ctx.world.items().any(|i| i.id == *id));
-            // (filled by an earlier chest's share: the errand goes on with what it has)
-            if ctx.world.free_slots() == 0 && !stacks && (self.optional || self.passes > 0) {
+            // (filled by an earlier chest's share: the errand goes on with what it has; an optional fetch into a pack
+            // full from the start makes room once first, as any fetch does: it took nothing, and the raccoons' dried
+            // mushrooms were "not carried" with five in the chest)
+            if ctx.world.free_slots() == 0 && !stacks && (self.passes > 0 || self.optional && self.tidied) {
                 return Step::Done;
             }
             // (the chest is walked to anyway: the least wanted things carried go into it first, once. A full pack

@@ -15,6 +15,8 @@ const STILL_GAME: f64 = 5.0;
 const STILL_LINES: i64 = 3;
 /// Questions an errand asks again and again on purpose (by the words they hold).
 const ON_PURPOSE: [&str; 1] = ["Qi Coins"];
+/// A minecart's question.
+const CART_QUESTION: &str = "Choose destination";
 /// Times the same dialogue may come up under one errand in a day before the errand counts as going round in circles.
 const SAME_BOX_TODAY: u32 = 2;
 
@@ -70,6 +72,11 @@ impl Bot {
         // (a question asked again on purpose is no loop: the casino's counter sells its coins a hundred at a time, and
         // the rarecrow's ten thousand dropped the whole day in the desert at the third asking)
         if ON_PURPOSE.iter().any(|q| text.contains(q)) {
+            return None;
+        }
+        // (nor a minecart's "Choose destination:" while a way through it is being taken: every ride asks it, and the
+        // third ride of a day dropped the SquidFest's errand on its way back for the prizes, the book among them)
+        if text.contains(CART_QUESTION) && self.maps.cart.is_some() {
             return None;
         }
         if self.boxes.0 != world.clock.days_played {

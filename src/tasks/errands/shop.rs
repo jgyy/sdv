@@ -52,7 +52,12 @@ pub const RECIPES: &str = "*recipes*";
 
 /// How many of a stock entry to buy: no more than wanted, in stock, within the budget and the money.
 pub fn affordable(want: &Want, entry: &crate::world::StockEntry, money: i64) -> i64 {
-    let price = entry.price.max(1);
+    // (a thing traded for things, not gold (Mrs. Raccoon's journal, for 999 fiber), costs nothing of the budget: with
+    // a budget of nothing it was "refused" at her counter, and "Well-read" waited on it)
+    if entry.price <= 0 {
+        return want.count.min(entry.stock).max(0);
+    }
+    let price = entry.price;
     let stock = entry.stock;
     want.count.min(stock).min(want.budget / price).min(money / price).max(0)
 }
@@ -585,6 +590,9 @@ mod tests {
         assert_eq!(affordable(&Want::id("499", 3, 99999), &scarce, 99999), 1);
         assert!(Want::named("copper pickaxe", 1, 1).matches(&stock(json!({"name": "Copper Pickaxe"}))));
         assert_eq!(affordable(&Want::id("499", 3, 99999), &stock(json!({"id": "(O)499", "price": 1000})), 99999), 3, "no stock said: no limit");
+        // traded for things, not gold: the budget does not hold it back
+        let traded = stock(json!({"id": "(O)Book_WildSeeds", "price": 0, "stock": 1}));
+        assert_eq!(affordable(&Want::id("(O)Book_WildSeeds", 1, 0), &traded, 0), 1);
     }
 
     #[test]

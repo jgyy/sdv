@@ -80,6 +80,9 @@ pub fn trellis_tiles(plot: &[Pos]) -> HashSet<Pos> {
     plot.iter().copied().filter(|&(x, y)| [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)].iter().filter(|n| !all.contains(n)).count() >= 2).collect()
 }
 
+/// Times room is made in the pack in one round of chores, when the harvest fills it.
+const HARVEST_TIDIES: i64 = 6;
+
 /// A seed carried that can still be harvested this season if planted today (a trellis crop only while a corner of
 /// the plot is free for it: `trellis_room`).
 pub fn plantable_seed<'a>(world: &'a World, ctx_data: &crate::data::GameData, progress: &Progress, trellis_room: bool) -> Option<&'a Item> {
@@ -315,7 +318,9 @@ impl Task for Chores {
                 self.tries += 1;
                 // a harvest the pack has no slot for (a crop's gold-starred ones want a slot of their own): the bin
                 // and the chest are a few steps off, and the crop left standing is lost when the season turns
-                if self.tries > 3 && job == Job::Harvest && world.free_slots() <= 0 && self.tidied < 3 {
+                // (after the first try the pack turned away, not the fourth: each try is an "Inventory Full", and the
+                // chores were thirteen hundred of them)
+                if self.tries > 1 && job == Job::Harvest && world.free_slots() <= 0 && self.tidied < HARVEST_TIDIES {
                     self.tidied += 1;
                     self.tries = 0;
                     self.job = None;

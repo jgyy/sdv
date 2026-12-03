@@ -326,7 +326,11 @@ pub fn passer_by(world: &World, data: &GameData, progress: &crate::data::perfect
             best_gift(world, data, &b.name, &|i| {
                 // (what was packed this morning as a gift is one, whatever the pack's own count of it says)
                 let spare = world.count(i.bare_id()) - keep.counts.get(i.bare_id()).copied().unwrap_or(0);
-                (crate::plan::keep::Keep::always(i) || keep.keeps(i) && spare <= 0) && !keep.stock.iter().any(|s| s == i.bare_id()) && data.social.taste(&b.name, &i.id, &data.objects) != Taste::Love
+                !keep.stock.iter().any(|s| s == i.bare_id())
+                    // (a material always kept goes only to one who loves it; what is counted for a dish, a bundle or a
+                    // quest goes to nobody while there is none spare, loved or not: the one tomato three dishes waited
+                    // for went to someone who loves tomatoes)
+                    && (crate::plan::keep::Keep::always(i) && data.social.taste(&b.name, &i.id, &data.objects) != Taste::Love || keep.counts.get(i.bare_id()).is_some_and(|n| *n > 0) && spare <= 0)
                     || progress.museum.is_missing(&i.id)
                     || !bday && BIRTHDAY_GIFTS.contains(&i.bare_id())
                     || crate::plan::keep::KEEP_IDS.contains(&i.bare_id())

@@ -152,6 +152,9 @@ pub fn join_now(joja: &crate::data::extra::Joja, year: i64, purse: i64, route: b
     left.is_empty() || year >= 2 && purse >= MEMBERSHIP + cost + JOJA_CUSHION
 }
 
+/// The hour (hhmm) the morning's walk through the farm cave for its fruit ends by.
+const CAVE_FRUIT_BY: i64 = 1100;
+
 /// The errands of the life around the farm: the Junimo huts, the secret notes, the raccoons, Joja and the theater.
 pub fn errands(
     w: &World,
@@ -164,6 +167,11 @@ pub fn errands(
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     let extra = &progress.extra;
     let all = w.with_stored(storage);
+    // the farm cave's fruit, every other morning: its bats leave some each day (thirty-two pieces lay there uncollected,
+    // fruit for the jars and for the raccoons' dried fruit and jellies)
+    if w.clock.day % 2 == 0 && w.clock.time < CAVE_FRUIT_BY && w.free_slots() >= 2 {
+        out.push(Box::new(crate::tasks::forage::Forage::new(vec!["FarmCave".to_string()], CAVE_FRUIT_BY)));
+    }
     // the Junimo huts that reap the field: raised one by one, and emptied
     out.extend(junimo::errands(w, &all, progress, mem, farm));
     // what the secret notes read tell of
@@ -190,7 +198,8 @@ pub fn errands(
         crate::log_info!(LOG, "the raccoons: {fed} requests filled, wanted now {:?}", crate::tasks::home::raccoon::wants(extra));
         out.push(Box::new(crate::tasks::Sequence {
             label: "answer the raccoons' request".to_string(),
-            tasks: vec![Box::new(crate::tasks::upkeep::Fetch::optional(plain)), Box::new(crate::tasks::home::raccoon::Request::new())],
+            // (not an optional fetch: with the pack full that one ends at once and takes nothing; this one makes room)
+            tasks: vec![Box::new(crate::tasks::upkeep::Fetch::new(plain)), Box::new(crate::tasks::home::raccoon::Request::new())],
         }));
     }
     // their flavoured wants (a smoked fish of a bass, a jelly of an apple, dried mushrooms...): what it is made of goes
@@ -200,7 +209,8 @@ pub fn errands(
             let Some((kind, of)) = good.split_once(':') else { continue };
             let made = w.items().filter(|i| i.matches_want(&good)).map(|i| i.stack).sum::<i64>();
             let per = crate::tasks::home::raccoon::inputs_per(kind);
-            if made >= n || all.count(of) < per {
+            // (of one quality: a machine takes its five so; four iridium and a plain one were "not carried" daily)
+            if made >= n || all.count_one_quality(of) < per {
                 continue;
             }
             // (the fish smoker's coal, bought when none is stored: Clint sells it)
@@ -214,7 +224,9 @@ pub fn errands(
                 if kind == "SmokedFish" {
                     needs.push(("382".to_string(), 1));
                 }
-                out.push(Box::new(crate::tasks::Sequence { label: make.name(), tasks: vec![Box::new(crate::tasks::upkeep::Fetch::optional(needs)), Box::new(make)] }));
+                // (room made for them first if the pack is full: the optional fetch took nothing into a full pack, and
+                // the dried mushrooms and the strawberry jelly were "not carried" day after day)
+                out.push(Box::new(crate::tasks::Sequence { label: make.name(), tasks: vec![Box::new(crate::tasks::upkeep::Fetch::new(needs)), Box::new(make)] }));
             }
         }
     }

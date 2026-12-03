@@ -135,6 +135,28 @@ impl Task for Boat {
             }
             self.answered_at = None;
         }
+        // the filler's line, before anything that waits for a free farmer: a line out counts as a tool in use, and
+        // stepped only after that wait, the rod was never tended again once cast (bites went unhooked, the line stayed
+        // out past the door's opening, and the morning ran on to "too late for the island", every island day). Its
+        // own wait is over: the line is reeled in and the filler dropped
+        if self.filler.is_some() && !w.fishing.phase.is_empty() {
+            let over = self.home || w.clock.time >= crate::world::time_of(crate::world::minutes_of(shop_opens(ctx)) - FILL_ENDS);
+            match w.fishing.phase.as_str() {
+                "waiting" if over => return Step::act("fish_stop", json!({})),
+                "caught" if over => return Step::act("fish_ok", json!({})),
+                _ => {
+                    if let Some(filler) = self.filler.as_mut() {
+                        return match filler.step(ctx) {
+                            Step::Done | Step::Fail(_) => {
+                                self.filler = None;
+                                Step::Wait(0.0)
+                            }
+                            other => other,
+                        };
+                    }
+                }
+            }
+        }
         if let Some(wait) = busy(w) {
             return wait;
         }

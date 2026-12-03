@@ -120,7 +120,18 @@ pub struct Volcano {
     shop: Option<super::stall::Stall>,
     /// the dwarf's shop was called at
     shopped: bool,
+    /// blows struck at lava lurkers on this floor (past [`LURK_BLOWS`] they are left alone)
+    lurk_blows: i64,
+    /// stacks thrown away on this floor to make room
+    made_room: i64,
 }
+
+/// Stacks thrown away on one floor to make room in a full pack.
+const ROOM_TRASHES: i64 = 3;
+
+/// Blows at the lava lurkers of one floor before they are left alone: one rising beside the farmer to spit and
+/// sinking again was struck at for two hours, and the climb turned back on its third floor, the dwarf's book unbought.
+const LURK_BLOWS: i64 = 8;
 
 impl Volcano {
     /// A climb of the volcano until a game time (hhmm).
@@ -138,6 +149,8 @@ impl Volcano {
             struck: 0,
             blows: None,
             stood: None,
+            lurk_blows: 0,
+            made_room: 0,
             parrots: None,
             asked_parrots: false,
             asked_shortcut: false,
@@ -258,7 +271,9 @@ impl Volcano {
         // (a lurker swims in the lava, out of reach but for the moments it rises to spit: never walked after, and
         // struck only when it rises right beside the farmer. Chased along the lava's edge, a floor took three hours)
         let in_lava = |m: &crate::world::Being| m.name.contains("Lava Lurk") || grid.at(m.x, m.y) == Tile::Lava;
-        let mut near: Vec<&crate::world::Being> = w.here.monsters.iter().filter(|m| m.health > 0 && !m.downed).filter(|m| !in_lava(m) || apart(m) <= 1).collect();
+        // (and, struck at long enough on this floor, not even then: see `LURK_BLOWS`)
+        let lurk_ok = self.lurk_blows < LURK_BLOWS;
+        let mut near: Vec<&crate::world::Being> = w.here.monsters.iter().filter(|m| m.health > 0 && !m.downed).filter(|m| !in_lava(m) || apart(m) <= 1 && lurk_ok).collect();
         near.sort_by_key(|m| apart(m));
         let free = !w.player.using_tool && w.player.can_move;
         let now = crate::base::clock();
@@ -274,6 +289,9 @@ impl Volcano {
             if blows < SHRUGGED {
                 self.blows = Some((m.name.clone(), m.health, blows + 1));
                 self.struck += 1;
+                if in_lava(m) {
+                    self.lurk_blows += 1;
+                }
                 self.stood = Some(now);
                 // (at the tile beside the farmer on its side: a blow at a tile two off is out of reach, and one on the
                 // farmer's own tile is struck where it will be thrown)
@@ -286,7 +304,7 @@ impl Volcano {
             let since = *self.stood.get_or_insert(now);
             if now - since < SPRITE_WAIT {
                 self.goto = None;
-                return Some(if free { Step::act("face", json!({"x": m.x, "y": m.y})) } else { Step::Wait(0.05) });
+                return Some(if free { crate::tasks::face_monster(w, (m.x, m.y)) } else { Step::Wait(0.05) });
             }
         } else {
             self.stood = None;
@@ -380,6 +398,8 @@ impl Task for Volcano {
                 crate::log_info!(LOG, "{here} holds {}", things.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "));
             }
             self.floor = Some((here.clone(), now));
+            self.lurk_blows = 0;
+            self.made_room = 0;
             // (its map read now, not one read before the floor was laid out)
             ctx.maps.touch(&here);
             self.goto = None;
@@ -423,6 +443,14 @@ impl Task for Volcano {
                 }
             );
             self.goto = None;
+        }
+        // a full pack: the cheapest thing nothing waits for makes way, a few times a floor (with none free the climb
+        // spent two hours on its first floor reaching for what it could not take, and turned back short of the dwarf)
+        if w.free_slots() == 0 && self.made_room < ROOM_TRASHES {
+            if let Some(step) = crate::tasks::make_way(w, ctx.progress, "what the volcano gives") {
+                self.made_room += 1;
+                return step;
+            }
         }
         // what comes at the farmer is struck first
         if let Some(step) = self.fight(w, &grid) {

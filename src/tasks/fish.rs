@@ -13,6 +13,8 @@ use crate::world::{Pos, Tool};
 
 /// The log of fishing.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.fish");
+/// The wait between looks while the line is out and nothing new has happened (the bridge wakes the look sooner).
+const LINE_WAIT: f64 = 1.0;
 
 /// The catch bar's fill at the minigame's last look from which the fish counts as landed.
 const LANDED: f64 = 0.9;
@@ -110,6 +112,9 @@ pub fn best_spot_in(grid: &Grid, from: Pos, level: i64, taken: &[Pos], zone: Opt
     best_spot_off(grid, from, level, taken, zone, haunt, 0, None)
 }
 
+/// Steps of walking a tile of water farther from the shore is worth, in choosing where to fish.
+const OPEN_WATER_STEPS: i64 = 15;
+
 /// How far from any land the water at `at` lies, as the game reckons it for a bobber: 0 beside the shore, up to 5 in
 /// the open (the rings of tiles round it searched outward for the first that is not water).
 pub fn off_shore(grid: &Grid, at: Pos) -> i64 {
@@ -145,7 +150,10 @@ pub fn best_spot_off(
         .filter(|s| !s.guess || haunt.is_some_and(|h| h.bobber.is_some()))
         .filter(|s| !taken.iter().any(|t| distance(*t, s.stand) <= 1))
         .filter(|s| open.map_or_else(|| off <= 0 || off_shore(grid, s.land) >= off, |o| o.contains(&s.land)))
-        .filter_map(|s| dist.to(s.stand).map(|d| ((4 - s.depth) * 12 + d + if s.guess { 100_000 } else { 0 }, -((s.power * 100.0) as i64), s)))
+        // (ranked by how far out the bobber comes down, as the game reckons it for the catch: by the bank it is
+        // mostly what people threw in and the smallest fish, with long waits between bites; a few steps more to open
+        // water are worth it. Ranked by the landing's wet neighbours, the rod went out over the shallows)
+        .filter_map(|s| dist.to(s.stand).map(|d| ((5 - off_shore(grid, s.land).min(5)) * OPEN_WATER_STEPS + (4 - s.depth) * 4 + d + if s.guess { 100_000 } else { 0 }, -((s.power * 100.0) as i64), s)))
         .min_by_key(|(cost, far, _)| (*cost, *far))
         .map(|(_, _, s)| *s)
 }
@@ -407,7 +415,10 @@ impl Task for Fishing {
                     // nothing on the line yet: reel in and stop
                     return Step::act("fish_stop", json!({}));
                 }
-                return Step::Wait(0.05);
+                // (only the cast's charge is timed by the look; the rest is waited out, the bridge answering the look the
+                // moment the line does something new: a bite, the catch. At a twentieth of a second the line was looked
+                // at a hundred and sixty times in ten minutes, and the game ran at half its pace by the water)
+                return Step::Wait(if w.fishing.phase == "timing" { 0.05 } else { LINE_WAIT });
             }
             _ => {}
         }

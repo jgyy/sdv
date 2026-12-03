@@ -17,6 +17,8 @@ use crate::world::World;
 
 /// The logger of the island's planning.
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.isle");
+/// Pizzas the volcano is not climbed without (once the farm buys them).
+const CLIMB_DISHES: i64 = 8;
 
 /// Gold left in the purse beside the golden parrot's price.
 pub const PARROT_SPARE: i64 = 200_000;
@@ -24,8 +26,9 @@ pub const PARROT_SPARE: i64 = 200_000;
 const PLAN_BY: i64 = 1100;
 /// The walnuts lying about are gathered until this hour; the parrots are paid after it, until the boat home.
 const GATHER_UNTIL: i64 = 1600;
-/// Slots made free before the boat is taken.
-const ROOM: i64 = 8;
+/// Slots made free before the boat is taken (the climb's pizzas, diamonds and totems come along, and with eight a
+/// climb went up with a full pack).
+const ROOM: i64 = 12;
 /// The island's fish the collection counts, and the water each is fished from: the blue discus of the river in the
 /// north, the lionfish of the sea off the dock, the stingray of the pirates' cave.
 pub const FISH: [(&str, &str); 3] = [("838", "IslandNorth"), ("837", "IslandSouth"), ("836", "IslandSouthEastCave")];
@@ -263,7 +266,10 @@ pub fn volcano_wanted(all: &World, progress: &Progress) -> bool {
     // (and its magma caps, which buy the pineapple seeds of the island's field)
     let caps = crate::plan::goals::panel::pines_short(all, progress) > all.count(CAP);
     let bat = caps || progress.has("islandNorthCaveOpened") && progress.has("fossilWanted827") && progress.crafting.is_missing("Ostrich Incubator") && all.count("827") == 0;
-    progress.has("willyBoatFixed") && all.weapon().is_some() && (sprites || obelisk || bat)
+    // (and the dwarf's book on the fifth floor, once its ten diamonds are together: with the sprites, the obelisk and
+    // the bat all done, the volcano was never climbed again, and "Well-read" waited on it with the diamonds in a chest)
+    let book = !progress.has("read:Book_Diamonds") && all.count(crate::tasks::isle::volcano::DIAMOND) >= crate::tasks::isle::volcano::BOOK_DIAMONDS && all.count("Book_Diamonds") == 0;
+    progress.has("willyBoatFixed") && all.weapon().is_some() && (sprites || obelisk || bat || book)
 }
 
 /// What a day on the island would be for: (walnuts to gather, parrots that can be paid).
@@ -313,7 +319,10 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     // (once he has moved to the valley he is one of the villagers' round there: sent for on the island, the visit
     // walked off it by the dock to wherever he was, and the day's other jobs had "no route" back)
     let leo = progress.friend(LEO).filter(|f| !f.maxed() && built("Hut") && !progress.has("leoMoved"));
-    let climb = built("Hut") && volcano_wanted(all, progress);
+    // (with food that heals at hand, once the farm buys it: up with goat milk and pineapples, the farmer fell on the
+    // top floor)
+    let fed = w.player.money < crate::world::RICH_MEALS || all.count(crate::plan::keep::RICH_DISH) >= CLIMB_DISHES;
+    let climb = built("Hut") && volcano_wanted(all, progress) && fed;
     let bar = bar(w, progress);
     let trader = trader(all, progress, mem);
     // (ginger is left in the ground until Caroline's order asks for a hundred of it: only what is dug after the
@@ -558,6 +567,11 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     if climb {
         // (with the can full: lava is crossed a splash a tile)
         before.push(Box::new(Fill::new()));
+        // (and food that heals, from the chests: see `TRIP_DISHES`)
+        let (dish, carried) = (crate::plan::keep::RICH_DISH, w.count(crate::plan::keep::RICH_DISH));
+        if carried < crate::plan::keep::TRIP_DISHES && all.count(dish) > carried {
+            before.push(Box::new(Fetch::optional(vec![(dish.to_string(), crate::plan::keep::TRIP_DISHES)])));
+        }
         // (and the ten diamonds the dwarf on the fifth floor takes for his book, once they are together)
         let diamonds = crate::tasks::isle::volcano::BOOK_DIAMONDS;
         if !progress.has("read:Book_Diamonds") && all.count(crate::tasks::isle::volcano::DIAMOND) >= diamonds && all.count("Book_Diamonds") == 0 {

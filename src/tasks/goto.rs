@@ -479,6 +479,10 @@ fn boxed_in(grid: &Grid, pos: Pos, avoid: &Avoid) -> bool {
 
 /// Tiles reachable that count as free to move.
 const ROOM_TO_MOVE: usize = 12;
+/// The wait between looks during a walk with no monster within [`WALK_MONSTER_NEAR`] tiles.
+const WALK_LOOK: f64 = 0.3;
+/// A monster this near (tiles) has a walk looked at as often as ever.
+const WALK_MONSTER_NEAR: i64 = 6;
 
 impl Task for GoTo {
     fn name(&self) -> String {
@@ -511,7 +515,10 @@ impl Task for GoTo {
             return Step::Wait(0.1);
         }
         if ctx.world.player.walking && !self.jammed(ctx.world.player.pos()) {
-            return Step::Wait(0.1);
+            // (the bridge answers the look the moment the walk ends or a blow lands: looked at less often with no
+            // monster near. At a tenth, a walk on the volcano's floors was some thirty looks, the game at half its pace)
+            let near = ctx.world.here.monsters.iter().any(|m| m.health > 0 && distance((m.x, m.y), ctx.world.player.pos()) <= WALK_MONSTER_NEAR);
+            return Step::Wait(if near { 0.1 } else { WALK_LOOK });
         }
         if self.walks >= TOO_MANY_WALKS {
             return Step::Fail(format!("no way found to {} in {} walks", self.target, self.walks));

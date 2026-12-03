@@ -184,12 +184,17 @@ pub fn wild_packets(clock: &Clock, all: &World, data: &GameData, progress: &Prog
 }
 
 /// What a festival's stall is asked for besides recipes and rarecrows: (qualified id, how many). The Egg Festival's
-/// strawberry seeds, while no strawberry has been shipped and none grows: sown that evening, they bear on the
-/// twenty-first and again four days later.
+/// strawberry seeds, while no strawberry has been shipped, "Polyculture" wants more, or the raccoons ask for one (as
+/// it is, or made into something), and none grows: sown that evening, they bear on the twenty-first and again four
+/// days later. (Asked for only while none had been shipped, a raccoons' strawberry jelly waited a whole year: the
+/// festival's stall is the only one that sells the seeds.)
 pub fn stall_wants(festival: &str, all: &World, progress: &Progress, growing: &[String]) -> Vec<(String, i64)> {
     let mut out = Vec::new();
     let seeds = crate::world::item::bare(STRAWBERRY_SEEDS);
-    if festival == "Egg Festival" && progress.shipped.is_missing(STRAWBERRY) && !growing.iter().any(|g| g == seeds) {
+    let raccoons = crate::tasks::home::raccoon::wants(&progress.extra).iter().any(|(id, _)| id == STRAWBERRY || id.ends_with(&format!(":{STRAWBERRY}")));
+    let polyculture = progress.crops_shipped.get(STRAWBERRY).copied().unwrap_or(0) < crate::plan::goals::honours::POLYCULTURE;
+    let wanted = progress.shipped.is_missing(STRAWBERRY) || raccoons || polyculture;
+    if festival == "Egg Festival" && wanted && !growing.iter().any(|g| g == seeds) {
         let short = STRAWBERRY_PLANTS - all.count(seeds);
         if short > 0 {
             out.push((STRAWBERRY_SEEDS.to_string(), short));
@@ -313,6 +318,23 @@ pub fn cart_wants(all: &World, data: &GameData, progress: &Progress, rarecrows: 
             wants.push(Want::id(&format!("(O){id}"), 1, CART_DEAR));
         }
     }
+    // (and what the raccoons' request still lacks: the thing itself, or what its flavoured good is made of. Their
+    // strawberry jelly's strawberry grows only of the Egg Festival's seeds, which the cart never carries; the fruit
+    // itself it may)
+    for (id, n) in crate::tasks::home::raccoon::wants(&progress.extra).into_iter().chain(crate::tasks::home::raccoon::upcoming(&progress.extra, 2)) {
+        if id.starts_with(crate::tasks::home::raccoon::CATEGORY) {
+            continue;
+        }
+        let (item, count) = match id.split_once(':') {
+            Some((kind, of)) => (of.to_string(), n * crate::tasks::home::raccoon::inputs_per(kind)),
+            None => (id.clone(), n),
+        };
+        let qualified = format!("(O){}", crate::world::item::bare(&item));
+        if item.is_empty() || all.count(&item) >= count || wants.iter().any(|w| w.id.as_deref() == Some(qualified.as_str())) {
+            continue;
+        }
+        wants.push(Want::id(&qualified, count - all.count(&item), CART_DEAR));
+    }
     // (and grapes up to the dehydrator's five, while no raisins were ever shipped)
     if progress.shipped.is_missing("Raisins") && all.count("398") < 5 {
         wants.push(Want::id("(O)398", 5 - all.count("398"), CART_DEAR));
@@ -388,7 +410,11 @@ mod tests {
         assert_eq!(stall_wants("Egg Festival", &w, &none, &[]), vec![(STRAWBERRY_SEEDS.to_string(), STRAWBERRY_PLANTS)]);
         assert!(stall_wants("Flower Dance", &w, &none, &[]).is_empty());
         assert!(stall_wants("Egg Festival", &w, &none, &["745".to_string()]).is_empty(), "growing already");
-        let shipped = Progress::parse(&json!({"shipped": {"done": ["400"], "missing": []}}));
+        let shipped = Progress::parse(&json!({"shipped": {"done": ["400"], "missing": []}, "crops_shipped": {"400": 72}}));
         assert!(stall_wants("Egg Festival", &w, &shipped, &[]).is_empty());
+        // (shipped long since, but the raccoons ask for a strawberry jelly: the festival's stall is the only seller)
+        let raccoons = Progress::parse(&json!({"shipped": {"done": ["400"], "missing": []}, "crops_shipped": {"400": 72},
+            "extra": {"raccoons": {"fed": 1, "wants": [{"id": "Jelly", "of": "400", "done": false}]}}}));
+        assert_eq!(stall_wants("Egg Festival", &w, &raccoons, &[]), vec![(STRAWBERRY_SEEDS.to_string(), STRAWBERRY_PLANTS)]);
     }
 }

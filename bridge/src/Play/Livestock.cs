@@ -56,7 +56,18 @@ namespace SdvBotBridge
                 ["y"] = h.tileY.Value,
                 ["items"] = h.GetOutputChest()?.Items.Count(i => i != null) ?? 0,
             }));
-            return new JObject { ["buildings"] = buildings, ["animals"] = animals, ["hay"] = farm.piecesOfHay.Value, ["hay_room"] = farm.GetHayCapacity(), ["stable"] = stable == null ? null : System.Math.Max(stable.daysOfConstructionLeft.Value, 0), ["huts"] = huts };
+            // (and the fish ponds: their fish, how many, and what is ready to be taken out)
+            var ponds = new JArray(farm.buildings.OfType<StardewValley.Buildings.FishPond>().Select(f => new JObject
+            {
+                ["x"] = f.tileX.Value,
+                ["y"] = f.tileY.Value,
+                ["days_left"] = System.Math.Max(f.daysOfConstructionLeft.Value, 0),
+                ["fish"] = string.IsNullOrEmpty(f.fishType.Value) ? "" : "(O)" + f.fishType.Value,
+                ["population"] = f.currentOccupants.Value,
+                ["room"] = f.maxOccupants.Value,
+                ["output"] = f.output.Value?.QualifiedItemId ?? "",
+            }));
+            return new JObject { ["buildings"] = buildings, ["animals"] = animals, ["hay"] = farm.piecesOfHay.Value, ["hay_room"] = farm.GetHayCapacity(), ["stable"] = stable == null ? null : System.Math.Max(stable.daysOfConstructionLeft.Value, 0), ["huts"] = huts, ["ponds"] = ponds };
         }
 
         /// <summary>The building standing on another's doorstep, if one does.</summary>

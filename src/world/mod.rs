@@ -668,6 +668,12 @@ impl World {
         self.items().filter(|i| i.is(id)).map(|i| i.stack).sum()
     }
 
+    /// The most of this item there is of any one quality (a machine that takes five takes them of one quality: four
+    /// iridium purple mushrooms and a plain one are no five for a dehydrator).
+    pub fn count_one_quality(&self, id: &str) -> i64 {
+        (0..=4).map(|q| self.items().filter(|i| i.is(id) && i.quality == q).map(|i| i.stack).sum::<i64>()).max().unwrap_or(0)
+    }
+
     /// How many of this item are carried at this quality or better.
     pub fn count_quality(&self, id: &str, quality: i64) -> i64 {
         self.items().filter(|i| i.is(id) && i.quality >= quality).map(|i| i.stack).sum()

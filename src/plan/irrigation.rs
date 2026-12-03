@@ -244,6 +244,12 @@ pub fn errand(world: &World, data: &GameData, progress: &Progress, storage: Opti
     let plot_tiles = plot::from_json(mem.recall("plot"));
     let mut taken: HashSet<Pos> = plot_tiles.iter().copied().collect();
     taken.extend(plot::from_json(mem.recall(crate::tasks::craft::BAD_SPOTS)));
+    // (nor on a Junimo hut, standing or planned, nor on the row below it, where its bag is pressed from: two quality
+    // sprinklers set there had both huts cut off, their harvests left in them)
+    let huts: Vec<Pos> = progress.junimo_huts.iter().map(|h| (h.0, h.1)).chain(crate::plan::life::junimo::sites(mem)).collect();
+    for (hx, hy) in huts {
+        taken.extend((hy..=hy + 2).flat_map(|y| (hx..=hx + 2).map(move |x| (x, y))));
+    }
     for make in MAKES {
         for b in make.placed(mem) {
             taken.extend(make.watered(b));

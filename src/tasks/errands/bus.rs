@@ -47,6 +47,10 @@ pub const TRIP_UNTIL: i64 = 1900;
 const PAM_POST: crate::world::Pos = (21, 10);
 /// Waited for Pam at the bus until this (hhmm).
 const PAM_LATE: i64 = 1300;
+/// The desert's warp totem: the way there when Pam does not drive.
+pub const DESERT_TOTEM: &str = "(O)261";
+/// Desert totems kept by, made when fewer lie by.
+pub const DESERT_TOTEMS: i64 = 3;
 /// Tries at the ticket machine (or the bus) before giving up for the day.
 const TRIES: i64 = 4;
 
@@ -178,6 +182,15 @@ impl Task for TakeBus {
                 return Step::Fail("the bus has stopped for the day".to_string());
             }
             if now < BUS_FROM || !pam_here {
+                // (with Pam not at the wheel today by her schedule, or not by one o'clock, a desert totem carried takes
+                // the farmer there: the bus was waited for until one, and the day's dive dropped, twice in a row)
+                let scheduled = ctx.maps.npcs(ctx.game, 60.0).ok().and_then(|n| n.get("Pam").map(|p| p.schedule.iter().any(|(_, l, at)| l == from && *at == PAM_POST))).unwrap_or(true);
+                if !pam_here && now >= BUS_FROM && (now >= PAM_LATE || !scheduled) {
+                    if let Some(totem) = ctx.world.items().find(|i| i.id == DESERT_TOTEM) {
+                        crate::log_info!(crate::logging::Logger::new("sdvbot.bus"), "Pam is not at the bus{}: a desert totem instead", if scheduled { "" } else { " today" });
+                        return Step::act("use", json!({ "slot": totem.slot }));
+                    }
+                }
                 if now >= PAM_LATE && !pam_here {
                     return Step::Fail("Pam is not at the bus".to_string());
                 }
@@ -268,6 +281,9 @@ impl DesertTrip {
             self.steps.insert(at, (craft, None));
         }
         self.diving = true;
+        // (and food that heals, from the chests, taken just before the bus: see `TRIP_DISHES`)
+        let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
+        self.steps.insert(bus, (Box::new(Fetch::optional(vec![(crate::plan::keep::RICH_DISH.to_string(), crate::plan::keep::TRIP_DISHES)])), None));
         let mut mining = crate::tasks::mine::Mining::new(DIVE_UNTIL, target, true);
         mining.skull = true;
         // (right after Sandy: the dive is the day, the shopping and foraging fit round it or not at all)
@@ -292,6 +308,22 @@ impl DesertTrip {
         // along, and every mummy struck down rose again)
         if carry > 0 {
             self.steps.insert(at, (Box::new(Fetch::optional(crate::tasks::mine::BOMBS.iter().map(|id| (crate::world::item::bare(id).to_string(), carry)).collect())), None));
+        }
+        self
+    }
+
+    /// And a desert totem carried, for a day Pam does not drive (made first, of what the recipe takes, while fewer
+    /// than [`DESERT_TOTEMS`] lie by and the recipe is known).
+    pub fn totems(mut self, all: &crate::world::World, progress: &crate::data::perfection::Progress) -> DesertTrip {
+        let makings = [("709", 1), ("88", 1), ("386", 4)];
+        let have = all.count(DESERT_TOTEM);
+        let can_make = makings.iter().map(|(id, n)| all.count(id) / n).min().unwrap_or(0).min(DESERT_TOTEMS - have);
+        let bus = self.steps.iter().position(|(t, _)| t.name().contains("the bus")).unwrap_or(0);
+        if can_make > 0 && progress.known_crafting.iter().any(|r| r == "Warp Totem: Desert") {
+            let needs = makings.iter().map(|(id, n)| (id.to_string(), n * can_make)).collect();
+            self.steps.insert(bus, (crate::plan::milestones::fetching(needs, Box::new(crate::tasks::craft::Craft::new("Warp Totem: Desert", false, can_make))), None));
+        } else if have > 0 {
+            self.steps.insert(bus, (Box::new(Fetch::optional(vec![(crate::world::item::bare(DESERT_TOTEM).to_string(), 1)])), None));
         }
         self
     }
@@ -328,6 +360,10 @@ impl DesertTrip {
         let troves = if book || TROVE_HOLDS.iter().any(|id| progress.museum.is_missing(id)) { all.count(OMNI) / 5 } else { 0 };
         let recipe = !progress.known_crafting.iter().any(|r| r == "Warp Totem: Desert") && all.count(IRIDIUM_BAR) >= 10 + BARS_LEFT;
         let doll = progress.has("secretNote18") && !progress.has("secretNote18_done") && progress.museum.is_missing("127") && all.count("127") == 0;
+        // (the trader is away at the town's Night Market: "Closed until the 18th", three times at the counter, and the
+        // whole day in the desert was dropped)
+        let away = crate::data::calendar::festivals_on(all.clock.season, all.clock.day).any(|f| f.name == "Night Market");
+        let (troves, recipe) = if away { (0, false) } else { (troves, recipe) };
         if troves == 0 && !recipe {
             if doll {
                 let at = self.steps.iter().position(|(t, _)| t.name().starts_with("visit")).unwrap_or(self.steps.len() - 1);

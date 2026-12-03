@@ -1,5 +1,6 @@
-// Two of POST /act's actions that work with what is in the farmer's hand where the farmer stands: the touch action
-// of the tile stood on, and the forge. Each ends in the game's own method for it.
+// POST /act's actions that work with what is in the farmer's hand where the farmer stands: the touch action of the
+// tile stood on, the forge, and meals (eaten, and finished when their animation was cut off). Each ends in the game's
+// own method for it.
 
 using System;
 using System.Collections.Generic;
@@ -18,10 +19,92 @@ using StardewValley.Tools;
 
 namespace SdvBotBridge
 {
-    /// <summary>Things done with what is in hand where the farmer stands: a tile's own touch action, the forge.</summary>
+    /// <summary>Things done with what is in hand where the farmer stands: a tile's own touch action, the forge, a
+    /// meal.</summary>
     internal static class Hands
     {
         private static Farmer P => Game1.player;
+
+        /// <summary>Eat what is in this slot: taken in hand first, eaten when asked again with it held.</summary>
+        internal static JObject Eat(int slot)
+        {
+            if (Actions.Busy() is JObject busy)
+                return busy;
+            bool inHand = P.CurrentToolIndex == slot;
+            if (!Actions.Select(slot) || P.ActiveObject == null || P.ActiveObject.Edibility <= 0)
+                return Util.Error("nothing edible in that slot");
+            // taken in hand and eaten in the same instant, the carrying pose takes over the meal, which then never
+            // ends: it is held first and eaten when asked again
+            if (!inHand)
+                return Util.Ok("held to be eaten");
+            // a farmer still walking, even on the spot, plays the walk over the meal, which then never ends
+            P.controller = null;
+            P.Halt();
+            // the meal is what is held, not whatever an earlier one left behind: the game's eatHeldObject eats the
+            // farmer's "most recently grabbed" item (its "Eat?" question sets it to the thing in hand), swapping it into
+            // the hand for the meal. Left as it was, the last thing picked up was eaten instead: a stone or an ore
+            // (no meal ever began, and the farmer stood "eating" in the cavern among its monsters, the pizza untouched),
+            // or a slime off a monster (minus three hundred: the farmer fell)
+            P.itemToEat = null;
+            P.mostRecentlyGrabbedItem = P.ActiveObject;
+            P.eatHeldObject();
+            return Util.Ok();
+        }
+
+        /// <summary>Updates a meal may take before it is taken for cut off (a stardrop's far more: it is held up while
+        /// its music plays).</summary>
+        private const int MealTicks = 300, StardropTicks = 1200;
+        /// <summary>The update the meal under way began at (-1: none).</summary>
+        private static int mealSince = -1;
+
+        /// <summary>A meal whose animation was cut off (in the caves, with monsters about) never ends: the game finishes a
+        /// meal only at the end of its animation (Farmer.doneEating, from FarmerSprite.animateOnce), and that is also
+        /// where the food's energy, health and buffs are given. The farmer stood "eating" until the bot freed it, which
+        /// threw the meal away (eaten from the pack, nothing gained) and had another eaten: finished here the moment
+        /// its animation is gone, or once it has run far too long.</summary>
+        internal static void WatchMeal()
+        {
+            // (nor while the farmer is falling, hurt past bearing: the game's own sequence takes the farmer away)
+            if (!Context.IsWorldReady || !P.isEating || Game1.killScreen)
+            {
+                mealSince = -1;
+                return;
+            }
+            if (mealSince < 0)
+                mealSince = Game1.ticks;
+            int age = Game1.ticks - mealSince;
+            bool stardrop = P.itemToEat?.QualifiedItemId == "(O)434";
+            bool animating = P.FarmerSprite.PauseForSingleAnimation;
+            // (the animation itself begins from a net event fired by the meal: a few updates are given it to start)
+            if (age <= 10 || (animating && age < (stardrop ? StardropTicks : MealTicks)))
+                return;
+            ModEntry.Log.Log($"a meal of {P.itemToEat?.Name ?? "?"} cut off after {age} updates at {P.currentLocation?.Name} {P.TilePoint} "
+                + $"(animating: {animating}, frame {P.FarmerSprite.CurrentFrame}, can move: {P.CanMove}, walking: {P.controller != null}, using a tool: {P.UsingTool}): finished", LogLevel.Info);
+            FinishMeal();
+        }
+
+        /// <summary>A meal finished as the game finishes one: its energy, health and buffs given, the farmer free. Only
+        /// a real meal: one of something inedible (the slime a meal once took for its food) is just stopped, its
+        /// minus three hundred never given.</summary>
+        internal static void FinishMeal()
+        {
+            mealSince = -1;
+            try
+            {
+                if (P.itemToEat is StardewValley.Object food && food.Edibility > 0)
+                {
+                    P.doneEating();
+                    return;
+                }
+                P.completelyStopAnimatingOrDoingAction();
+            }
+            catch (Exception ex)
+            {
+                ModEntry.Log.Log($"finishing the meal failed: {ex.Message}", LogLevel.Warn);
+            }
+            P.isEating = false;
+            P.forceCanMove();
+        }
 
         /// <summary>What the tile stood on does when it is stepped onto (its "TouchAction"), with the thing in this
         /// slot in hand: the game's own action, asked for again where the step onto the tile brought nothing (the

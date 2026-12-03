@@ -140,6 +140,10 @@ pub struct Mining {
     inert: HashSet<Pos>,
     /// the monster being hit: where, its health, blows since that changed
     struck: Option<(Pos, i64, i64)>,
+    /// swings on this floor that took nothing off any monster (by the monster's name and health, wherever it flew)
+    fruitless: i64,
+    /// the last monster swung at: its name and health then
+    last_swing: Option<(String, i64)>,
     /// the monster being waited for: where, looks so far
     awaited: Option<(Pos, i64)>,
     /// the floor stood on
@@ -182,6 +186,10 @@ pub struct Mining {
     stair_set: Option<(i64, i64, f64, Pos)>,
     /// tiles of this floor the game took no staircase on
     no_stairs: HashSet<Pos>,
+    /// tiles a bomb was refused on, on this floor; the bombs carried when the last was set, and where and when
+    no_bombs: HashSet<Pos>,
+    /// the bombs carried as the last was set, the tile and the tick it was set at
+    bomb_set: Option<(i64, Pos, i64)>,
     /// when this floor was first seen with nothing left on it (its ladder shows a moment after the last monster falls)
     bare_since: Option<f64>,
     /// things thrown away on this floor to make room for a reward chest's
@@ -202,6 +210,8 @@ impl Mining {
             skip: HashSet::new(),
             inert: HashSet::new(),
             struck: None,
+            fruitless: 0,
+            last_swing: None,
             awaited: None,
             floor: -1,
             floors: 0,
@@ -219,6 +229,8 @@ impl Mining {
             flee_to: None,
             stair_set: None,
             no_stairs: HashSet::new(),
+            no_bombs: HashSet::new(),
+            bomb_set: None,
             bare_since: None,
             made_room: 0,
             by_sword: None,
@@ -231,72 +243,6 @@ impl Mining {
             blasts: 0,
             dug: (0, 0, HashSet::new()),
         }
-    }
-
-    /// A bomb among the cavern's stones. A floor of the Skull Cavern is wide, the pickaxe takes a stone at a time
-    /// and a ladder shows under one in forty: at twenty minutes a floor, twenty floors a dive never reached where
-    /// the iridium lies. A bomb breaks every stone within five tiles at once, and what they held lies where they
-    /// stood. It is set where it breaks the most, the farmer stands off until it has gone, and the floor is looked
-    /// at again.
-    fn blast(&mut self, ctx: &mut Ctx, w: &World, grid: &crate::world::Grid, dist: &Distances) -> Option<Step> {
-        let (here, me) = (w.player.location.clone(), w.player.pos());
-        let apart = |a: Pos, b: Pos| (a.0 - b.0).abs().max((a.1 - b.1).abs());
-        if let Some((at, tick, radius)) = self.blasting {
-            if (w.tick - tick).abs() >= FUSE_TICKS {
-                self.blasting = None;
-                ctx.maps.touch(&here);
-                return Some(Step::Wait(0.1));
-            }
-            // (out of the blast, by the shortest way; with none, it is stood through)
-            if apart(at, me) > radius || self.goto.is_some() {
-                return Some(match self.goto.take() {
-                    Some(goto) => self.walk(ctx, goto),
-                    None => Step::Wait(0.2),
-                });
-            }
-            let away = dist.reachable().filter(|(p, _)| apart(at, **p) > radius).min_by_key(|(_, d)| **d).map(|(p, _)| *p);
-            return Some(away.map_or(Step::Wait(0.2), |to| self.walk(ctx, GoTo::tile(&here, to))));
-        }
-        if !w.here.ladders.is_empty() || !w.here.shafts.is_empty() || BOMBS.iter().map(|id| w.count(id)).sum::<i64>() <= MUMMY_BOMBS {
-            return None;
-        }
-        let item = w.items().find(|i| i.id == BOMBS[1] || i.id == BOMBS[2])?;
-        let radius = if item.id == BOMBS[2] { 7 } else { 5 };
-        let stones: Vec<Pos> = w.here.objects.iter().filter(|o| o.kind == "stone").map(|o| (o.x, o.y)).collect();
-        let breaks = |p: Pos| stones.iter().filter(|s| apart(**s, p) < radius).count();
-        let (stand, n) = dist.reachable().filter(|(_, d)| **d <= BLAST_REACH).map(|(p, d)| (*p, breaks(*p), *d)).max_by_key(|(_, n, d)| (*n, -*d)).map(|(p, n, _)| (p, n))?;
-        if n < BLAST_STONES {
-            return None;
-        }
-        if me != stand {
-            return Some(self.walk(ctx, GoTo::tile(&here, stand)));
-        }
-        let taken = |p: &Pos| w.here.objects.iter().any(|o| (o.x, o.y) == *p) || w.here.monsters.iter().any(|m| (m.x, m.y) == *p);
-        let to = [(me.0 + 1, me.1), (me.0 - 1, me.1), (me.0, me.1 + 1), (me.0, me.1 - 1)].into_iter().find(|p| grid.passable(p.0, p.1) && !taken(p))?;
-        self.blasting = Some((to, w.tick, radius));
-        self.blasts += 1;
-        crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a {} at {to:?} on floor {}: {n} stones in its blast ({} bombs set this trip)", item.name, w.here.mine_level, self.blasts);
-        Some(crate::tasks::place(item.slot, to))
-    }
-
-    /// A bomb set down by a mummy lying struck down, if one is carried: beside the farmer, on the pile's side.
-    fn bomb(&mut self, w: &World, grid: Option<&crate::world::Grid>) -> Option<Step> {
-        let me = w.player.pos();
-        let apart = |p: Pos| (p.0 - me.0).abs().max((p.1 - me.1).abs());
-        let pile = w.here.monsters.iter().filter(|m| m.downed && apart((m.x, m.y)) <= BOMB_NEAR).map(|m| (m.x, m.y)).min_by_key(|p| apart(*p))?;
-        let item = BOMBS.iter().find_map(|id| w.items().find(|i| i.id == *id))?;
-        if self.bombed.is_some_and(|(at, tick)| distance(at, pile) <= 1 && (w.tick - tick).abs() < FUSE_TICKS) {
-            return None;
-        }
-        if w.player.using_tool || !w.player.can_move {
-            return Some(Step::Wait(0.05));
-        }
-        let grid = grid?;
-        let taken = |p: &Pos| w.here.objects.iter().any(|o| (o.x, o.y) == *p) || w.here.monsters.iter().any(|m| (m.x, m.y) == *p);
-        let to = [(me.0 + 1, me.1), (me.0 - 1, me.1), (me.0, me.1 + 1), (me.0, me.1 - 1)].into_iter().filter(|p| grid.passable(p.0, p.1) && !taken(p)).min_by_key(|p| distance(*p, pile))?;
-        self.bombed = Some((pile, w.tick));
-        crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a {} set down at {to:?} by the mummy lying at {pile:?} on floor {}", item.name, w.here.mine_level);
-        Some(crate::tasks::place(item.slot, to))
     }
 
     /// A staircase set down beside the farmer (it is a ladder down the moment it lands), if one is carried.
@@ -374,6 +320,9 @@ impl Mining {
         }
     }
 }
+
+/// Stacks thrown away on one floor to make room in a full pack.
+const FLOOR_TRASHES: i64 = 3;
 
 /// Real seconds the farmer stands by a reward chest just opened.
 const CHEST_SECONDS: f64 = 6.0;
@@ -517,6 +466,7 @@ impl Task for Mining {
             self.hunts = 0;
             self.breaking = ((0, 0), 0);
             self.no_stairs.clear();
+            self.no_bombs.clear();
             self.bare_since = None;
             self.made_room = 0;
             // (a way down found after all, on the way out of a floor given up as a dead end: the trip goes on)
@@ -527,6 +477,8 @@ impl Task for Mining {
             self.floor = level;
             self.skip.clear();
             self.inert.clear();
+            self.fruitless = 0;
+            self.last_swing = None;
             self.goto = None;
             if level > 0 {
                 self.floors += 1;
@@ -574,13 +526,21 @@ impl Task for Mining {
             return self.walk(ctx, GoTo::next_to("Mine", ladder));
         }
         let here = w.player.location.clone();
+        // a full pack leaves what the floors give on the ground ("Inventory Full" fifty times on one hunt of the lava
+        // floors): the cheapest thing nothing waits for makes way, a few times a floor
+        if w.free_slots() == 0 && self.made_room < FLOOR_TRASHES {
+            if let Some(step) = crate::tasks::make_way(w, ctx.progress, "what the floor gives") {
+                self.made_room += 1;
+                return step;
+            }
+        }
         // a reward chest on floors 10, 20 ... (and the stardrop on 100): opened before anything else, the ladder and the
         // way out included
         if let Some(chest) = w.here.objects.iter().find(|o| o.kind == "chest" && !self.skip.contains(&(o.x, o.y))) {
             let at = (chest.x, chest.y);
             // room for what it holds (boots, a blade: a full pack left the slingshot of floor 40 behind): the cheapest
             // thing carried makes way
-            if w.free_slots() == 0 && self.made_room < 2 {
+            if w.free_slots() == 0 && self.made_room < FLOOR_TRASHES + 2 {
                 self.made_room += 1;
                 if let Some(cheap) = w.items().filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && i.price > 0).min_by_key(|i| i.price * i.stack) {
                     crate::log_info!(crate::logging::Logger::new("sdvbot.mine"), "a reward chest and a full pack: the {} x{} makes way", cheap.name, cheap.stack);
@@ -603,11 +563,14 @@ impl Task for Mining {
         if crate::base::clock() - self.chest_opened < wait {
             return Step::Wait(0.3);
         }
-        // quartz, crystals and mushrooms lying on the floor are picked up in passing
+        // quartz, crystals and mushrooms lying on the floor are picked up in passing (and from across the floor what
+        // the raccoons' request is made of: a purple mushroom, a cave carrot)
+        let racc: Vec<String> = crate::tasks::home::raccoon::wants(&ctx.progress.extra).into_iter().map(|(id, _)| id.split_once(':').map_or(id.clone(), |(_, of)| of.to_string())).collect();
         if w.free_slots() > 0 {
-            if let Some(find) =
-                w.here.objects.iter().find(|o| o.kind == "forage" && !self.skip.contains(&(o.x, o.y)) && distance(w.player.pos(), (o.x, o.y)) <= if o.id.ends_with(")107") { 99 } else { FIND_REACH })
-            {
+            if let Some(find) = w.here.objects.iter().find(|o| {
+                let far = o.id.ends_with(")107") || racc.iter().any(|r| o.id.ends_with(&format!("){r}")));
+                o.kind == "forage" && !self.skip.contains(&(o.x, o.y)) && distance(w.player.pos(), (o.x, o.y)) <= if far { 99 } else { FIND_REACH }
+            }) {
                 let at = (find.x, find.y);
                 if distance(w.player.pos(), at) <= 1 {
                     self.skip.insert(at);
@@ -645,8 +608,19 @@ impl Task for Mining {
         }
         // a crate or barrel near by while the cave carrot is still wanted (Marnie's request, the shipping collection):
         // they hold one often, and only those in the way were ever broken (three years, and not one carrot)
-        let carrot = ctx.progress.quests.open().any(|q| q.id == crate::data::quests::CARRY_IN[0].0) || ctx.progress.shipped.is_missing(CAVE_CARROT);
-        if carrot && w.count(CAVE_CARROT) == 0 && !leaving && !self.fleeing && !tired && health >= HURT {
+        // (and while the raccoons' request, or the next two, want more of them than are carried: five, then pickled)
+        let extra = &ctx.progress.extra;
+        let racc_carrots: i64 = crate::tasks::home::raccoon::wants(extra)
+            .into_iter()
+            .chain(crate::tasks::home::raccoon::upcoming(extra, 2))
+            .map(|(id, n)| match id.split_once(':') {
+                Some((kind, of)) if of == CAVE_CARROT => n * crate::tasks::home::raccoon::inputs_per(kind),
+                None if id == CAVE_CARROT => n,
+                _ => 0,
+            })
+            .sum();
+        let carrot = ctx.progress.quests.open().any(|q| q.id == crate::data::quests::CARRY_IN[0].0) || ctx.progress.shipped.is_missing(CAVE_CARROT) || racc_carrots > 0;
+        if carrot && w.count(CAVE_CARROT) < racc_carrots.max(1) && !leaving && !self.fleeing && !tired && health >= HURT {
             if let Some(pick) = w.tool(Tool::Pickaxe) {
                 let grid = match ctx.here() {
                     Ok(g) => g,

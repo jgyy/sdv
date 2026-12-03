@@ -23,7 +23,7 @@ pub const KEEP_CATEGORIES: [i64; 7] = [category::SEEDS, category::BAIT, category
 /// dragon tooth (obelisks), sweet gem berry and rare seed (a stardrop), and crab pots waiting to be set (they have no
 /// category of their own, and one went out with the shipping the day it was bought).
 /// And Pierre's pantry goods, bought for dishes still to be cooked: two dishes may want one each.
-pub const KEEP_IDS: [&str; 41] = [
+pub const KEEP_IDS: [&str; 44] = [
     "178",
     "245",
     "246",
@@ -70,6 +70,12 @@ pub const KEEP_IDS: [&str; 41] = [
     "499",
     // (galaxy souls, bought of Mr. Qi for the forge)
     "896",
+    // (the tappers' oak resin, maple syrup and pine tar: a keg takes the resin, a bee house the syrup. Every resin
+    // went to Maru as a liked gift long after her hearts were full, and the second keg, which every keg after it
+    // waits on, was never made: one keg beside thirty jars for years)
+    "725",
+    "724",
+    "726",
 ];
 
 /// Made once for the crafting collection and good for nothing after: fences, gates, floors, paths, torches, signs,
@@ -154,6 +160,9 @@ pub struct Keep {
     pub best_weapon: Option<String>,
     /// the raccoons' flavoured wants as `"<kind>:<made of>"` (a smoked fish of a bass...): kept in the pack until given
     pub flavored: Vec<String>,
+    /// of [`counts`](Self::counts), what is put by only for the jars and kegs (fruit and vegetables): kept from the bin,
+    /// but the machines' own to take
+    pub for_machines: HashMap<String, i64>,
 }
 
 /// Items the game will not throw away (the trash can refuses them): never junk, so they are shipped or kept.
@@ -185,8 +194,22 @@ pub const TUB_SEEDS: [&str; 4] = ["427", "429", "453", "455"];
 /// The dish bought to be eaten (the Saloon's pizza: a hundred and fifty points of strength and sixty-seven of health).
 pub const RICH_DISH: &str = "206";
 
+/// Of one kind of seed, at most so many are kept (more than any planting wants); the rest is sold. (The coffee bean
+/// is its own seed: two thousand of them rode in the pack in four stacks, never sold, and the machines' goods fell
+/// on the ground beside a full pack.)
+const SEEDS_KEPT_MOST: i64 = 150;
+
+/// Raccoon requests after the current one whose wants are put by ahead of time.
+const RACCOON_AHEAD: usize = 2;
+
+/// Fruit and vegetables put by for the jars and kegs, at most (some forty machines stand on the farm).
+const MACHINE_PRODUCE: i64 = 40;
+
 /// So many of that dish carried, and nothing else is kept as food.
 const RICH_ENOUGH: i64 = 5;
+/// So many of that dish taken from the chests for a fight that is the day's errand (the volcano's climb, the
+/// cavern's dive). Carried only if it was in the pack, the climb went up with thirty cranberries for food.
+pub const TRIP_DISHES: i64 = 15;
 
 /// Winter's wild things kept while they go back into the ground as seed: all there are.
 const PACKET_STOCK: i64 = 999;
@@ -235,6 +258,17 @@ impl Keep {
             }
             flavored.push(good);
         }
+        // and what the next two requests will ask for, put by as it comes in (their plain things, and what their
+        // flavoured goods are made of): a request found nothing at hand, and waited a year for a strawberry
+        for (id, n) in crate::tasks::home::raccoon::upcoming(&progress.extra, RACCOON_AHEAD) {
+            if id.starts_with(crate::tasks::home::raccoon::CATEGORY) {
+                continue;
+            }
+            match id.split_once(':') {
+                Some((kind, of)) => want(&mut counts, of, n * crate::tasks::home::raccoon::inputs_per(kind)),
+                None => want(&mut counts, &id, n),
+            }
+        }
         // a rabbit's foot for the special charm, once the secret note that tells of it is read
         if crate::plan::life::notes::foot_wanted(&progress.extra) {
             want(&mut counts, crate::plan::life::notes::RABBITS_FOOT, 1);
@@ -259,6 +293,16 @@ impl Keep {
         // the starfruit the Junimo huts still to be raised take, nine each
         if progress.has("hasPickedUpMagicInk") {
             want(&mut counts, crate::plan::life::junimo::STARFRUIT, crate::plan::life::junimo::huts_left(progress, None) * crate::plan::life::junimo::STARFRUIT_A_HUT);
+        }
+        // the fish ponds' seaweed and green algae while one is still to be built (both were eaten as snacks), and a
+        // squid for the squid pond while none keeps one
+        let (ink, roe) = crate::plan::herd::ponds_wanted(progress);
+        if (usize::from(ink) + usize::from(roe)).min(2) > progress.fish_ponds.len() {
+            want(&mut counts, "152", 10);
+            want(&mut counts, "153", 10);
+        }
+        if ink && !progress.fish_ponds.iter().any(|p| p.fish == "(O)151") {
+            want(&mut counts, "151", 1);
         }
         // ten diamonds for the volcano dwarf's book (the last of "Well-read" sold for something other than gold)
         if !progress.has("read:Book_Diamonds") {
@@ -450,8 +494,33 @@ impl Keep {
             })
             .map(|i| i.bare_id().to_string())
             .collect();
-        let quest = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
-        Keep { counts, food, unshipped, stock, starred, off_season, quest, statue: progress.stardrop("CF_Statue"), best_weapon: world.weapon().map(|w| w.id.clone()), flavored }
+        let mut quest: Vec<String> = progress.quests.kept().into_iter().map(|(id, _)| id).collect();
+        // (and the volcano dwarf's ten diamonds, never given away while his book is unread: a diamond is loved, and
+        // what is loved went as a gift however much of it was kept)
+        if !progress.has("read:Book_Diamonds") {
+            quest.push(bare(crate::tasks::isle::volcano::DIAMOND).to_string());
+        }
+        // produce for the jars and kegs, the dearest first, so many in all: put by in the chests rather than shipped from
+        // the pack (the machines' round fetches it from there: with every harvest shipped as it came in, twenty-seven of
+        // thirty jars and all seven kegs stood empty)
+        let mut for_machines: HashMap<String, i64> = HashMap::new();
+        if chest {
+            let mut produce: Vec<&Item> = world.items().filter(|i| i.kind == ItemKind::Object && matches!(i.category, category::FRUIT | category::VEGETABLE)).collect();
+            produce.sort_by_key(|i| -i.price);
+            let mut left = MACHINE_PRODUCE;
+            for i in produce {
+                if left <= 0 {
+                    break;
+                }
+                let id = i.bare_id().to_string();
+                let had = counts.get(&id).copied().unwrap_or(0);
+                let n = i.stack.min(left);
+                left -= n;
+                *for_machines.entry(id.clone()).or_insert(0) += n;
+                counts.insert(id, had + n);
+            }
+        }
+        Keep { counts, food, unshipped, stock, starred, off_season, quest, statue: progress.stardrop("CF_Statue"), best_weapon: world.weapon().map(|w| w.id.clone()), flavored, for_machines }
     }
 
     /// What the chest holds need not be carried as well.
@@ -537,6 +606,20 @@ impl Keep {
         let mut left = self.counts.clone();
         let mut out = Vec::new();
         let mut firsts: Vec<&str> = Vec::new();
+        // (of each kind of seed, so many: the best stacks first)
+        let mut seeds_left: HashMap<String, i64> = HashMap::new();
+        let mut items: Vec<&Item> = world.items().collect();
+        items.sort_by_key(|i| (!i.is_seed(), -i.quality));
+        let seed_room: HashMap<i64, i64> = items
+            .iter()
+            .filter(|i| i.is_seed())
+            .map(|i| {
+                let allowance = seeds_left.entry(i.bare_id().to_string()).or_insert(SEEDS_KEPT_MOST.max(self.counts.get(i.bare_id()).copied().unwrap_or(0)));
+                let kept = (*allowance).min(i.stack);
+                *allowance -= kept;
+                (i.slot, i.stack - kept)
+            })
+            .collect();
         for item in world.items() {
             if junk(item) || !item.sellable() {
                 continue;
@@ -549,6 +632,11 @@ impl Keep {
             // (a skill book picked up is sold: nothing reads it)
             if item.bare_id().starts_with("Book") || item.bare_id().starts_with("SkillBook") || item.is_seed() && self.off_season.iter().any(|s| s == item.bare_id()) {
                 out.push((item.slot, item.stack));
+                continue;
+            }
+            // (beyond the seeds kept of a kind, the rest is sold: see `SEEDS_KEPT_MOST`)
+            if let Some(over) = seed_room.get(&item.slot).copied().filter(|n| *n > 0) {
+                out.push((item.slot, over));
                 continue;
             }
             if Keep::always(item) {
@@ -592,6 +680,11 @@ impl Keep {
     /// Is the item to be kept, rather than sold or given away?
     pub fn keeps(&self, item: &Item) -> bool {
         Keep::always(item) || self.counts.get(item.bare_id()).is_some_and(|n| *n > 0) || self.raccoons_want(item)
+    }
+
+    /// How many of this (bare id) are held back for something other than the jars and kegs.
+    pub fn held_for_others(&self, id: &str) -> i64 {
+        self.counts.get(id).copied().unwrap_or(0) - self.for_machines.get(id).copied().unwrap_or(0)
     }
 
     /// One of the raccoons' flavoured wants (the very flavour)?
@@ -741,6 +834,22 @@ mod tests {
         assert_eq!(keep.trash(&w), Vec::<i64>::new());
         let stored = keep.store_slots(&w, 36);
         assert!(stored.contains(&4) && !stored.contains(&0), "materials go to the chest, tools never: {stored:?}");
+    }
+
+    #[test]
+    fn produce_is_put_by_for_the_machines_with_a_chest() {
+        let data = GameData::default();
+        let progress = Progress::parse(&json!({}));
+        let w = World::parse(&json!({"player": {"backpack": 24}, "inventory": [
+            {"slot": 0, "id": "(O)254", "name": "Melon", "type": "object", "price": 250, "stack": 3, "category": -79},
+            {"slot": 1, "id": "(O)24", "name": "Parsnip", "type": "object", "price": 35, "stack": 5, "category": -75}
+        ]}));
+        let keep = Keep::build(&w, &data, &progress, true);
+        assert_eq!((keep.counts.get("254"), keep.for_machines.get("254")), (Some(&3), Some(&3)));
+        assert_eq!(keep.held_for_others("254"), 0, "the machines may take them all");
+        assert!(keep.sell(&w).is_empty(), "nothing shipped that a jar could take: {:?}", keep.sell(&w));
+        // without a chest there is nowhere to put them by: shipped as before
+        assert!(Keep::build(&w, &data, &progress, false).for_machines.is_empty());
     }
 
     #[test]

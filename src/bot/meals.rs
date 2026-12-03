@@ -4,6 +4,20 @@ use super::*;
 
 /// Seconds after ordering a meal before another may be ordered.
 const MEAL_SECONDS: f64 = 2.0;
+/// A food that heals less than this share of the farmer's health (one in so many) is weak: in a fight it is eaten
+/// only when the farmer is all but dead, and not often. (On the volcano's top floor twenty cranberries went down one
+/// after another, sixteen points of health each, the monsters' next blows taking it all back between bites.)
+const WEAK_SHARE: i64 = 5;
+/// The share of health below which a weak food is eaten with a monster near.
+const CRITICAL: f64 = 0.1;
+/// Seconds between two weak meals with a monster near.
+const WEAK_MEAL_SECONDS: f64 = 8.0;
+
+/// Health a food gives back: the game's own reckoning (energy is two and a half times its edibility, health nine
+/// twentieths of the energy).
+pub(super) fn heals(edibility: i64) -> i64 {
+    edibility * 5 / 2 * 9 / 20
+}
 
 /// A secret note.
 const SECRET_NOTE: &str = "(O)79";
@@ -66,11 +80,21 @@ impl Bot {
         // hurt: what heals most; only tired: what is least missed
         let rank = |i: &&Item| if hurt { (i.edibility, -i.price) } else { (i.edibility * 100 / i.price.max(1), 0) };
         // (dying, whatever the price: but what nothing waits for first, and the rest only when there is nothing else)
+        // (dying, the last resort is anything edible but what a quest or the raccoons wait for: a request's purple
+        // mushrooms were eaten in the Mines)
+        let racc = crate::tasks::home::raccoon::wants(&self.progress.extra);
+        let waited_for = |i: &Item| keep.for_quest(i) || racc.iter().any(|(r, _)| r.as_str() == i.bare_id() || r.split_once(':').is_some_and(|(_, of)| of == i.bare_id()));
         let food = match world.items().filter(edible).filter(|i| (dying || cheap(i)) && free(i)).max_by_key(rank) {
             Some(f) => f,
-            None if dying => world.items().filter(edible).max_by_key(rank)?,
+            None if dying => world.items().filter(edible).filter(|i| !waited_for(i)).max_by_key(rank).or_else(|| world.items().filter(edible).max_by_key(rank))?,
             None => return None,
         };
+        // a weak food in a fight is no answer to the blows: the fight goes on (or the climb turns back, hurt), and only
+        // a farmer all but dead takes a bite now and then
+        let fight = world.here.monsters.iter().any(|m| m.health > 0 && distance(p.pos(), (m.x, m.y)) <= MEAL_ROOM);
+        if fight && heals(food.edibility) * WEAK_SHARE < p.max_health && (health >= CRITICAL || self.now() - self.ate_at < WEAK_MEAL_SECONDS) {
+            return None;
+        }
         // (the first order only takes the food in hand; the second, with it held, is the meal: logged once)
         if p.slot == food.slot {
             self.ate_at = self.now();

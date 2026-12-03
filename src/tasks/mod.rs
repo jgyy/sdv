@@ -553,6 +553,37 @@ pub fn use_tool(slot: i64, at: Pos) -> Step {
     Step::act("use_tool", json!({"slot": slot, "x": at.0, "y": at.1}))
 }
 
+/// The bot's seconds a farmer already turned towards a monster that is coming waits before looking again (a
+/// health lost or a menu wakes the look sooner).
+pub const FACING_WAIT: f64 = 0.25;
+
+/// The way the game would turn the farmer from `from` to look at `to` (0 up, 1 right, 2 down, 3 left): the
+/// bridge's own rule (`Util.Facing`).
+pub fn facing(from: Pos, to: Pos) -> i64 {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    if dy.abs() >= dx.abs() {
+        if dy < 0 {
+            0
+        } else {
+            2
+        }
+    } else if dx > 0 {
+        1
+    } else {
+        3
+    }
+}
+
+/// Turn to a monster that is coming, or, already turned that way, wait for it. (A "face" sent at every look while
+/// it came had the game looked at after each of its updates, four hundred times in ten game minutes: the fights
+/// ran at a twentieth of the speed asked for.)
+pub fn face_monster(w: &crate::world::World, at: Pos) -> Step {
+    if w.player.facing == facing(w.player.pos(), at) {
+        return Step::Wait(FACING_WAIT);
+    }
+    Step::act("face", json!({"x": at.0, "y": at.1}))
+}
+
 /// The action button on a tile, holding the item in `slot` (or whatever is held).
 pub fn interact(at: Pos, slot: Option<i64>) -> Step {
     match slot {
@@ -600,7 +631,9 @@ pub fn make_way(w: &World, progress: &Progress, id: &str) -> Option<Step> {
         .filter(|i| i.kind == crate::world::ItemKind::Object && i.tool.is_none() && !i.is_seed() && !matches!(i.category, category::BAIT | category::TACKLE))
         .filter(|i| i.price > 0 && i.price * i.stack <= WAY_WORTH && !crate::plan::keep::CANNOT_TRASH.contains(&i.id.as_str()))
         .filter(|i| !progress.museum.is_missing(&i.id) && !progress.shipped.is_missing(&i.id))
-        .filter(|i| !quest.iter().any(|(q, _)| q == i.bare_id()) && !raccoons.iter().any(|(r, _)| r == i.bare_id() || i.matches_want(r)))
+        // (nor what the raccoons' flavoured goods are made of: purple mushrooms waiting for the dehydrator went to make
+        // way in the Mines, one at a time, and the request waited on)
+        .filter(|i| !quest.iter().any(|(q, _)| q == i.bare_id()) && !raccoons.iter().any(|(r, _)| r == i.bare_id() || i.matches_want(r) || r.split_once(':').is_some_and(|(_, of)| of == i.bare_id())))
         .min_by_key(|i| i.price * i.stack)?;
     crate::log_info!(crate::logging::Logger::new("sdvbot"), "the pack is full: the {} x{} makes way for {id}", cheap.name, cheap.stack);
     Some(Step::act("trash", json!({"slots": [cheap.slot]})))

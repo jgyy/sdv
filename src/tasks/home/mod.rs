@@ -6,6 +6,7 @@ pub mod arcade;
 pub mod huts;
 pub mod joja;
 pub mod lost;
+pub mod ponds;
 pub mod prize;
 pub mod raccoon;
 
