@@ -12,6 +12,7 @@ pub mod irrigation;
 pub mod keep;
 pub mod life;
 pub mod milestones;
+pub mod money;
 pub mod quests;
 pub mod speed;
 
@@ -441,8 +442,7 @@ pub fn morning(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>) -> Vec<Box<dyn
     if out.iter().any(|t| at_festival(t.as_ref()) || at_bookseller(t.as_ref()) || hunting(t.as_ref())) {
         out.retain(|t| t.name() != "a day in the desert" && t.name() != "a day on the island");
     }
-
-    out
+    money::morning(i, mem, farm, out)
 }
 
 /// Errands in town that lose nothing by waiting a few days, by how their names begin.
@@ -611,7 +611,7 @@ pub fn next_block(i: &Inputs, log: &mut DayLog, cap: Option<i64>) -> Option<(Box
     let w = i.world;
     // (seeds bought today go in before bed: the day's blocks end an hour sooner for them)
     let early = if farming::seeds_to_plant(w, i.data) { 100 } else { 0 };
-    if w.clock.time >= LAST_START - early || log.evening {
+    if w.clock.time >= LAST_START - early || log.evening || money::on(i.progress) {
         return None;
     }
     let mut keep = Keep::build(w, i.data, i.progress, i.storage.is_some());
@@ -802,7 +802,7 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
     // (and the ancient fruit to the seed makers alone while the field's seeds are short: see `farming::seeds_first`)
     let stocked = i.world.with_stored(i.storage);
     let mut first = crate::tasks::home::raccoon::machines_first(&i.progress.extra, &stocked);
-    first.extend(farming::seeds_first(&stocked, mem));
+    first.extend(money::seeds_for(i.progress, &stocked, mem));
     let machines = Box::new(
         Machines::new("Farm", Box::new(move |item| Keep::always(item) || museum.iter().any(|m| m == item.bare_id()) || keep.held_for_others(item.bare_id()) >= item.stack))
             .refilling(Box::new(move |item| {
@@ -853,6 +853,9 @@ fn tend_machines(i: &Inputs, mem: &Memory, keep: &Keep) -> Option<Box<dyn Task>>
 
 /// The evening: tend the machines again, ship (and store what crowds the backpack), bed.
 pub fn evening(i: &Inputs, mem: &Memory) -> Vec<Box<dyn Task>> {
+    if let Some(tasks) = money::evening(i, mem) {
+        return tasks;
+    }
     let mut keep = Keep::build(i.world, i.data, i.progress, i.storage.is_some());
     let mut out: Vec<Box<dyn Task>> = Vec::new();
     // (a furnace fed twice a day makes two bars; but not begun late: the round of thirty machines is an hour and more,

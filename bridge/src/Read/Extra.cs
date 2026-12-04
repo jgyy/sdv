@@ -31,6 +31,8 @@ namespace SdvBotBridge
                 }
             }
             Part("pets", () => Pets(p));
+            // where the machines stand (the farm, its sheds, the cellar, the greenhouse) and how many are ready
+            Part("works", () => Works.Report());
             // what lies in the Lost and Found at the mayor's (tools thrown away come back there)
             Part("lost_found", () => new JArray(p.team.returnedDonations.Where(i => i != null).Select(i => new JObject { ["id"] = i.QualifiedItemId, ["name"] = i.Name, ["tool"] = i is Tool })));
             Part("children", () => Children(p));

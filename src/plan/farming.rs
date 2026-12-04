@@ -197,12 +197,13 @@ const ANCIENT_GLASS: i64 = 60;
 
 /// The field sown with ancient fruit from spring to the end of summer (it bears every week from four weeks on, until
 /// the winter kills it): the seeds beyond what the greenhouse's bed takes, a day's sowing at a time.
-pub fn ancient_field(world: &World, storage: Option<&crate::world::Storage>, mem: &Memory) -> Option<Box<dyn Task>> {
+pub fn ancient_field(world: &World, storage: Option<&crate::world::Storage>, mem: &Memory, all: bool) -> Option<Box<dyn Task>> {
     let season = world.clock.season;
     if !matches!(season, crate::world::Season::Spring | crate::world::Season::Summer) {
         return None;
     }
-    let seeds = world.with_stored(storage).count(ANCIENT_SEED) - ANCIENT_GLASS;
+    // (every seed, with gold alone left to grow: the greenhouse's bed has long been full)
+    let seeds = world.with_stored(storage).count(ANCIENT_SEED) - if all { 0 } else { ANCIENT_GLASS };
     let free = mem.recall(FREE_TILES)[1].as_i64().unwrap_or(0);
     let n = seeds.min(free).min(SOWN_A_DAY as i64);
     if n <= 0 || world.count(ANCIENT_SEED) >= n {

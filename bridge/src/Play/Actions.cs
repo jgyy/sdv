@@ -56,6 +56,8 @@ namespace SdvBotBridge
                 case "animal_doors": return Livestock.OpenDoors();
                 case "feed": return Livestock.Feed();
                 case "pond_empty": return Livestock.EmptyPond(body);
+                case "tend": return Works.Tend(body);
+                case "set_down": return body["till"] != null ? Works.Till(body) : Works.SetDown(body);
                 case "pet": return Livestock.Pet(body);
                 case "mount": return Livestock.Mount();
                 case "dismount": return Livestock.Dismount();

@@ -286,6 +286,8 @@ namespace SdvBotBridge
                     return Snapshot.State();
                 case "/chests":
                     return Snapshot.Chests();
+                case "/works":
+                    return Works.Report();
                 case "/find":
                     return Context.IsWorldReady ? Extra.Find(req.Query("name")) : Util.Error("no save is loaded");
                 case "/animals":

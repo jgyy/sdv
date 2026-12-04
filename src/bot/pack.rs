@@ -10,7 +10,7 @@ impl Bot {
     /// The fetch that packs for the errands waiting, when the farmer is on the farm and the chest holds something they
     /// want that there is room for.
     pub(super) fn pack(&mut self, world: &World) -> Option<Box<dyn Task>> {
-        if self.daylog.evening || !matches!(world.player.location.as_str(), "Farm" | "FarmHouse") {
+        if self.daylog.evening || !matches!(world.player.location.as_str(), "Farm" | "FarmHouse") || crate::plan::money::on(&self.progress) {
             return None;
         }
         // the journal's errands first: with room for only some, theirs are taken
@@ -483,7 +483,7 @@ impl Bot {
     /// A villager close by who still wants today's talk: a word with them before the task goes on.
     pub(super) fn chat_on_the_way(&mut self, world: &World) {
         let Some(task) = self.current.as_ref() else { return };
-        if pressed(task.as_ref(), world.clock.time) {
+        if pressed(task.as_ref(), world.clock.time) || crate::plan::money::on(&self.progress) {
             return;
         }
         let near = |b: &crate::world::Being| b.villager && crate::world::map::distance((b.x, b.y), world.player.pos()) <= crate::tasks::social::PASSING;
@@ -534,7 +534,7 @@ impl Bot {
     /// hour; and what is picked up is food, a gift or a first of its kind to ship.
     pub(super) fn forage_on_the_way(&mut self, world: &World) {
         let Some(task) = self.current.as_ref() else { return };
-        if pressed(task.as_ref(), world.clock.time) {
+        if pressed(task.as_ref(), world.clock.time) || crate::plan::money::on(&self.progress) {
             return;
         }
         let name = task.name();

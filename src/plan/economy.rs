@@ -224,7 +224,7 @@ pub fn errands(world: &World, data: &GameData, progress: &Progress, storage: Opt
     out.extend(wood_stock(world, storage));
     out.extend(more_machines(world, data, progress, storage, mem, farm, spoken));
     // (the ancient fruit first: it stands into the fall and bears every week; the starfruit fills what is left)
-    out.extend(crate::plan::farming::ancient_field(world, storage, mem));
+    out.extend(crate::plan::farming::ancient_field(world, storage, mem, crate::plan::money::on(progress)));
     out.extend(crate::plan::farming::starfruit_field(world, storage, mem));
     out
 }

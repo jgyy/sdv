@@ -22,7 +22,7 @@ pub(super) struct Journal {
 impl Bot {
     /// Read the journal's "!" (rewards and news) when it shows, and look for quests that have come within reach.
     pub(super) fn journal_news(&mut self, world: &World) -> Option<Step> {
-        if !world.free() || !world.fishing.phase.is_empty() || self.day != world.clock.day_number() {
+        if !world.free() || !world.fishing.phase.is_empty() || self.day != world.clock.day_number() || crate::plan::money::on(&self.progress) {
             return None;
         }
         let now = self.now();

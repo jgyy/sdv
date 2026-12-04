@@ -122,6 +122,11 @@ pub enum Command {
     Blocks,
     /// What would be bought at Pierre's: today, or on another day with another purse and plot
     Seeds(SeedsArgs),
+    /// How a hall of machines (the cellar, a shed) would be laid out, from the running game's map
+    Hall {
+        /// The hall's location (`Cellar`, or a shed's own name as `status` lists it)
+        location: String,
+    },
 }
 
 /// `sdvbot route`: what to simulate (nothing: every pair of the usual stops).
@@ -323,6 +328,36 @@ fn gifts(a: &Args) -> i32 {
     }
 }
 
+/// `sdvbot hall LOCATION`: the hall's plan drawn on its map (`M` a free machine tile, `m` one taken, `:` a lane).
+fn hall(a: &Args, location: &str) -> i32 {
+    let mut game = Client::new(&a.host, a.port, 15.0);
+    let grid = match game.map(location) {
+        Ok(raw) => crate::world::Grid::parse(&raw),
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let Some(plan) = crate::tasks::works::layout::layout(&grid) else {
+        eprintln!("{location} has no way in to lay a hall out from");
+        return 1;
+    };
+    let free = plan.machines.iter().filter(|m| grid.passable(m.0, m.1)).count();
+    println!("{location}: {} machine tiles ({free} free), {} lane tiles, the way in at {:?}", plan.machines.len(), plan.lanes.len(), plan.entry);
+    for y in 0..grid.h {
+        let row: String = (0..grid.w)
+            .map(|x| match (plan.machines.contains(&(x, y)), plan.lanes.contains(&(x, y))) {
+                (true, _) if grid.passable(x, y) => 'M',
+                (true, _) => 'm',
+                (_, true) => ':',
+                _ => grid.at(x, y).to_char(),
+            })
+            .collect();
+        println!("{y:3} {row}");
+    }
+    0
+}
+
 /// The activity blocks the planner would weigh now, from the running game: each with its value an hour, hours and
 /// window, best first (with the season's settings from `season.json` when the log directory holds one).
 fn blocks(a: &Args) -> i32 {
@@ -511,6 +546,7 @@ pub fn main(argv: Vec<String>) -> i32 {
         Command::Achievements => achievements(&a),
         Command::Blocks => blocks(&a),
         Command::Seeds(day) => seeds(&a, &day),
+        Command::Hall { location } => hall(&a, &location),
         Command::Run => play(&a),
     }
 }

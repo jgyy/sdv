@@ -80,6 +80,63 @@ fn isle_field(all: &World, w: &World, mem: &crate::tasks::Memory) -> Option<(i64
     (seeds > 0 || planted > 0).then_some((seeds, sprinklers + craft, craft))
 }
 
+/// The island's beds of ancient fruit in the money phase: (the bed, where its plants standing are noted, where its
+/// sprinklers standing are).
+pub const MONEY_BEDS: [(crate::tasks::town::glass::Bed, &str, &str); 3] = [
+    (crate::tasks::town::glass::ISLE_ANCIENT, ISLE_FIELD_PLANTS, ISLE_FIELD_SPRINKLERS),
+    (crate::tasks::town::glass::ISLE_NORTH, "isle_north_plants", "isle_north_sprinklers"),
+    (crate::tasks::town::glass::ISLE_SOUTH, "isle_south_plants", "isle_south_sprinklers"),
+];
+
+/// The tiles of a bed that take a plant.
+pub fn bed_tiles(bed: &crate::tasks::town::glass::Bed) -> i64 {
+    let (x0, y0, x1, y1) = bed.rect;
+    (x1 - x0 + 1) * (y1 - y0 + 1) - bed.sprinklers.len() as i64
+}
+
+/// The island's day in the money phase: its beds of ancient fruit reaped, and sown where bare while there is seed for
+/// them; every seventh day, and every day while a bed still has room for the seed in stock.
+fn money_trip(w: &World, all: &World, progress: &Progress, keep: &crate::plan::keep::Keep, mem: &crate::tasks::Memory) -> Option<Box<dyn Task>> {
+    use crate::tasks::town::glass::{Glass, SPRINKLER};
+    if w.player.money < ISLE_FIELD_RICH || w.tool(crate::world::Tool::Hoe).is_none() {
+        return None;
+    }
+    let noted = |key: &str| mem.recall(key).as_i64().unwrap_or(0);
+    // (each bed's note counts every plant of the crop on the island)
+    let standing = MONEY_BEDS.iter().map(|(_, plants, _)| noted(plants)).max().unwrap_or(0);
+    let room = (MONEY_BEDS.iter().map(|(bed, _, _)| bed_tiles(bed)).sum::<i64>() - standing).max(0);
+    let seeds = all.count(crate::plan::keep::ANCIENT_SEEDS).min(room);
+    let short: i64 = MONEY_BEDS.iter().map(|(bed, _, standing)| (bed.sprinklers.len() as i64 - noted(standing)).max(0)).sum();
+    let last = mem.recall(crate::plan::money::ISLE_DAY).as_i64().unwrap_or(0);
+    // (gone to when its crop is ripe: four fifths of it, or some of it for three days; and to sow it)
+    let works = &progress.extra.works;
+    let (ripe, crops) = (works.ripe.get("IslandWest").copied().unwrap_or(0), works.crops.get("IslandWest").copied().unwrap_or(0));
+    let since = w.clock.days_played - last;
+    let due = ripe > 0 && (ripe * 5 >= crops * 4 || since >= 3) || since >= crate::plan::money::ISLE_EVERY * 2 || last > w.clock.days_played;
+    if !due && (seeds <= 0 || since < 1) {
+        return None;
+    }
+    let mut before: Vec<Box<dyn Task>> = vec![Box::new(Tidy::with_room(keep.clone(), ROOM))];
+    let sprinklers = all.count(SPRINKLER).min(short);
+    let craft = (short - sprinklers).min([("336", 1), ("337", 1), ("787", 1)].iter().map(|(id, n)| all.count(id) / n).min().unwrap_or(0)).max(0);
+    if craft > 0 {
+        let r = [("336", craft), ("337", craft), ("787", craft)].iter().map(|(id, n)| (id.to_string(), *n)).collect();
+        before.push(crate::plan::milestones::fetching(r, Box::new(crate::tasks::craft::Craft::new("Iridium Sprinkler", false, craft))));
+    }
+    let mut take = vec![(crate::plan::keep::ANCIENT_SEEDS.to_string(), seeds)];
+    if sprinklers > 0 {
+        take.push((crate::world::item::bare(SPRINKLER).to_string(), sprinklers));
+    }
+    if all.count(FARM_TOTEM) > 0 && w.count(FARM_TOTEM) == 0 {
+        take.push((FARM_TOTEM.to_string(), 1));
+    }
+    before.push(Box::new(Fetch::optional(take)));
+    let jobs: Vec<(Box<dyn Task>, i64)> =
+        MONEY_BEDS.iter().map(|(bed, plants, standing)| (Box::new(Glass::tend(*bed).noting(plants).noting_sprinklers(standing)) as Box<dyn Task>, LEAVE_BY)).collect();
+    let opens = if progress.has("willyHours") || w.player.flags.iter().any(|f| f == "willyHours") { 800 } else { 900 };
+    Some(Box::new(Trip::new(before, jobs).opening(opens)))
+}
+
 /// Days the sown starfruit is looked after.
 const STAR_DAYS: i64 = 30;
 /// With the walnuts and parrots done, the island is gone to one day in three (the desert has the day after, the town the third).
@@ -364,6 +421,10 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
         || crate::data::calendar::big_festival(clock).is_some()
     {
         return None;
+    }
+    // (with gold alone left to play for: the island's field of ancient fruit, once a week, and nothing else)
+    if crate::plan::money::on(progress) {
+        return money_trip(w, all, progress, keep, mem);
     }
     // (not on a day the Legend bites: a wet day of spring is the mountain lake's)
     if crate::plan::goals::legend_day(w, progress) {

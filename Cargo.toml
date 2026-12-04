@@ -6,6 +6,7 @@ description = "A bot that plays Stardew Valley around the clock, aiming for 100%
 license = "MIT"
 readme = "README.md"
 default-run = "sdvbot"
+autotests = false
 
 [lib]
 name = "sdvbot"
@@ -17,7 +18,7 @@ path = "src/main.rs"
 
 [[test]]
 name = "all"
-path = "tests/all/main.rs"
+path = "tests/main.rs"
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

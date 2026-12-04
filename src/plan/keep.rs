@@ -515,7 +515,7 @@ impl Keep {
             // panel's order, went into the bin the same evening as seed out of season)
             .filter(|i| {
                 i.is_seed()
-                    && !TUB_SEEDS.contains(&i.bare_id())
+                    && !TUB_SEEDS.contains(&i.bare_id()) && i.bare_id() != ANCIENT_SEEDS
                     && !(matches!(i.bare_id(), "831" | "833") && crate::plan::goals::panel::wanted(progress))
                     // (nor a dish's seeds for the island, any season's: the boat's melon seeds went to the bin in winter)
                     && !crate::tasks::town::glass::SALAD_BEDS.iter().any(|b| bare(b.seed) == i.bare_id() && crate::plan::goals::kitchen::unmade_takes(data, progress, b.crop))
@@ -549,6 +549,7 @@ impl Keep {
                 counts.insert(id, had + n);
             }
         }
+        crate::plan::money::keep(&mut counts, &mut for_machines, progress);
         Keep {
             counts,
             food,

@@ -31,6 +31,96 @@ pub struct Extra {
     /// the farmer's children
     #[serde(deserialize_with = "lenient::list")]
     pub children: Vec<Child>,
+    /// where the farm's machines stand, and how many are ready
+    #[serde(deserialize_with = "lenient::nested")]
+    pub works: Works,
+}
+
+/// The farm's places for machines, as the bridge counts them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Works {
+    /// the farm itself, Robin's sheds, the cellar and the greenhouse
+    #[serde(deserialize_with = "lenient::list")]
+    pub halls: Vec<Hall>,
+    /// Robin is building or enlarging something
+    #[serde(deserialize_with = "lenient::flag")]
+    pub robin_busy: bool,
+    /// crops standing, by location (the farm, the greenhouse, the island's farm)
+    #[serde(deserialize_with = "lenient::ints")]
+    pub crops: std::collections::HashMap<String, i64>,
+    /// ... and those of them ripe
+    #[serde(deserialize_with = "lenient::ints")]
+    pub ripe: std::collections::HashMap<String, i64>,
+    /// things lying on the farm to be picked up (the pigs' truffles)
+    #[serde(deserialize_with = "lenient::int")]
+    pub forage: i64,
+}
+
+/// One place with machines, or room for them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hall {
+    /// the location's name
+    #[serde(deserialize_with = "lenient::text")]
+    pub location: String,
+    /// the kind of building it is the inside of ("Shed", "Big Shed"; empty for the farm, the cellar, the greenhouse)
+    #[serde(deserialize_with = "lenient::text")]
+    pub building: String,
+    /// that building's corner on the farm
+    #[serde(deserialize_with = "lenient::int")]
+    pub x: i64,
+    /// that building's corner on the farm
+    #[serde(deserialize_with = "lenient::int")]
+    pub y: i64,
+    /// days until Robin is done with it
+    #[serde(deserialize_with = "lenient::int")]
+    pub days: i64,
+    /// its machines, by kind
+    #[serde(deserialize_with = "lenient::entries")]
+    pub machines: Vec<(String, Machines)>,
+}
+
+/// The machines of one kind in a place.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Machines {
+    /// how many stand there
+    #[serde(deserialize_with = "lenient::int")]
+    pub n: i64,
+    /// with something ready to take
+    #[serde(deserialize_with = "lenient::int")]
+    pub ready: i64,
+    /// standing empty
+    #[serde(deserialize_with = "lenient::int")]
+    pub empty: i64,
+    /// game minutes until the next one is ready (-1: none is working)
+    #[serde(deserialize_with = "lenient::int")]
+    pub soonest: i64,
+}
+
+impl Works {
+    /// The hall at a location, if the bridge reported it.
+    pub fn hall(&self, location: &str) -> Option<&Hall> {
+        self.halls.iter().find(|h| h.location == location)
+    }
+
+    /// (standing, ready, empty) machines of a kind, everywhere.
+    pub fn count(&self, kind: &str) -> (i64, i64, i64) {
+        self.halls.iter().flat_map(|h| h.machines.iter()).filter(|(name, _)| name == kind).fold((0, 0, 0), |a, (_, m)| (a.0 + m.n, a.1 + m.ready, a.2 + m.empty))
+    }
+}
+
+impl Hall {
+    /// (standing, ready, empty) machines of a kind here.
+    pub fn count(&self, kind: &str) -> (i64, i64, i64) {
+        self.machines.iter().filter(|(name, _)| name == kind).fold((0, 0, 0), |a, (_, m)| (a.0 + m.n, a.1 + m.ready, a.2 + m.empty))
+    }
+
+    /// Every machine standing here.
+    pub fn standing(&self) -> i64 {
+        self.machines.iter().map(|(_, m)| m.n).sum()
+    }
 }
 
 /// Joja's membership, its projects in the old Community Center's place, and the movie theater.

@@ -73,6 +73,17 @@ pub const ISLE_SPRINKLERS: [Pos; 12] = [(70, 51), (75, 51), (80, 51), (85, 51), 
 /// The island farm's field of ancient fruit.
 pub const ISLE_ANCIENT: Bed =
     Bed { place: "IslandWest", by: "IslandWest", rect: (68, 49, 97, 58), sprinklers: &ISLE_SPRINKLERS, seed: "(O)499", crop: "454", what: "the island's field of ancient fruit" };
+/// The rows above that field, the pineapples' bed among them, once gold is all the farm grows: six sprinklers (the
+/// pineapples' two are of them) water five rows of twenty-eight.
+pub const ISLE_NORTH_SPRINKLERS: [Pos; 6] = [(73, 46), (78, 46), (83, 46), (88, 46), (93, 46), (98, 46)];
+/// The island farm's upper rows, of ancient fruit.
+pub const ISLE_NORTH: Bed =
+    Bed { place: "IslandWest", by: "IslandWest", rect: (71, 44, 98, 48), sprinklers: &ISLE_NORTH_SPRINKLERS, seed: "(O)499", crop: "454", what: "the island's upper rows of ancient fruit" };
+/// The rows below the field: seven sprinklers water five rows of thirty-five.
+pub const ISLE_SOUTH_SPRINKLERS: [Pos; 7] = [(65, 61), (70, 61), (75, 61), (80, 61), (85, 61), (90, 61), (95, 61)];
+/// The island farm's lower rows, of ancient fruit.
+pub const ISLE_SOUTH: Bed =
+    Bed { place: "IslandWest", by: "IslandWest", rect: (63, 59, 97, 63), sprinklers: &ISLE_SOUTH_SPRINKLERS, seed: "(O)499", crop: "454", what: "the island's lower rows of ancient fruit" };
 /// The greenhouse bed's lower five rows (its three lower sprinklers water them), of strawberries: grown out of their
 /// spring for the raccoons' dried strawberries, the bin and "Polyculture" (an Egg Festival's packets lay in a chest).
 pub const BERRY_SPRINKLERS: [Pos; 3] = [(6, 17), (11, 17), (15, 17)];

@@ -46,6 +46,11 @@ struct Chest {
     items: Vec<Item>,
 }
 
+/// Slots of a chest.
+const CHEST_SLOTS: usize = 36;
+/// The most of a thing in one slot.
+const STACK: i64 = 999;
+
 impl Storage {
     /// The chests standing on the farm, as `/chests` sends them (`None`: there is none).
     pub fn parse(v: &Value) -> Option<Storage> {
@@ -74,12 +79,24 @@ impl Storage {
 
     /// Where each of these backpack slots is best put away: with its own kind (so they stack), else in the chest with
     /// the most room. One entry a chest: (chest, slots).
+    /// (With its own kind only where the stack there takes it whole; and never to a chest already full. Five trinkets,
+    /// which do not stack, were sent day after day to the full chest that held a sixth: nothing of them went in, they
+    /// were the first things every tidying chose, and the pack stayed full with a hundred slots free in the chests.)
     pub fn put_away(&self, world: &World, slots: &[i64]) -> Vec<(Pos, Vec<i64>)> {
         let mut out: Vec<(Pos, Vec<i64>)> = Vec::new();
+        let mut used: Vec<(Pos, usize)> = self.chests.iter().map(|c| (*c, self.used(*c))).collect();
         for &slot in slots {
             let Some(item) = world.items().find(|i| i.slot == slot) else { continue };
-            let stacks = self.items.iter().zip(&self.homes).find(|(i, _)| i.id == item.id && i.quality == item.quality).map(|(_, h)| *h);
-            let at = stacks.unwrap_or_else(|| self.roomiest());
+            let stacking = item.id.starts_with("(O)") || item.id.starts_with("(BC)");
+            let stacks = self.items.iter().zip(&self.homes).find(|(i, _)| stacking && i.id == item.id && i.quality == item.quality && i.stack + item.stack <= STACK).map(|(_, h)| *h);
+            let at = match stacks {
+                Some(at) => at,
+                None => {
+                    let Some(free) = used.iter_mut().filter(|(_, n)| *n < CHEST_SLOTS).min_by_key(|(_, n)| *n) else { continue };
+                    free.1 += 1;
+                    free.0
+                }
+            };
             match out.iter_mut().find(|(c, _)| *c == at) {
                 Some((_, v)) => v.push(slot),
                 None => out.push((at, vec![slot])),
