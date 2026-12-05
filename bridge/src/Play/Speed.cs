@@ -321,7 +321,8 @@ namespace SdvBotBridge
         /// from here.</summary>
         private static bool Safe()
         {
-            if (!Context.IsWorldReady || Game1.player == null || Game1.currentLocation == null)
+            // (an action being acted out is watched: at the game's own pace)
+            if (Show.Busy || !Context.IsWorldReady || Game1.player == null || Game1.currentLocation == null)
                 return false;
             var menu = Game1.activeClickableMenu;
             bool night = menu is SaveGameMenu || menu is ShippingMenu || menu is LevelUpMenu;

@@ -558,7 +558,7 @@ impl Supervisor {
                 return Ok(());
             }
             self.ensure_game()?;
-            let settings = serde_json::json!({"pause_when_unfocused": false, "volume": 1.0, "speed": self.bot.args.speed, "farm_speed": self.bot.args.farm_speed, "fps": self.bot.args.fps});
+            let settings = serde_json::json!({"pause_when_unfocused": false, "volume": 1.0, "speed": self.bot.args.speed, "farm_speed": self.bot.args.farm_speed, "fps": self.bot.args.fps, "human": self.bot.args.human});
             let _ = self.bot.game.borrow_mut().act(&crate::client::Action::new("configure", settings));
             match self.bot.run(left) {
                 Ok(()) => return Ok(()),

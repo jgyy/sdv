@@ -28,6 +28,10 @@ pub const DEFAULT_PORT: u16 = 15540;
 /// microseconds). The bot's `slow:` log lines say where a long look went.
 pub static WAITED: std::sync::Mutex<(u64, u64, String, u64)> = std::sync::Mutex::new((0, 0, String::new(), 0));
 
+/// Microseconds the bridge spent acting out actions to be watched, since last read: time passed on purpose, left out of
+/// what `slow:` lines count.
+pub static SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The game (or the bridge inside it) is not answering.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("{0}")]
@@ -94,6 +98,9 @@ pub struct Answer {
     /// the game's frame counter
     #[serde(deserialize_with = "base::lenient::int_opt")]
     pub tick: Option<i64>,
+    /// milliseconds the action took to be acted out for whoever watches (none: it was not)
+    #[serde(deserialize_with = "base::lenient::int_opt")]
+    pub shown_ms: Option<i64>,
     /// the rod and the minigame after the action (a press of the rod answers with the minigame's next frame)
     #[serde(deserialize_with = "base::lenient::opt")]
     pub fishing: Option<crate::world::Fishing>,
@@ -249,8 +256,13 @@ impl Client {
         let data = body.map(|b| b.to_string().into_bytes());
         let began = std::time::Instant::now();
         let answer = self.exchange(path, data.as_deref());
+        let elapsed = began.elapsed().as_micros() as u64;
+        let parsed = answer.as_ref().ok().map(|(_, raw)| serde_json::from_slice::<Value>(raw));
+        // (the show before an action is not the game being slow to answer)
+        let shown = parsed.as_ref().and_then(|p| p.as_ref().ok()).and_then(|v| Answer::of(v).shown_ms).map_or(0, |ms| (ms.max(0) as u64 * 1000).min(elapsed));
+        SHOWN.fetch_add(shown, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut waited) = WAITED.lock() {
-            let micros = began.elapsed().as_micros() as u64;
+            let micros = elapsed - shown;
             waited.0 += micros;
             waited.1 += 1;
             if micros > waited.3 {
@@ -259,7 +271,7 @@ impl Client {
             }
         }
         let (code, raw) = answer?;
-        let parsed = serde_json::from_slice::<Value>(&raw);
+        let parsed = parsed.unwrap_or_else(|| serde_json::from_slice::<Value>(&raw));
         if code >= 400 {
             // the bridge reports refused actions as 4xx/5xx with a JSON body
             let mut out = match parsed {

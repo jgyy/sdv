@@ -10,6 +10,9 @@
 // thinking, it does not run ahead. So the bot's waits are game time, whatever the speed, and the pulse (the count
 // of that time) is the clock the bot keeps.
 //
+// An action the bot wants watched is acted out first, with a mouse pointer and the game's own menus (see Show): its
+// request is taken up at once and answered when the show is over.
+//
 // The ping (GET /) also says which build of the bridge this is (a hash of the DLL it was loaded from) and which mods
 // SMAPI loaded, so the bot can tell a game running an old bridge, or another mod that plays by itself, and restart it.
 
@@ -70,6 +73,11 @@ namespace SdvBotBridge
         internal bool Waiting => parked.Count > 0;
         /// <summary>The bot spoke a moment ago (its next word is worth waiting for).</summary>
         internal bool Talking => heard.ElapsedMilliseconds < 100;
+        /// <summary>A request was taken up within this many milliseconds.</summary>
+        internal bool HeardWithin(int ms) => heard.ElapsedMilliseconds < ms;
+
+        /// <summary>A request whose show is over: answered after this update, as any action.</summary>
+        internal void Deliver(Request req) => applied.Add(req);
 
         public override void Entry(IModHelper helper)
         {
@@ -94,6 +102,7 @@ namespace SdvBotBridge
             Speed.Set(Config.Speed);
             helper.Events.GameLoop.UpdateTicking += OnUpdateTicking;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
+            helper.Events.Display.RenderedStep += Pointer.Draw;
             helper.Events.GameLoop.SaveLoaded += (s, e) => Settings.Apply(Config);
             // every place's map as its unlocks have left it, from the first morning on: the game applies them only
             // as the farmer walks in, so after a load the statue before the witch's cave stood again on the map,
@@ -124,6 +133,7 @@ namespace SdvBotBridge
             {
                 Settings.Apply(Config);
                 Speed.Frame(Config.FrameRate);
+                Pointer.Patch(harmony);
             };
             server = new Server(Config.Host, Config.Port, incoming, Arrived, Monitor);
             server.Start();
@@ -149,6 +159,7 @@ namespace SdvBotBridge
                 After();
             InTick = false;
             Watch.Frame();
+            Pointer.Settle();
             // after the frame's own updates, so this has the last word on what is heard
             Settings.Follow(!Config.MuteWhenUnfocused || Game1.game1.IsActive);
         }
@@ -159,6 +170,7 @@ namespace SdvBotBridge
             Fishing.BeforeFrame();
             Speed.SkipWarpFade();
             Speed.PassThroughVillagers();
+            Show.Tick();
             while (incoming.TryDequeue(out var req))
                 Take(req);
         }
@@ -182,6 +194,8 @@ namespace SdvBotBridge
             Requests++;
             if (req.Method == "POST" && req.Path == "/act")
             {
+                if (Show.Begin(req))
+                    return;
                 long began = Stopwatch.GetTimestamp();
                 try
                 {
@@ -270,6 +284,7 @@ namespace SdvBotBridge
                         ["farm_speed"] = Speed.FarmFactor,
                         ["speed_now"] = Speed.LastFrame,
                         ["fps"] = Speed.Fps,
+                        ["human"] = Pointer.On,
                         ["update_us"] = Math.Round(Speed.UpdateMicros),
                         ["spent"] = new JObject { ["update"] = Math.Round(Speed.MsUpdate), ["serve"] = Math.Round(Speed.MsServe), ["wait"] = Math.Round(Speed.MsWait), ["frames"] = Speed.Frames, ["extra"] = Speed.Extra, ["requests"] = Requests },
                         ["by"] = new JObject(By.Select(kv => new JProperty(kv.Key, new JArray((long)kv.Value[0], Math.Round(kv.Value[1], 1))))),

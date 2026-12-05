@@ -26,13 +26,13 @@ namespace SdvBotBridge
 
         /// <summary>Is this a machine the works tend: a big craftable with the game's machine data (a cask keeps its
         /// own rules and is left alone).</summary>
-        private static bool Machine(SObject o)
+        internal static bool Machine(SObject o)
         {
             return o != null && o.bigCraftable.Value && !(o is Cask) && !(o is Chest) && o.GetMachineData() != null;
         }
 
         /// <summary>The tiles around the farmer, nearest rows first.</summary>
-        private static IEnumerable<Vector2> Around()
+        internal static IEnumerable<Vector2> Around()
         {
             var at = P.TilePoint;
             for (int dy = -1; dy <= 1; dy++)
@@ -57,7 +57,7 @@ namespace SdvBotBridge
 
         /// <summary>The first slot holding this item (the plainest of it first: what a machine makes of a gold-starred
         /// fruit is what it makes of a plain one).</summary>
-        private static int SlotOf(string id)
+        internal static int SlotOf(string id)
         {
             int best = -1;
             for (int i = 0; i < P.Items.Count && i < P.MaxItems; i++)

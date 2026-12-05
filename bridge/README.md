@@ -24,17 +24,34 @@ happen once a frame. The game runs at normal speed with no world loaded, with a 
 charges or a bite waits to be hooked, and with a monster within 6 tiles (never while eating: a meal does not end at normal speed); extra updates stop for the frame after 13 ms, and turn
 themselves off after repeated errors. `config.json`'s `Speed` (default 1) applies until the bot says otherwise.
 
+## Being watched
+
+`configure {"human": true}` (the bot's default; `--no-human` leaves it off) has actions acted out before they are done
+(`src/Play/Mouse/`):
+
+- **The pointer** (`Pointer`) glides along a slightly curved way, and shows each click as a ring with a little mouse
+  beside it (left or right button), and what is being dragged under it. The game is told the mouse is there (the
+  position only, never a button), so its own highlights and tooltips follow. A click of your real mouse takes over; the
+  pointer is back once it has been still for three seconds.
+- **Menus** are the game's own, opened for what is done with items: the backpack (equip, trash, bait, a thing picked
+  from below the toolbar), the crafting or cooking page, a chest, the shipping bin, the elevator, the journal, the Help
+  Wanted board. On menus already up (dialogue, shops, the geode anvil ...) the pointer goes to the button and clicks.
+- **The action itself** is unchanged: it runs through the same code, with the same checks and answer, plus `shown_ms`.
+  The request is answered when the show is over (eight seconds at most; past that the rest is done at once).
+- **No show** where the bot reacts to the frame (hooking and the fishing minigame, swings with a monster within 5
+  tiles), where the farmer cannot move, and for walking.
+
 ## Sources
 
 `src/ModEntry.cs` (the entry point, the request queue), `src/Server.cs` (HTTP), `src/Util.cs`; `src/Read/` what the
 bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it does (`Actions`, `Menus`, `Fishing`,
-`Speed`).
+`Speed`); `src/Play/Mouse/` how it is acted out (`Pointer`, `Show`, `Scenes`).
 
 ## Endpoints
 
 | Request | Answer |
 |---|---|
-| `GET /` | `{ok, bridge, version, build, game, tick, ready, speed, speed_now, mods}`: `build` is a hash of the DLL this bridge was loaded from, `mods` the ids of every mod SMAPI loaded, `speed_now` the updates run last frame |
+| `GET /` | `{ok, bridge, version, build, game, tick, ready, speed, speed_now, human, mods}`: `build` is a hash of the DLL this bridge was loaded from, `mods` the ids of every mod SMAPI loaded, `speed_now` the updates run last frame |
 | `GET /state` | `tick`, `ready`, `title`, `saves`, `time`, `player`, `inventory`, `menu`, `event`, `fishing`, `here` |
 | `GET /map?location=Name` | `tiles` (one character a tile, see `src/world/map.rs`), `dig`, `refill` (tiles the watering can fills at), `warps`, `doors`, `actions`, `spots` |
 | `GET /graph` | every location's exits (warps and doors), for routing |
@@ -73,6 +90,6 @@ bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it doe
 | `museum_donate`, `museum_rewards` | | the museum's donation spots, its reward chest |
 | `crack_geode` | `slot` | Clint's geode screen: the geode onto the anvil, by the screen's own clicks |
 | `bundle_deposit` | | an open bundle note: `Bundle.tryToDepositThisItem`, the Vault's purchase button |
-| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type, male` (male unless `male` is false) / `pause_when_unfocused, volume, speed` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
+| `load_save`, `new_game`, `configure` | `name` / `name, farm, favorite, farm_type, male` (male unless `male` is false) / `pause_when_unfocused, volume, speed, human` | `SaveGame.Load`, `TitleMenu.createdNewCharacter` |
 
 Every action checks what a player could do at that moment (in reach, not busy, a shop open) and refuses otherwise.

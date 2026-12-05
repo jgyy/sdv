@@ -222,6 +222,7 @@ impl Stalls {
     /// waiting for the game's answers (the rest was the bot's own thinking).
     pub fn took(&mut self, secs: f64) {
         self.again = 0;
+        let secs = secs - crate::client::SHOWN.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6;
         let Ok(mut waited) = crate::client::WAITED.lock() else { return };
         let (micros, requests, slowest, worst) = std::mem::take(&mut *waited);
         let (asked, worst_secs) = (micros as f64 / 1e6, worst as f64 / 1e6);

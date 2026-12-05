@@ -65,10 +65,15 @@ pub struct Args {
     /// Seconds without any change before the bot counts as stuck
     #[arg(long, global = true, value_name = "SECONDS", default_value_t = 240.0)]
     pub stuck_timeout: f64,
-    /// Run the game up to N times faster than normal (1 is normal speed). The game and the bot keep in step, so the
-    /// bot plays the same at any speed; how fast the game really runs is up to the machine
-    #[arg(long, global = true, value_name = "N", default_value_t = 60.0, value_parser = speed)]
-    pub speed: f64,
+    /// Show the bot's mouse and open the game's menus for what it does with items, as a person playing would (off
+    /// with --no-human: nothing is shown, and the game runs as fast as it can)
+    #[arg(long = "no-human", global = true, action = ArgAction::SetFalse)]
+    pub human: bool,
+    /// Run the game up to N times faster than normal (1 is normal speed; default: 1, or 60 with --no-human). The game
+    /// and the bot keep in step, so the bot plays the same at any speed; how fast the game really runs is up to the
+    /// machine
+    #[arg(long, global = true, value_name = "N", value_parser = speed)]
+    pub speed: Option<f64>,
     /// The same on the farm itself
     #[arg(long, global = true, value_name = "N", default_value_t = 60.0, value_parser = farm_speed)]
     pub farm_speed: f64,
@@ -87,6 +92,16 @@ pub struct Args {
     /// Log every action
     #[arg(short, long, global = true)]
     pub verbose: bool,
+}
+
+/// The speed of a game played at full tilt, with nobody to watch it.
+const FULL_SPEED: f64 = 60.0;
+
+impl Args {
+    /// The speed asked for; unasked, the game's own when the bot is watched and full tilt when it is not.
+    pub fn game_speed(&self) -> f64 {
+        self.speed.unwrap_or(if self.human { 1.0 } else { FULL_SPEED })
+    }
 }
 
 /// What the program is asked to do.
@@ -496,7 +511,8 @@ fn play(a: &Args) -> i32 {
             log_dir: Some(a.log_dir.clone()),
             tune: a.tune,
             stuck_timeout: a.stuck_timeout,
-            speed: a.speed,
+            speed: a.game_speed(),
+            human: a.human,
             farm_speed: a.farm_speed,
             fps: a.fps,
             save: a.save.clone(),
@@ -562,8 +578,11 @@ mod tests {
     #[test]
     fn reads_options() {
         let a = parse(&words("--days 3 --no-launch --port=15999 -v --save Rusty_123 --stuck-timeout 60 --speed 4")).unwrap();
-        assert_eq!(a.speed, 4.0);
-        assert_eq!(parse(&words("run")).unwrap().speed, 60.0, "sixty times as fast unless told otherwise");
+        assert_eq!(a.game_speed(), 4.0);
+        let watched = parse(&words("run")).unwrap();
+        assert!(watched.human && watched.game_speed() == 1.0, "played to be watched, at the game's own speed, unless told otherwise");
+        let unwatched = parse(&words("run --no-human")).unwrap();
+        assert!(!unwatched.human && unwatched.game_speed() == 60.0, "nobody watching: as fast as it can");
         assert_eq!(parse(&words("run")).unwrap().farm_speed, 60.0, "on the farm as everywhere");
         assert!(parse(&words("--speed 500")).unwrap_err().to_string().contains("between 1 and 100"));
         assert_eq!(a.days, Some(3));

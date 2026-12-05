@@ -7,6 +7,7 @@
 // The ten-minute steps of the clock that took longer than a second of the wall's, and where that time went: the
 // game's own updates, answering the bot, waiting on the bot's next word, drawing, or the clock stood still (a menu,
 // an event). The game runs as fast as the bot lets it, so a slow step is a bug to be found on one side or the other.
+// (Not while the bot plays to be watched: it is slow on purpose then, seven seconds a step.)
 
 using System;
 using System.Collections.Generic;
@@ -120,7 +121,7 @@ namespace SdvBotBridge
                 return;
             double now = wall.Elapsed.TotalMilliseconds;
             bool step = lastTime >= 0 && day == lastDay && Utility.ConvertTimeToMinutes(time) - Utility.ConvertTimeToMinutes(lastTime) == 10;
-            if (step && now - at > SlowMs)
+            if (step && now - at > SlowMs && !Pointer.On)
             {
                 // the bot's requests in the step, the costliest first
                 var asked = ModEntry.By

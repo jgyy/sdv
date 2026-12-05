@@ -137,6 +137,8 @@ pub struct BotArgs {
     pub farm: String,
     /// a new farm's farmer is a woman (the default is a man)
     pub female: bool,
+    /// play to be watched: the bridge shows a mouse pointer and opens the game's menus for what is done with items
+    pub human: bool,
 }
 
 impl Default for BotArgs {
@@ -155,6 +157,7 @@ impl Default for BotArgs {
             farmer: String::new(),
             farm: "Ferris".to_string(),
             female: false,
+            human: false,
         }
     }
 }
