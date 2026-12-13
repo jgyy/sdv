@@ -28,7 +28,7 @@ Run everything from this folder.
 | see Perfection, part by part, from the running game | `target/release/sdvbot status` |
 | run it in the background, 24/7 | `target/release/sdvbot service install` then `target/release/sdvbot service enable` |
 | stop the background bot | `target/release/sdvbot service stop` (until next login) or `... service disable` |
-| watch the background bot | `journalctl --user -u sdvbot -f` |
+| watch the background bot | `journalctl --user -u sdvbot -f` (Linux), `tail -f ~/.local/state/sdvbot/bot.log` (macOS) |
 | run the tests | `cargo test --release` |
 
 Things that trip people up:
@@ -42,15 +42,15 @@ Things that trip people up:
   clicks and drags to what the farmer is doing, and the game's menus open for it (the backpack, a chest, the shipping
   bin, the crafting page, the elevator ...). `--no-human` shows none of that and runs as fast as the machine can (60
   times); `--speed N` sets the speed either way. See [being watched](bridge/README.md#being-watched).
-- **The machine stays awake** while the bot runs, however it was started (`systemd-inhibit`, and on KDE also
-  `kde-inhibit` so the screen stays on: on Wayland, a game on a dark screen stops drawing and freezes). Closing a
-  laptop's lid still suspends it.
+- **The machine stays awake** while the bot runs, however it was started (Linux: `systemd-inhibit`, and on KDE also
+  `kde-inhibit` so the screen stays on: on Wayland, a game on a dark screen stops drawing and freezes; macOS:
+  `caffeinate`, the screen stays on too). Closing a laptop's lid still suspends it.
 - **No save yet?** The bot starts a new farm (a male farmer with a random man's name, farm "Ferris"; `--farmer`, `--farm`, `--female` to change; a woman gets a random woman's name). With
   saves, it loads the most recently played one (`--save FOLDER` for another).
 - **Do not start it twice.** If the service is running, do not also start it in a terminal.
 - **`-v`** logs every action to `bot.log`; leave it on while the bot is new.
 - Logs: `~/.local/state/sdvbot/bot.log`; the game's output: `game.log` beside it; SMAPI's own log:
-  `~/.config/StardewValley/ErrorLogs/SMAPI-latest.txt`.
+  `~/.config/StardewValley/ErrorLogs/SMAPI-latest.txt` (the same places on Linux and macOS).
 
 ## How it works
 
@@ -69,7 +69,7 @@ Stardew Valley + SMAPI
 | `src/tasks/` | one task at a time: walking (routes across locations, doors, warps), farm chores, fishing (a model-predictive controller for the minigame), mining, gifts, shops, crafting and cooking, donations, sleeping, menus. |
 | `src/nav/` | A* paths inside a location, routes between locations. |
 | `src/learn.rs` | tunes the planner's judgement calls (how much gold is worth, how keen to fish, mine or socialise, how fast to grow the plot) by Thompson sampling, judged by the Perfection points and gold each season gained (`seasons.jsonl`; `--no-tuning` turns it off). |
-| `src/host/` | `supervisor.rs` launches the game through SMAPI (or Steam), waits for the bridge, restarts the game when it crashes, freezes or the bot is stuck, rebuilds the bridge after a game update, a change to its code or a failed load. `mods.rs` keeps the Mods folder clean (no other auto-player, no old bridge copies). `steam.rs` starts Steam before a Steam copy of the game. `awake.rs` keeps the machine awake. `service.rs` is the systemd unit. |
+| `src/host/` | `supervisor.rs` launches the game through SMAPI (or Steam), waits for the bridge, restarts the game when it crashes, freezes or the bot is stuck, rebuilds the bridge after a game update, a change to its code or a failed load. `mods.rs` keeps the Mods folder clean (no other auto-player, no old bridge copies). `steam.rs` starts Steam before a Steam copy of the game. `awake.rs` keeps the machine awake. `service.rs` is the background service (a systemd unit on Linux, a launchd agent on macOS). `os.rs` holds what differs between Linux and macOS: where Steam and the game are, how Steam is started, how running programs are listed. |
 
 ## The road to Perfection
 
@@ -100,7 +100,7 @@ outlasts everything done about it is closed after 45 seconds.
 
 ## Setup
 
-Needs Linux, Rust (cargo 1.80+), the .NET SDK (6+), Stardew Valley 1.6 and [SMAPI](https://smapi.io) 4.
+Needs Linux or macOS, Rust (cargo 1.80+), the .NET SDK (6+), Stardew Valley 1.6 and [SMAPI](https://smapi.io) 4.
 
 ```sh
 cargo build --release          # target/release/sdvbot
@@ -109,11 +109,18 @@ target/release/sdvbot -v       # launches the game and plays
 curl -s http://127.0.0.1:15540/   # while the game runs: the bridge answers
 ```
 
-For a Steam copy of the game the bot first starts Steam (`steam -silent`) if it is not running, and waits up to two
+For a Steam copy of the game the bot first starts Steam (`steam -silent`; on macOS `open -a Steam`) if it is not running, and waits up to two
 minutes for it to log in; let Steam remember your password. It starts SMAPI directly from the game folder when it finds it (`StardewModdingAPI`), else
-`steam -applaunch 413150` (`--launch-cmd` for anything else). It sets the game to keep running in the background, with
+`steam -applaunch 413150` (on macOS `open steam://rungameid/413150`; `--launch-cmd` for anything else). It sets the game to keep running in the background, with
 every volume slider at full and no sound while another window has the focus (`MuteWhenUnfocused` in the mod's
 `config.json`). The game only saves when the player sleeps, so a crash or a stop loses at most the current in-game day.
+
+**macOS.** The game is an application bundle: its files (and SMAPI, and `Mods`) are in
+`~/Library/Application Support/Steam/steamapps/common/Stardew Valley/Contents/MacOS`, which is where the bot looks;
+`--game-dir` and `SDV_GAME_DIR` take that folder or the bundle itself. The game is an Intel program and runs under
+Rosetta on Apple silicon. SMAPI's installer can be run without its questions:
+`internal/macOS/SMAPI.Installer --install --game-path "<that folder>" --no-prompt` (from the unpacked installer). The
+bot starts SMAPI's own program there, not the game's launcher (which opens a Terminal window for SMAPI's console).
 
 **Game updates.** When the game's files change, the bridge is rebuilt before the next launch; when SMAPI reports it
 failed to load, it is rebuilt and retried with growing pauses (5 minutes, up to hourly). The bridge is also rebuilt
@@ -123,16 +130,24 @@ one (the bridge's ping reports a hash of the DLL it was loaded from).
 ## Running 24/7
 
 ```sh
-target/release/sdvbot service install    # writes ~/.config/systemd/user/sdvbot.service for this checkout
+target/release/sdvbot service install    # Linux: ~/.config/systemd/user/sdvbot.service; macOS: ~/Library/LaunchAgents/jgyy.sdvbot.plist
 target/release/sdvbot service enable     # now and at every login
 target/release/sdvbot service status|start|stop|disable
 ```
 
-The unit holds this folder's path: run `service install` again after moving or renaming the folder (otherwise the
-service fails with `status=200/CHDIR`). The unit restarts the bot if it exits and keeps the machine from idling to sleep (`systemd-inhibit`; the bot also
-holds its own locks, so a run from a terminal keeps it awake too). Under systemd
-the game is started in a scope of its own, so restarting the bot's service leaves the game running. Killing the bot's
-process is not enough to stop it: the unit restarts it.
+The service holds this folder's path: run `service install` again after moving or renaming the folder (otherwise the
+service fails; systemd says `status=200/CHDIR`). It restarts the bot if it exits. Killing the bot's process is not
+enough to stop it: the service restarts it. Restarting the bot's service leaves the game running.
+
+On Linux it is a systemd user unit: it keeps the machine from idling to sleep (`systemd-inhibit`; the bot also holds
+its own locks, so a run from a terminal keeps it awake too), and the game is started in a scope of its own.
+
+On macOS it is a launchd agent (`launchd/jgyy.sdvbot.plist`), loaded in the logged-in desktop session. `stop` unloads
+it until the next login. It runs with the `PATH` `service install` was run with (plus Homebrew's and dotnet's usual
+places), since launchd's own has neither and the bot builds the bridge by itself. What the bot would print goes to
+`bot.log` only; `service.log` beside it holds what launchd itself captured (a crash's last words). A checkout under
+`~/Documents`, `~/Desktop` or `~/Downloads` is guarded by macOS: the first run asks to allow `sdvbot` into that
+folder (or grant it under System Settings > Privacy & Security > Files and Folders).
 
 ## Options
 
@@ -144,7 +159,7 @@ process is not enough to stop it: the unit restarts it.
 | `--no-launch` | off | never start or stop the game (start it yourself through SMAPI) |
 | `--no-heal` | off | never rebuild the bridge by itself |
 | `--launch-cmd CMD` | SMAPI, else Steam | how to start the game |
-| `--game-dir DIR` | `$SDV_GAME_DIR`, else Steam's folder | where the game is |
+| `--game-dir DIR` | `$SDV_GAME_DIR`, else Steam's folder | where the game is (on macOS: the bundle, or `Contents/MacOS` inside it) |
 | `--no-tuning` | off | always play the planner's default settings |
 | `--stuck-timeout S` | `240` | seconds without any change before the bot counts as stuck (it drops the task, then goes to bed, then restarts the game) |
 | `--no-human` | off | no mouse pointer and no menus opened for show: the old way, for speed |
@@ -167,6 +182,7 @@ cargo test --release           # unit tests beside the code, and tests/all: the 
                                # supervisor against a fake machine, the size caps
 DAYS=3 cargo test --release --test all debug_trace -- --ignored --nocapture   # a traced run against the fake game
 (cd bridge && dotnet build -c Release "-p:GamePath=$HOME/.local/share/Steam/steamapps/common/Stardew Valley")
+# on macOS: "-p:GamePath=$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley/Contents/MacOS"
 ```
 
 `tests/all/test_size.rs` keeps source files at 1,000 lines or fewer and directories at 10 files or fewer.

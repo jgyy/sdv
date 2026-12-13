@@ -62,7 +62,9 @@ namespace SdvBotBridge
             return o;
         }
 
-        /// <summary>Save folders, the most recently played first.</summary>
+        /// <summary>Save folders, the most recently played first: by when the save itself was last written, not its
+        /// folder (folders that Steam's cloud has just brought to a machine are all of the same minute, and the
+        /// farm of a year ago was loaded for the one played yesterday; the files keep their own times).</summary>
         public static JArray Saves()
         {
             var list = new JArray();
@@ -71,11 +73,9 @@ namespace SdvBotBridge
                 string root = Constants.SavesPath;
                 if (!Directory.Exists(root))
                     return list;
-                foreach (var dir in new DirectoryInfo(root).GetDirectories().OrderByDescending(d => d.LastWriteTimeUtc))
-                {
-                    if (File.Exists(Path.Combine(dir.FullName, dir.Name)))
-                        list.Add(dir.Name);
-                }
+                var saves = new DirectoryInfo(root).GetDirectories().Where(d => File.Exists(Path.Combine(d.FullName, d.Name)));
+                foreach (var dir in saves.OrderByDescending(d => File.GetLastWriteTimeUtc(Path.Combine(d.FullName, d.Name))).ThenByDescending(d => d.LastWriteTimeUtc))
+                    list.Add(dir.Name);
             }
             catch (Exception)
             {

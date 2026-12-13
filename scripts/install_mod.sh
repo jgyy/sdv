@@ -9,12 +9,22 @@
 # undo): other mods that play the game by themselves, and old copies of the bridge in other folders. The bot does
 # the same before every launch (src/host/mods.rs keeps the same list).
 #
-# Needs: the .NET SDK (6 or newer), Stardew Valley 1.6 with SMAPI 4 installed.
+# Needs: the .NET SDK (6 or newer), Stardew Valley 1.6 with SMAPI 4 installed. Linux or macOS (and the bash macOS
+# ships, 3.2: no ${var,,} here).
 # SDV_GAME_DIR overrides where the game is.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-GAME_DIR="${SDV_GAME_DIR:-$HOME/.local/share/Steam/steamapps/common/Stardew Valley}"
+# Where Steam installs the game (on macOS it is an application bundle, and its files are inside it).
+case "$(uname -s)" in
+    Darwin) STEAM_GAME="$HOME/Library/Application Support/Steam/steamapps/common/Stardew Valley/Contents/MacOS" ;;
+    *) STEAM_GAME="$HOME/.local/share/Steam/steamapps/common/Stardew Valley" ;;
+esac
+GAME_DIR="${SDV_GAME_DIR:-$STEAM_GAME}"
+# (the bundle named instead of the folder inside it)
+if [[ ! -e "$GAME_DIR/Stardew Valley.dll" && -e "$GAME_DIR/Contents/MacOS/Stardew Valley.dll" ]]; then
+    GAME_DIR="$GAME_DIR/Contents/MacOS"
+fi
 MODS_DIR="$GAME_DIR/Mods"
 TARGET="$MODS_DIR/SdvBotBridge"
 OUT="$REPO/.build/bridge"
@@ -49,7 +59,22 @@ if [[ "${1:-}" == "--remove" ]]; then
     exit 0
 fi
 
-dotnet build "$REPO/bridge/SdvBotBridge.csproj" -c Release -o "$OUT" "-p:GamePath=$GAME_DIR" --nologo -v quiet
+# dotnet, also where a service's short PATH does not reach (Homebrew, Microsoft's installer, dotnet-install.sh).
+DOTNET="$(command -v dotnet || true)"
+if [[ -z "$DOTNET" ]]; then
+    for candidate in /opt/homebrew/bin/dotnet /usr/local/bin/dotnet /usr/local/share/dotnet/dotnet /usr/share/dotnet/dotnet "$HOME/.dotnet/dotnet"; do
+        if [[ -x "$candidate" ]]; then
+            DOTNET="$candidate"
+            break
+        fi
+    done
+fi
+if [[ -z "$DOTNET" ]]; then
+    echo "The .NET SDK (dotnet) was not found: install it (https://dotnet.microsoft.com/download) and retry." >&2
+    exit 1
+fi
+
+"$DOTNET" build "$REPO/bridge/SdvBotBridge.csproj" -c Release -o "$OUT" "-p:GamePath=$GAME_DIR" --nologo -v quiet
 
 mkdir -p "$TARGET"
 cp "$OUT/SdvBotBridge.dll" "$TARGET/"
@@ -76,6 +101,11 @@ if settings.get("ListenForConsoleInput") is not False:
     print("SMAPI's console input is switched off (without a terminal it spins a core)")
 PY
 fi
+
+# A text in lower case.
+lower() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
 
 # A manifest's UniqueID (SMAPI allows comments in manifests, so no strict JSON parser).
 unique_id() {
@@ -118,20 +148,20 @@ while IFS= read -r -d '' manifest; do
     ((nested)) && continue
     id="$(unique_id "$manifest")"
     name="$(basename "$dir")"
-    lower_id="${id,,}"
-    if [[ "$lower_id" == "${BRIDGE_ID,,}" ]]; then
+    lower_id="$(lower "$id")"
+    if [[ "$lower_id" == "$(lower "$BRIDGE_ID")" ]]; then
         disable "$dir" "an old copy of the bridge"
         continue
     fi
     for c in "${CONFLICT_IDS[@]}"; do
-        if [[ "$lower_id" == "${c,,}" ]]; then
+        if [[ "$lower_id" == "$(lower "$c")" ]]; then
             disable "$dir" "it plays the game by itself and fights the bot"
             continue 2
         fi
     done
     if [[ -z "$id" ]]; then
         for c in "${CONFLICT_DIRS[@]}"; do
-            if [[ "${name,,}" == "${c,,}" ]]; then
+            if [[ "$(lower "$name")" == "$(lower "$c")" ]]; then
                 disable "$dir" "it plays the game by itself and fights the bot"
                 continue 2
             fi

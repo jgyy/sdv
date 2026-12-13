@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::base::{self, Interrupted};
 use crate::bot::{Bot, BotError};
+use crate::host::os::{self, Os};
 use crate::logging::Logger;
 use crate::mods;
 use crate::steam;
@@ -25,20 +26,20 @@ static LOG: Logger = Logger::new("sdvbot.supervisor");
 
 /// Stardew Valley's app id on Steam.
 pub const STEAM_APP_ID: &str = "413150";
-/// SMAPI's executable (its process name is cut to 15 characters by the kernel).
+/// SMAPI's executable, in the game's folder.
 pub const SMAPI: &str = "StardewModdingAPI";
 /// The bridge mod's folder name under `Mods`.
 pub const BRIDGE: &str = mods::BRIDGE_DIR;
 
-/// Where Steam installs the game.
+/// Where the game is: `$SDV_GAME_DIR`, else where Steam installs it on this system.
 pub fn default_game_dir() -> PathBuf {
     match std::env::var_os("SDV_GAME_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => base::home().join(".local/share/Steam/steamapps/common/Stardew Valley"),
+        _ => Os::current().game_dir(&base::home()),
     }
 }
 
-/// SMAPI's log of the current session.
+/// SMAPI's log of the current session (the same place on Linux and macOS).
 pub fn smapi_log() -> PathBuf {
     base::home().join(".config/StardewValley/ErrorLogs/SMAPI-latest.txt")
 }
@@ -96,26 +97,8 @@ pub fn pids(name: &str) -> Vec<i32> {
 
 /// Process ids whose program's name (its first word, without the folder) is `wanted`.
 pub fn pids_where(wanted: impl Fn(&str) -> bool) -> Vec<i32> {
-    let mut out = Vec::new();
     let me = std::process::id() as i32;
-    let Ok(entries) = std::fs::read_dir("/proc") else { return out };
-    for e in entries.flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
-        if pid == me {
-            continue;
-        }
-        let cmdline = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
-        let first = cmdline.split(|b| *b == 0).next().unwrap_or(&[]);
-        let exe = String::from_utf8_lossy(first);
-        if exe.rsplit('/').next().is_some_and(&wanted) {
-            // a zombie is not running
-            let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
-            if !stat.split(") ").nth(1).is_some_and(|rest| rest.starts_with('Z')) {
-                out.push(pid);
-            }
-        }
-    }
-    out
+    os::processes().into_iter().filter(|(pid, exe)| *pid != me && wanted(exe)).map(|(pid, _)| pid).collect()
 }
 
 /// Split a command line into words (single and double quotes, backslashes).
@@ -215,7 +198,7 @@ impl RealHost {
         if smapi.exists() {
             vec![smapi.to_string_lossy().into_owned()]
         } else {
-            vec!["steam".to_string(), "-applaunch".to_string(), STEAM_APP_ID.to_string()]
+            Os::current().steam_launch(STEAM_APP_ID)
         }
     }
 }
@@ -226,7 +209,7 @@ impl Host for RealHost {
     }
 
     fn launch(&self) -> std::io::Result<()> {
-        // `--launch-cmd` is the player's own business; `steam -applaunch` starts Steam by itself
+        // `--launch-cmd` is the player's own business; a launch through Steam starts Steam by itself
         if self.launch_cmd.is_none() && steam::needed(&self.game_dir) {
             steam::ensure_running().map_err(|_| std::io::Error::from(std::io::ErrorKind::Interrupted))?;
         }
@@ -605,7 +588,7 @@ mod tests {
     fn the_launch_command() {
         let dir = tempfile::tempdir().unwrap();
         let host = RealHost { game_dir: dir.path().to_path_buf(), launch_cmd: None, repo: dir.path().to_path_buf(), log_dir: None };
-        assert_eq!(host.command(), vec!["steam", "-applaunch", "413150"]);
+        assert_eq!(host.command(), Os::current().steam_launch(STEAM_APP_ID), "no SMAPI there: through Steam");
         std::fs::write(dir.path().join(SMAPI), "").unwrap();
         assert_eq!(host.command(), vec![dir.path().join(SMAPI).to_string_lossy().into_owned()]);
         let custom = RealHost { launch_cmd: Some("echo hi".to_string()), ..host };

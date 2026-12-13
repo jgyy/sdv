@@ -24,4 +24,7 @@ A bot that plays Stardew Valley (Rust, `src/`) through a SMAPI mod (C#, `bridge/
 
 - No source file over 1,000 lines and no directory over 10 files (`tests/all/test_size.rs` enforces both, for `bridge/` too).
 - Internal modules are `pub(crate)`; only what `main.rs` and `tests/` use is public (and documented).
+- The bot runs on Linux and macOS. What differs between them (where Steam and the game are, how Steam is started, how
+  running programs are listed, what keeps the machine awake) is a method of `Os` in `src/host/os.rs`, so both systems'
+  answers are tested on either; nothing else asks which system it is. Scripts keep to bash 3.2 (what macOS ships).
 - Verify changes against the live game (see README "Running 24/7"), not only with tests.

@@ -114,17 +114,45 @@ namespace SdvBotBridge
             public IntPtr DriverData;
         }
 
-        [DllImport("libSDL2-2.0.so.0", EntryPoint = "SDL_GetCurrentDisplayMode")]
+        /// <summary>SDL as the game ships it: its file is named differently on each system.</summary>
+        private const string Sdl = "SDL2";
+        private static readonly string[] SdlFiles = { "libSDL2-2.0.so.0", "libSDL2-2.0.0.dylib", "SDL2.dll" };
+        private static bool sdlResolved;
+
+        [DllImport(Sdl, EntryPoint = "SDL_GetCurrentDisplayMode")]
         private static extern int SdlCurrentMode(int display, out SdlMode mode);
 
-        [DllImport("libSDL2-2.0.so.0", EntryPoint = "SDL_GetWindowDisplayIndex")]
+        [DllImport(Sdl, EntryPoint = "SDL_GetWindowDisplayIndex")]
         private static extern int SdlDisplayOf(IntPtr window);
+
+        /// <summary>Have "SDL2" mean the game's own copy of SDL, whatever this system calls its file (Linux, macOS,
+        /// Windows): first the one in the game's folder, then wherever the system finds one by that name.</summary>
+        private static void ResolveSdl()
+        {
+            if (sdlResolved)
+                return;
+            sdlResolved = true;
+            NativeLibrary.SetDllImportResolver(typeof(Speed).Assembly, (name, assembly, path) =>
+            {
+                if (name != Sdl)
+                    return IntPtr.Zero;
+                foreach (string file in SdlFiles)
+                {
+                    if (NativeLibrary.TryLoad(System.IO.Path.Combine(AppContext.BaseDirectory, file), out IntPtr inGame))
+                        return inGame;
+                    if (NativeLibrary.TryLoad(file, assembly, path, out IntPtr found))
+                        return found;
+                }
+                return IntPtr.Zero;
+            });
+        }
 
         /// <summary>The refresh rate of the screen the game's window is on (60 when it cannot be told).</summary>
         private static int ScreenRate()
         {
             try
             {
+                ResolveSdl();
                 int display = Math.Max(0, SdlDisplayOf(Game1.game1.Window.Handle));
                 if (SdlCurrentMode(display, out var mode) == 0 && mode.RefreshRate >= 30)
                     return mode.RefreshRate;

@@ -4,7 +4,7 @@
 //! sdvbot [OPTIONS] [run]                      play forever (launching the game as needed)
 //! sdvbot status                               Perfection, part by part, from the running game
 //! sdvbot install-mod                          build the bridge and install it into the game's Mods folder
-//! sdvbot service ACTION                       install | status | start | stop | enable | disable the systemd user service
+//! sdvbot service ACTION                       install | status | start | stop | enable | disable the background service
 //! sdvbot route [FROM TO | order START STOP..] simulate walks on the running game's maps
 //! sdvbot keep | gifts | blocks | achievements what the planner makes of the running game
 //! sdvbot agenda [all]                         the season's agenda: today's, or every season's first day
@@ -35,7 +35,7 @@ pub struct Args {
     /// Stop after N more in-game days
     #[arg(long, global = true, value_name = "N")]
     pub days: Option<i64>,
-    /// The save folder to load (default: the first one the title screen lists)
+    /// The save folder to load (default: the most recently played)
     #[arg(long, global = true, value_name = "NAME")]
     pub save: Option<String>,
     /// The farmer's name for a new farm (default: a random man's name, a woman's with --female)
@@ -53,10 +53,10 @@ pub struct Args {
     /// Rebuild the bridge mod by itself (off with --no-heal)
     #[arg(long = "no-heal", global = true, action = ArgAction::SetFalse)]
     pub heal: bool,
-    /// How to start the game (default: SMAPI in the game folder, else steam -applaunch 413150)
+    /// How to start the game (default: SMAPI in the game folder, else through Steam)
     #[arg(long, global = true, value_name = "CMD")]
     pub launch_cmd: Option<String>,
-    /// The game's folder (default: $SDV_GAME_DIR or Steam's)
+    /// The game's folder (default: $SDV_GAME_DIR or Steam's; on macOS the bundle or its Contents/MacOS)
     #[arg(long, global = true, value_name = "DIR", default_value_os_t = supervisor::default_game_dir())]
     pub game_dir: PathBuf,
     /// Draw the planner's settings by Thompson sampling (off with --no-tuning: always the defaults)
@@ -113,7 +113,7 @@ pub enum Command {
     Status,
     /// Build the bridge mod and install it into the game's Mods folder
     InstallMod,
-    /// Install, start, stop, enable or disable the systemd user service
+    /// Install, start, stop, enable or disable the background service (systemd on Linux, launchd on macOS)
     Service {
         /// What to do with the service
         #[command(subcommand)]
@@ -230,15 +230,19 @@ pub fn parse(argv: &[String]) -> Result<Args, clap::Error> {
     Args::try_parse_from(std::iter::once("sdvbot".to_string()).chain(argv.iter().cloned()))
 }
 
-/// The checkout this binary was built from (scripts, the systemd template, the bridge's sources).
+/// The checkout this binary was built from (scripts, the service's templates, the bridge's sources).
 pub fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The log's handlers: the terminal at info, and `bot.log` (rotated) at the level asked for.
+/// The log's handlers: the terminal at info, and `bot.log` (rotated) at the level asked for. (As launchd's agent
+/// there is no terminal: what would go to it goes to a file nobody rotates, and `bot.log` has it all.)
 fn setup_logging(a: &Args) {
     let level = if a.verbose { Level::Debug } else { Level::Info };
-    let mut handlers = vec![Handler { sink: Sink::Stderr, level: Level::Info, format: "%(datetime)s %(levelname)s %(name)s: %(message)s".to_string() }];
+    let mut handlers = Vec::new();
+    if !crate::service::under_launchd() {
+        handlers.push(Handler { sink: Sink::Stderr, level: Level::Info, format: "%(datetime)s %(levelname)s %(name)s: %(message)s".to_string() });
+    }
     match RotatingFile::new(a.log_dir.join("bot.log"), 20_000_000, 5) {
         Ok(f) => handlers.push(Handler { sink: Sink::File(f), level, format: logging::DEFAULT_FORMAT.to_string() }),
         Err(e) => eprintln!("could not open {}: {e} (logging to the terminal only)", a.log_dir.join("bot.log").display()),
@@ -488,7 +492,7 @@ fn keep(a: &Args) -> i32 {
 
 /// `sdvbot install-mod`: `scripts/install_mod.sh` for the game folder given.
 fn install_mod(a: &Args) -> i32 {
-    let status = std::process::Command::new("bash").arg(repo().join("scripts/install_mod.sh")).env("SDV_GAME_DIR", &a.game_dir).status();
+    let status = std::process::Command::new("bash").arg(repo().join("scripts/install_mod.sh")).env("SDV_GAME_DIR", crate::host::os::game_files(&a.game_dir)).status();
     match status {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
@@ -522,7 +526,7 @@ fn play(a: &Args) -> i32 {
             ..BotArgs::default()
         },
     );
-    let host = RealHost { game_dir: a.game_dir.clone(), launch_cmd: a.launch_cmd.clone(), repo: repo(), log_dir: Some(a.log_dir.clone()) };
+    let host = RealHost { game_dir: crate::host::os::game_files(&a.game_dir), launch_cmd: a.launch_cmd.clone(), repo: repo(), log_dir: Some(a.log_dir.clone()) };
     let mut sup = Supervisor::new(bot, Box::new(host), SupervisorArgs { manage_game: a.launch, heal_mod: a.heal, ..SupervisorArgs::default() });
     match sup.run(a.days) {
         Ok(()) => 0,
@@ -608,7 +612,7 @@ mod tests {
         use crate::service::ServiceAction;
         assert_eq!(parse(&words("status")).unwrap().command, Some(Command::Status));
         assert_eq!(parse(&words("service enable")).unwrap().command, Some(Command::Service { action: ServiceAction::Enable }));
-        assert!(parse(&words("service explode")).is_err(), "only the actions systemd is asked for");
+        assert!(parse(&words("service explode")).is_err(), "only the actions the service knows");
         assert!(parse(&words("service")).is_err(), "an action is wanted");
         assert_eq!(route("route order Farm Town Beach"), Ok(RouteQuery::Order(words("Farm Town Beach"))));
         assert_eq!(route("route Farm Town"), Ok(RouteQuery::Pair("Farm".to_string(), "Town".to_string())));

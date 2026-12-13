@@ -135,7 +135,7 @@ fn unlocked_from(schema: &[u8], user: &[u8]) -> HashSet<String> {
 
 /// Where Steam keeps its stats files.
 fn stats_dir() -> PathBuf {
-    crate::base::home().join(".local/share/Steam/appcache/stats")
+    crate::host::os::Os::current().steam_stats(&crate::base::home())
 }
 
 /// The user's stats file for the game (the most recently written, if more than one account played it).

@@ -1,13 +1,15 @@
 //! Keeps the machine awake while the bot plays, however it was started (the service or a terminal).
 //!
-//! Each lock is a small helper process that holds an inhibition for as long as it runs: `systemd-inhibit` (logind:
-//! no idle sleep, no suspend) and, where the desktop has one, its own (`kde-inhibit`: KDE's power management and
-//! screen locker, which would otherwise suspend a laptop or turn the screen off; a Wayland compositor stops drawing
-//! a window on a dark screen, and the game would freeze with it). The helper runs `cat` on a pipe from the bot, so
-//! when the bot exits, whichever way, the pipe closes, `cat` ends and the lock goes with it.
+//! Each lock is a small helper process that holds an inhibition for as long as it runs. On Linux: `systemd-inhibit`
+//! (logind: no idle sleep, no suspend) and, where the desktop has one, its own (`kde-inhibit`: KDE's power management
+//! and screen locker, which would otherwise suspend a laptop or turn the screen off; a Wayland compositor stops
+//! drawing a window on a dark screen, and the game would freeze with it). On macOS: `caffeinate` (no idle sleep, and
+//! the screen stays on). The helper runs `cat` on a pipe from the bot, so when the bot exits, whichever way, the pipe
+//! closes, `cat` ends and the lock goes with it.
 
 use std::process::{Child, Command, Stdio};
 
+use crate::host::os::Os;
 use crate::logging::Logger;
 use crate::{log_info, log_warning};
 
@@ -16,15 +18,6 @@ static LOG: Logger = Logger::new("sdvbot.awake");
 
 /// The reason given for holding the lock.
 const WHY: &str = "Playing Stardew Valley";
-
-/// The helpers that can hold a lock: (program, its arguments before the command it runs).
-fn helpers() -> Vec<(&'static str, Vec<String>)> {
-    vec![
-        ("systemd-inhibit", vec!["--what=idle:sleep".into(), "--who=sdvbot".into(), format!("--why={WHY}"), "--mode=block".into()]),
-        ("kde-inhibit", vec!["--power".into(), "--screenSaver".into()]),
-        ("gnome-session-inhibit", vec!["--inhibit".into(), "idle:suspend".into(), "--reason".into(), WHY.into()]),
-    ]
-}
 
 /// Whether a program is found on the `PATH`.
 fn on_path(program: &str) -> bool {
@@ -42,7 +35,7 @@ impl KeepAwake {
     pub fn start() -> KeepAwake {
         let mut children = Vec::new();
         let mut names = Vec::new();
-        for (program, args) in helpers() {
+        for (program, args) in Os::current().awake_helpers(WHY) {
             if !on_path(program) {
                 continue;
             }
@@ -55,7 +48,7 @@ impl KeepAwake {
             }
         }
         if names.is_empty() {
-            log_warning!(LOG, "nothing here can keep the machine awake (no systemd-inhibit): it may sleep while the bot plays");
+            log_warning!(LOG, "nothing here can keep the machine awake (no systemd-inhibit, no caffeinate): it may sleep while the bot plays");
         } else {
             log_info!(LOG, "keeping the machine awake while the bot plays ({})", names.join(", "));
         }

@@ -17,7 +17,9 @@ class P
 
     static int Main(string[] args)
     {
-        string game = Environment.GetEnvironmentVariable("SDV_GAME_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("HOME"), ".local/share/Steam/steamapps/common/Stardew Valley");
+        // (where Steam installs the game: on macOS inside its application bundle)
+        string steam = OperatingSystem.IsMacOS() ? "Library/Application Support/Steam/steamapps/common/Stardew Valley/Contents/MacOS" : ".local/share/Steam/steamapps/common/Stardew Valley";
+        string game = Environment.GetEnvironmentVariable("SDV_GAME_DIR") ?? Path.Combine(Environment.GetEnvironmentVariable("HOME"), steam);
         AssemblyLoadContext.Default.Resolving += (ctx, name) =>
         {
             foreach (var dir in new[] { game, Path.Combine(game, "smapi-internal") })

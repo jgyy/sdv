@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use crate::base::{self, Interrupted};
+use crate::host::os::Os;
 use crate::logging::Logger;
 use crate::supervisor::{own_session, pids_where, STEAM_APP_ID};
 use crate::{log_info, log_warning};
@@ -14,20 +15,22 @@ static LOG: Logger = Logger::new("sdvbot.steam");
 /// Seconds Steam may take to log in (it may update itself first) before the game is launched anyway.
 const LOGIN_TIMEOUT: f64 = 120.0;
 
-/// The game folder belongs to a Steam library (`steamapps/common/<game>`), not to a GOG or other copy.
+/// The game folder belongs to a Steam library (`steamapps/common/<game>`, or on macOS the bundle's
+/// `steamapps/common/<game>/Contents/MacOS`), not to a GOG or other copy.
 pub fn needed(game_dir: &Path) -> bool {
-    game_dir.parent().and_then(Path::parent).is_some_and(|apps| apps.join(format!("appmanifest_{STEAM_APP_ID}.acf")).is_file())
+    let manifest = format!("appmanifest_{STEAM_APP_ID}.acf");
+    game_dir.ancestors().skip(1).take(5).any(|above| above.file_name().is_some_and(|n| n == "steamapps") && above.join(&manifest).is_file())
 }
 
 /// Whether the Steam client is running.
 fn running() -> bool {
     // the client itself, not its helpers (steamwebhelper, ...)
-    !pids_where(|exe| exe == "steam").is_empty()
+    !pids_where(|exe| exe == Os::current().steam_program()).is_empty()
 }
 
 /// The file where Steam logs its connection.
 fn connection_log() -> PathBuf {
-    base::home().join(".steam/steam/logs/connection_log.txt")
+    Os::current().steam_connection_log(&base::home())
 }
 
 /// Steam logged in since its log was `from` bytes long (a shorter log was started afresh).
@@ -46,7 +49,7 @@ pub fn ensure_running() -> Result<(), Interrupted> {
     let log = connection_log();
     let from = std::fs::metadata(&log).map_or(0, |m| m.len());
     log_info!(LOG, "Steam is not running; starting it");
-    let mut cmd = own_session(vec!["steam".to_string(), "-silent".to_string()]);
+    let mut cmd = own_session(Os::current().steam_start());
     if let Err(e) = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         log_warning!(LOG, "could not start Steam: {e}");
         return Ok(());
@@ -76,6 +79,8 @@ mod tests {
         std::fs::create_dir_all(&game).unwrap();
         std::fs::write(dir.path().join(format!("steamapps/appmanifest_{STEAM_APP_ID}.acf")), "").unwrap();
         assert!(needed(&game));
+        assert!(needed(&game.join("Contents/MacOS")), "on macOS the game's files are inside its bundle");
+        assert!(!needed(&dir.path().join("elsewhere/Stardew Valley")));
     }
 
     #[test]

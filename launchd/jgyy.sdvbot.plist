@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd agent that keeps the bot (and through it, Stardew Valley) running 24/7 on macOS.
+
+    cargo build -r
+    target/release/sdvbot service install     # writes ~/Library/LaunchAgents/jgyy.sdvbot.plist for this checkout
+    target/release/sdvbot service enable      # starts it now and at every login
+    tail -f ~/.local/state/sdvbot/bot.log
+
+  To turn it off: sdvbot service disable (see the README, "Running 24/7").
+
+  The bot starts the game itself (SMAPI directly, or Steam when SMAPI is not found) and restarts it when it crashes
+  or freezes; it holds its own lock against sleep (caffeinate). The game is started in a session of its own and is
+  left running when the bot's agent is stopped or restarted (AbandonProcessGroup).
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>jgyy.sdvbot</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@REPO@/target/release/sdvbot</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@REPO@</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>@PATH@</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>15</integer>
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>StandardOutPath</key>
+	<string>@LOG@/service.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG@/service.log</string>
+</dict>
+</plist>
