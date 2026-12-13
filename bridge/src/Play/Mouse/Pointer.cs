@@ -56,8 +56,8 @@ namespace SdvBotBridge
             {
                 if (!placed)
                 {
-                    var window = Game1.game1.Window.ClientBounds;
-                    at = new Vector2(window.Width / 2f, window.Height / 2f);
+                    var window = Screen.Size;
+                    at = new Vector2(window.X / 2f, window.Y / 2f);
                     placed = true;
                 }
                 return at;
@@ -69,8 +69,8 @@ namespace SdvBotBridge
 
         public static void Move(Vector2 to)
         {
-            var window = Game1.game1.Window.ClientBounds;
-            at = new Vector2(Math.Clamp(to.X, 4f, Math.Max(4f, window.Width - 24f)), Math.Clamp(to.Y, 4f, Math.Max(4f, window.Height - 24f)));
+            var window = Screen.Size;
+            at = new Vector2(Math.Clamp(to.X, 4f, Math.Max(4f, window.X - 24f)), Math.Clamp(to.Y, 4f, Math.Max(4f, window.Y - 24f)));
             placed = true;
         }
 

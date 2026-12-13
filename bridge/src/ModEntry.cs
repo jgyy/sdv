@@ -159,6 +159,7 @@ namespace SdvBotBridge
                 After();
             InTick = false;
             Watch.Frame();
+            Screen.Fit();
             Pointer.Settle();
             // after the frame's own updates, so this has the last word on what is heard
             Settings.Follow(!Config.MuteWhenUnfocused || Game1.game1.IsActive);
@@ -331,6 +332,8 @@ namespace SdvBotBridge
                     return DataExport.Set(req.Query("name"), req.Query("path"));
                 case "/profile":
                     return Profile.Set(req.Query("on") == "1");
+                case "/screen":
+                    return Screen.Report();
                 case "/sprite":
                     return Hud.Sprite(req.Query("x"), req.Query("y"), req.Query("w"), req.Query("h"));
                 default:

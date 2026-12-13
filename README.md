@@ -121,6 +121,9 @@ every volume slider at full and no sound while another window has the focus (`Mu
 Rosetta on Apple silicon. SMAPI's installer can be run without its questions:
 `internal/macOS/SMAPI.Installer --install --game-path "<that folder>" --no-prompt` (from the unpacked installer). The
 bot starts SMAPI's own program there, not the game's launcher (which opens a Terminal window for SMAPI's console).
+On a MacBook with a camera notch the game's full screen ("windowed borderless") ends below the notch, and the game
+drew for the whole screen all the same, so the top of its picture was cut off; the bridge keeps the picture at the
+window's real size (`bridge/src/Screen.cs`).
 
 **Game updates.** When the game's files change, the bridge is rebuilt before the next launch; when SMAPI reports it
 failed to load, it is rebuilt and retried with growing pauses (5 minutes, up to hourly). The bridge is also rebuilt

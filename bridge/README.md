@@ -41,11 +41,21 @@ themselves off after repeated errors. `config.json`'s `Speed` (default 1) applie
 - **No show** where the bot reacts to the frame (hooking and the fishing minigame, swings with a monster within 5
   tiles), where the farmer cannot move, and for walking.
 
+## The screen
+
+"Windowed borderless" is a full-screen window, which the game takes to be as large as the screen: it draws for the
+display's size. On a MacBook with a camera notch the window is shorter than that (macOS keeps it below the notch),
+so the top of the picture was cut off and the mouse was off by the same rows. `src/Screen.cs` asks the window itself
+(SDL) after every frame, and once it has kept its size for a quarter of a second sets the size the game prefers to
+it and has the game resize, its own way. A window with a frame and "Fullscreen" at a chosen resolution are left to
+the game. `GET /screen` shows both sizes.
+
 ## Sources
 
-`src/ModEntry.cs` (the entry point, the request queue), `src/Server.cs` (HTTP), `src/Util.cs`; `src/Read/` what the
-bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it does (`Actions`, `Menus`, `Fishing`,
-`Speed`); `src/Play/Mouse/` how it is acted out (`Pointer`, `Show`, `Scenes`).
+`src/ModEntry.cs` (the entry point, the request queue), `src/Server.cs` (HTTP), `src/Util.cs`, `src/Screen.cs` (the
+picture kept at its window's size); `src/Read/` what the bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`);
+`src/Play/` what it does (`Actions`, `Menus`, `Fishing`, `Speed`); `src/Play/Mouse/` how it is acted out (`Pointer`,
+`Show`, `Scenes`).
 
 ## Endpoints
 
@@ -58,6 +68,7 @@ bot sees (`Snapshot`, `Maps`, `Progress`, `DataExport`); `src/Play/` what it doe
 | `GET /npcs` | every villager: location, tile, talked/gifted today, gifts this week, points, birthday |
 | `GET /progress` | Perfection's inputs counted the game's way: shipped, fish, cooking, crafting, friends, stardrops, walnuts, obelisks, clock, monster goals, bundles, museum |
 | `GET /chests` | every chest on the farm, in its buildings and in the farmhouse, with what it holds |
+| `GET /screen` | `picture` (the size drawn), `preferred` (the size the game lays out for), `window` (its real size when it is a full-screen window, else null), `fits` (how often the picture was set to the window's size) |
 | `GET /events?location=` | a location's cutscenes not yet seen, the events seen and the mail received (to see what triggers what) |
 | `GET /data?name=` | `objects`, `crops`, `fish`, `cooking`, `crafting`, `bundles`, `villagers`, `tastes`, `monsters`, `museum` |
 | `POST /act {"action": ...}` | `{"status": "ok", ...}` or `{"status": "error", "error": ...}` (HTTP 409) |

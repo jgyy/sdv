@@ -115,7 +115,7 @@ namespace SdvBotBridge
         }
 
         /// <summary>SDL as the game ships it: its file is named differently on each system.</summary>
-        private const string Sdl = "SDL2";
+        internal const string Sdl = "SDL2";
         private static readonly string[] SdlFiles = { "libSDL2-2.0.so.0", "libSDL2-2.0.0.dylib", "SDL2.dll" };
         private static bool sdlResolved;
 
@@ -127,7 +127,7 @@ namespace SdvBotBridge
 
         /// <summary>Have "SDL2" mean the game's own copy of SDL, whatever this system calls its file (Linux, macOS,
         /// Windows): first the one in the game's folder, then wherever the system finds one by that name.</summary>
-        private static void ResolveSdl()
+        internal static void ResolveSdl()
         {
             if (sdlResolved)
                 return;
