@@ -395,7 +395,9 @@ pub fn errands(i: &Inputs, mem: &mut Memory, farm: Option<&Grid>, keep: &Keep, h
     if w.clock.time <= 700 {
         crate::log_info!(
             LOG,
-            "ancient fruit: {field} plants on the field, {isle} on the island, {glass} under the glass; {fruit} fruit and {} seeds in stock, {short} seeds short; machines: {} kegs, {} jars, {} seed makers; halls {:?}",
+            "ancient fruit: {field} plants on the field, {isle} on the island (its beds are {} of the {} tiles there that take a crop), {glass} under the glass; {fruit} fruit and {} seeds in stock, {short} seeds short; machines: {} kegs, {} jars, {} seed makers; halls {:?}",
+            crate::plan::goals::isle::MONEY_BEDS.iter().map(|(bed, _, _)| crate::plan::goals::isle::bed_tiles(bed)).sum::<i64>(),
+            crate::data::almanac::island::west_tiles(),
             all.count(ANCIENT_SEEDS),
             standing(KEG.recipe),
             standing(JAR.recipe),

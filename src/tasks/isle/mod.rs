@@ -24,7 +24,7 @@ use crate::world::{Pos, Tool};
 const LOG: crate::logging::Logger = crate::logging::Logger::new("sdvbot.isle");
 
 /// What the boat's ticket costs.
-pub const FARE: i64 = 1000;
+pub const FARE: i64 = crate::data::almanac::island::BOAT_FARE;
 /// The back room of Willy's shop, where the boat lies, and the island's dock.
 pub const BOAT_ROOM: &str = "BoatTunnel";
 /// The island's dock.

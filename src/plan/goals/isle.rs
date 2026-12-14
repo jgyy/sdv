@@ -199,8 +199,13 @@ fn town_key_wanted(progress: &Progress) -> bool {
     progress.qi_gems >= TOWN_KEY_GEMS && progress.extra.powers.iter().any(|p| p.id == "KeyToTheTown" && !p.had)
 }
 
-/// Mr. Qi's recipes as (name, price in gems), the cheapest first.
-const QI_RECIPES: [(&str, i64); 6] = [("Magic Bait", 20), ("Heavy Tapper", 20), ("Deluxe Fertilizer", 20), ("Hyper Speed-Gro", 30), ("Blue Grass Starter", 40), ("Hopper", 50)];
+/// Mr. Qi's recipes by name, the cheapest first (the almanac has what each costs in gems).
+const QI_RECIPES: [&str; 6] = ["Magic Bait", "Heavy Tapper", "Deluxe Fertilizer", "Hyper Speed-Gro", "Blue Grass Starter", "Hopper"];
+
+/// What one of Mr. Qi's recipes costs in gems (more than any purse holds for one his machine does not sell).
+fn qi_recipe_gems(recipe: &str) -> i64 {
+    crate::data::almanac::island::recipe_gems(recipe).unwrap_or(i64::MAX)
+}
 /// A galaxy soul (three forged into the galaxy sword make it the infinity blade), its price in gems, and the swords.
 pub const SOUL: &str = "896";
 /// Gems a galaxy soul costs.
@@ -234,7 +239,7 @@ pub fn forge(all: &World, data: &GameData, progress: &Progress, keep: &crate::pl
 /// Galaxy souls still to buy: up to three in all, as the gems allow, once Mr. Qi's recipes are all known and while
 /// the galaxy sword is the best there is.
 fn souls_to_buy(all: &World, progress: &Progress) -> Option<i64> {
-    let recipes = QI_RECIPES.iter().all(|(r, _)| progress.known_crafting.iter().any(|k| k == r));
+    let recipes = QI_RECIPES.iter().all(|r| progress.known_crafting.iter().any(|k| k == r));
     let n = (3 - all.count(SOUL)).min(progress.qi_gems / SOUL_GEMS);
     (recipes && all.items().any(|i| i.id == GALAXY_SWORD) && n > 0).then_some(n)
 }
@@ -463,7 +468,7 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
     let ginger = (ginger_order || all.count(crate::tasks::forage::GINGER) < ginger_wanted(progress)) && built("Turtle");
     // (Mr. Qi's room is reason enough: an order of his to take, or gems for a recipe)
     let qi_order = !progress.quests.orders.iter().any(|o| o.key.starts_with("QiChallenge")) && QI_ORDERS.iter().any(|k| progress.quests.available_orders.iter().any(|a| a == k));
-    let qi_recipe = QI_RECIPES.iter().any(|(r, price)| !progress.known_crafting.iter().any(|k| k == r) && progress.qi_gems >= *price);
+    let qi_recipe = QI_RECIPES.iter().any(|r| !progress.known_crafting.iter().any(|k| k == r) && progress.qi_gems >= qi_recipe_gems(r));
     let qi = isle.found >= 100 && (qi_order || qi_recipe || town_key_wanted(progress) || souls_to_buy(all, progress).is_some());
     // (the dig site's bone nodes while bone is still asked for: Gunther's hundred for the bone mill's recipe, the
     // mill's own ten, the ostrich incubator's fifty)
@@ -707,7 +712,7 @@ pub fn trip(w: &World, all: &World, data: &GameData, progress: &Progress, keep: 
             jobs.push((Box::new(crate::tasks::quest::AcceptOrder::at(key, QI_ROOM, QI_BOARD)), SHOP_UNTIL));
         }
         let knows = |r: &str| progress.known_crafting.iter().any(|k| k == r);
-        if let Some((_, price)) = QI_RECIPES.iter().find(|(r, price)| !knows(r) && progress.qi_gems >= *price) {
+        if let Some(price) = QI_RECIPES.iter().find(|r| !knows(r) && progress.qi_gems >= qi_recipe_gems(r)).map(|r| qi_recipe_gems(r)) {
             crate::log_info!(LOG, "Mr. Qi's shop: {} gems in hand, a recipe at {price}", progress.qi_gems);
             jobs.push((Box::new(Stall::new("spend Mr. Qi's gems on a recipe", QI_ROOM, At::Action("QiGemShop"), Vec::new(), true)), SHOP_UNTIL));
         } else if town_key_wanted(progress) {

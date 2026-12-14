@@ -9,6 +9,7 @@
 //! sdvbot keep | gifts | blocks | achievements what the planner makes of the running game
 //! sdvbot agenda [all]                         the season's agenda: today's, or every season's first day
 //! sdvbot seeds [SEASON DAY GOLD TILES]        what would be bought at Pierre's
+//! sdvbot almanac [PLACE] [--sells NAME]       what is known of the desert, Ginger Island and the volcano
 //! ```
 
 use std::cell::RefCell;
@@ -142,6 +143,22 @@ pub enum Command {
         /// The hall's location (`Cellar`, or a shed's own name as `status` lists it)
         location: String,
     },
+    /// What the almanac holds of the far places (the desert and its cavern, Ginger Island, the volcano): their rules,
+    /// their counters and what each sells, their monsters and what is found there
+    Almanac(AlmanacArgs),
+}
+
+/// `sdvbot almanac`: the pages to show, or a thing to look up.
+#[derive(clap::Args, Clone, Debug, PartialEq)]
+pub struct AlmanacArgs {
+    /// Only the pages whose name holds this (desert, cavern, island, office, qi, volcano)
+    pub place: Option<String>,
+    /// Where a thing is sold, instead of the pages (its name, or its qualified id)
+    #[arg(long, value_name = "NAME")]
+    pub sells: Option<String>,
+    /// Only what is on offer today (the day is read from the running game)
+    #[arg(long)]
+    pub today: bool,
 }
 
 /// `sdvbot route`: what to simulate (nothing: every pair of the usual stops).
@@ -490,6 +507,42 @@ fn keep(a: &Args) -> i32 {
     }
 }
 
+/// `sdvbot almanac [PLACE] [--sells NAME] [--today]`: the almanac's pages, or where a thing is sold; with `--today`
+/// for the running game's day (what each counter offers then, and the least gold a thing costs).
+fn almanac(a: &Args, what: &AlmanacArgs) -> i32 {
+    use crate::data::almanac;
+    let clock = if what.today {
+        match Client::new(&a.host, a.port, 5.0).state() {
+            Ok(v) => Some(crate::world::World::parse(&v).clock),
+            Err(e) => {
+                eprintln!("the bridge is not answering on {}:{} ({e}); is the game running with SMAPI?", a.host, a.port);
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(name) = &what.sells {
+        let lines = almanac::sells(name, clock.as_ref());
+        if lines.is_empty() {
+            eprintln!("the almanac knows no counter that sells {name}");
+            return 1;
+        }
+        lines.iter().for_each(|line| println!("{line}"));
+        return 0;
+    }
+    let pages = almanac::pages(what.place.as_deref().unwrap_or(""));
+    if pages.is_empty() {
+        eprintln!("the almanac has no page of that name; it has: {}", almanac::PAGES.iter().map(|p| p.name).collect::<Vec<_>>().join(", "));
+        return 1;
+    }
+    for page in pages {
+        almanac::describe(page, clock.as_ref()).iter().for_each(|line| println!("{line}"));
+        println!();
+    }
+    0
+}
+
 /// `sdvbot install-mod`: `scripts/install_mod.sh` for the game folder given.
 fn install_mod(a: &Args) -> i32 {
     let status = std::process::Command::new("bash").arg(repo().join("scripts/install_mod.sh")).env("SDV_GAME_DIR", crate::host::os::game_files(&a.game_dir)).status();
@@ -554,6 +607,7 @@ pub fn main(argv: Vec<String>) -> i32 {
     crate::host::achievements::use_account();
     match a.command.clone().unwrap_or(Command::Run) {
         Command::Status => status(&a),
+        Command::Almanac(what) => almanac(&a, &what),
         Command::InstallMod => install_mod(&a),
         Command::Service { action } => crate::service::main(action, &repo()),
         Command::Route(route) => {

@@ -1,6 +1,7 @@
 //! What the bot knows about Stardew Valley. Most of it is read from the game's own data files through the bridge
 //! (`GET /data?name=...`), so new and rebalanced content works without a code change; the rest (festival dates, shop
-//! hours, Perfection's weights) is written down in [`calendar`] and [`perfection`].
+//! hours, Perfection's weights) is written down in [`calendar`] and [`perfection`], and what the wiki says of the
+//! desert, Ginger Island and the volcano (their counters' stock by the day, their monsters and finds) in [`almanac`].
 //!
 //! | Table | From | Used for |
 //! |---|---|---|
@@ -12,6 +13,7 @@
 //! | [`social::Social`] | `villagers`, `tastes` (Data/Characters, Data/NPCGiftTastes) | birthdays and gifts |
 //! | [`MonsterGoals`] | `monsters` (Data/MonsterSlayerQuests) | the Adventurer's Guild's eradication goals |
 
+pub mod almanac;
 pub mod bundles;
 pub mod calendar;
 pub mod crops;
